@@ -1,0 +1,17 @@
+{
+  "_build": "termux-launcher v2-redesign 332053dd6, debug x86_64, Terl desktop on, emulator 1080x2400 420 dpi",
+  "_source": "device-checker run fixes-1 (2026-12-01) and screenshots read by the orchestrating session",
+  "three_windows_shape": {"equals": "top_full_bottom_two"},
+  "fourth_window_opens_new_bay": {"equals": true},
+  "pill_glyph_order": {"equals": ["minimize", "maximize", "close", "chevron"]},
+  "minimize_on_centre_line": {"equals": true},
+  "menu_heading": {"equals_ci": "window size"},
+  "menu_card_width_dp": {"near": 312, "tol": 10},
+  "menu_card_offset_dp": {"near": 41, "tol": 14},
+  "marked_size_tile_lone_window": {"equals": "full"},
+  "float_row_has_switch": {"equals": true},
+  "marked_size_tile_after_half_in_bottom_pane": {"equals": "none"},
+  "stray_handle_in_second_bay": {"equals": false},
+  "tab_group_one_row_behind_tabs": {"equals": true},
+  "tap_on_shown_tab_opens_glyphs": {"equals": true}
+}
