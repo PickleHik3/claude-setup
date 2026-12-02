@@ -92,9 +92,10 @@ def read_limits():
     home = Path(os.environ.get("CODEX_HOME") or "~/.codex").expanduser()
     try:
         files = sorted((home / "sessions").glob("**/*.jsonl"),
-                       key=lambda p: p.stat().st_mtime, reverse=True)[:5]
+                       key=lambda p: p.stat().st_mtime, reverse=True)[:50]
     except OSError:
         return None, None
+    best = None
     for f in files:
         try:
             with f.open("rb") as fh:
@@ -104,9 +105,13 @@ def read_limits():
             got = codex_limits(text, f.stat().st_mtime)
         except OSError:
             continue
-        if got:
-            return got[0], got[1]
-    return None, None
+        if got and (best is None or got[2] > best[2]):
+            best = got
+    if not best:
+        return None, None
+    now = time.time()
+    # A snapshot whose window has already reset counts as unused.
+    return tuple((0, w[1]) if w and w[1] and w[1] < now else w for w in best[:2])
 
 
 def local_time(epoch):
@@ -280,7 +285,10 @@ def cmd_review(a):
     if a.brief:
         prompt += "\n\nBrief the worker was given:\n\n" + Path(a.brief).read_text()
     final = out / "review.md"
-    cmd = [codex_bin(), "exec", "review", "--base", a.base, "-c", 'sandbox_mode="read-only"',
+    # `codex exec review` rejects --base together with a prompt, so the prompt names the range.
+    prompt = ("Review the changes on this branch against %s: the commits in `git log %s..HEAD` "
+              "and the diff `git diff %s...HEAD`.\n\n" % ((a.base,) * 3)) + prompt
+    cmd = [codex_bin(), "exec", "review", "-c", 'sandbox_mode="read-only"',
            "--json", "-o", str(final), "-"]
     code = run_codex(cmd, prompt, out, str(wt), REVIEW_CAP_MIN)
     return finish("review", out, code, final,

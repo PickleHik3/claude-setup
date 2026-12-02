@@ -79,6 +79,28 @@ class T(unittest.TestCase):
             "secondary": {"used_percent": seven, "window_minutes": 10080, "resets_at": 1900500000}}}}
         p.write_text(json.dumps(ev) + "\n")
 
+    def test_newest_snapshot_across_files(self):
+        home = self.d / "home" / "sessions"
+        home.mkdir(parents=True)
+        old = home / "old.jsonl"
+        ev = {"timestamp": "2026-12-02T06:24:43Z", "payload": {"rate_limits": {
+            "primary": {"used_percent": 100.0, "window_minutes": 300, "resets_at": 1900000000}}}}
+        old.write_text(json.dumps(ev) + "\n")
+        os.utime(old, (1, 1))
+        for i in range(12):
+            (home / ("new%d.jsonl" % i)).write_text('{"type":"x"}\n')
+        five, seven = cx.read_limits()
+        self.assertEqual(five, (100.0, 1900000000))
+        self.assertIsNone(seven)
+
+    def test_past_reset_counts_as_zero(self):
+        self.session(100, 100)
+        p = self.d / "home" / "sessions" / "2026" / "a.jsonl"
+        p.write_text(p.read_text().replace("1900000000", "1000000000"))
+        five, seven = cx.read_limits()
+        self.assertEqual(five[0], 0)
+        self.assertEqual(seven[0], 100)
+
     def test_limit_regex(self):
         for s in ["You've hit your usage limit", "usage limit reached", "5-hour limit reached",
                   "limit reached | resets 3pm", "API Error: 429", "429 Too Many Requests",
@@ -106,7 +128,9 @@ class T(unittest.TestCase):
         stamp = json.loads((self.d / "state" / "stamps" / self.sha()).read_text())
         self.assertEqual((stamp["kind"], stamp["verdict"]), ("review", "merge"))
         args = (self.d / "args").read_text()
-        self.assertIn("exec review --base main", args)
+        self.assertIn("exec review -c", args)
+        self.assertNotIn("--base", args)
+        self.assertIn("git diff main...HEAD", args)
         self.assertIn("read-only", args)
         self.assertIn("do the thing", args)
         self.assertIn("Do NOT run gradle", args)
