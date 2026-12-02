@@ -166,6 +166,11 @@ Decided 2026-11-23, from the transcripts of 2026-10-24 to 2026-11-23 and the Cla
   is 60k or more. A second send goes through: the main session decides, because a cold resume is
   still right when the follow-up needs what the handoff leaves out. A denied send costs one main
   turn (a few cents); a hard block was rejected because some workers write no handoff.
+- Added 2026-12-02, when Claude Code moved auto-compaction to about 400k tokens: "retire a worker
+  when it compacts" stopped bounding a reused worker. Since 2026-11-15, 29% of `fixer-opus`
+  requests ran above 200k and cost $545 of its $1,431. `resume-gate` now treats a warm worker of
+  200k or more like a cold one: one denied send when a handoff exists, numbers as context when
+  not.
 - The handoff follows "Handoff artifact" in mattpocock's dictionary-of-ai-coding: written for a
   reader with no context and no way to ask, with decisions and their reasons so the next worker
   does not reopen them, and claims to check against the code.

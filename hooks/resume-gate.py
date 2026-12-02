@@ -9,6 +9,9 @@ This hook reads the worker's own transcript and:
 - cold, but no handoff written or context under 60k tokens: allows, with the numbers as context;
 - cold, a handoff exists and context is 60k or more: denies once with the numbers and the handoff
   path. The same message sent again goes through, so the main session makes the call.
+- warm, but its context is 200k or more: the same once-only deny when a handoff exists (else
+  allows with the numbers). Auto-compaction now waits until about 400k, so "retire a worker when
+  it compacts" no longer bounds a reused worker; every request re-reads the whole context.
 
 A handoff is the last file the worker wrote (Write or Edit) under a `handoffs/` directory (the
 `delegating` skill names the path in each brief). Decisions and data: docs/orchestration.md,
@@ -26,6 +29,7 @@ from datetime import datetime
 
 MARGIN_S = 30                 # the resume itself takes a moment; treat "almost expired" as cold
 MIN_CONTEXT = 60_000          # below this a cold rewrite is cheaper than any fresh spawn
+RETIRE_CONTEXT = 200_000      # a warm worker this large is retired for a fresh one (CLAUDE.md)
 STATE = os.path.expanduser(os.environ.get("RESUME_GATE_STATE", "~/.cache/claude-resume-gate"))
 PRICES = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "usage", "prices.json")
 
@@ -101,28 +105,44 @@ def main():
     ttl_1h = bool(cc.get("ephemeral_1h_input_tokens"))
     ttl = 3600 if ttl_1h else 300
     idle = time.time() - last_ts
-    if idle < ttl - MARGIN_S:
-        return
     ctx = (usage.get("input_tokens", 0) + usage.get("cache_creation_input_tokens", 0)
            + usage.get("cache_read_input_tokens", 0))
+    has_handoff = bool(handoff) and os.path.isfile(handoff)
+    if idle < ttl - MARGIN_S:
+        if ctx < RETIRE_CONTEXT:
+            return
+        facts = (f"Worker {to} is warm but carries a {ctx / 1000:.0f}k-token context ({model}); "
+                 "every request it makes re-reads all of it, and long contexts make its work less "
+                 "reliable.")
+        if not has_handoff:
+            out("allow", f"{facts} Resumed: no handoff on disk. Ask it to write one, then retire it.")
+            return
+        deny_once(path, last_ts, f"{facts} Its handoff is {handoff}. Decide: start a fresh worker "
+                  "with the handoff as its brief, or send the same message again to resume (right "
+                  "when the follow-up needs what the worker read but the handoff leaves out).")
+        return
     price = write_price(model, ttl_1h)
     cost = f"~${ctx * price / 1e6:.2f}" if price else "unknown cost"
     facts = (f"Worker {to} has been idle {idle / 60:.1f} min; its {ttl // 60}-minute cache has "
              f"expired, so resuming it rewrites its {ctx / 1000:.0f}k-token context ({cost}, {model}).")
-    if not handoff or not os.path.isfile(handoff) or ctx < MIN_CONTEXT:
-        why = "no handoff on disk" if not handoff or not os.path.isfile(handoff) else "the context is small"
+    if not has_handoff or ctx < MIN_CONTEXT:
+        why = "no handoff on disk" if not has_handoff else "the context is small"
         out("allow", f"{facts} Resumed anyway: {why}.")
         return
+    deny_once(path, last_ts, f"{facts} Its handoff is {handoff}. Decide: start a fresh worker with "
+              "the handoff as its brief (cheaper when the follow-up is covered by it), or send the "
+              "same message again to resume (right when the follow-up needs what the worker read "
+              "but the handoff leaves out). See the delegating skill, 'Resuming a worker'.")
+
+
+def deny_once(path, last_ts, text):
+    """Deny the first send since the worker's last request; the same send again goes through."""
     os.makedirs(STATE, exist_ok=True)
-    key = hashlib.sha1(f"{path}|{last_ts}".encode()).hexdigest()
-    mark = os.path.join(STATE, key)
+    mark = os.path.join(STATE, hashlib.sha1(f"{path}|{last_ts}".encode()).hexdigest())
     if os.path.exists(mark):
-        return  # second send for the same cold period: the main session has decided
+        return  # second send: the main session has decided
     open(mark, "w").close()
-    out("deny", f"{facts} Its handoff is {handoff}. Decide: start a fresh worker with the handoff "
-        "as its brief (cheaper when the follow-up is covered by it), or send the same message "
-        "again to resume (right when the follow-up needs what the worker read but the handoff "
-        "leaves out). See the delegating skill, 'Resuming a worker'.")
+    out("deny", text)
 
 
 if __name__ == "__main__":

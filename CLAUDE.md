@@ -27,8 +27,9 @@ here.
   outcome, the raw result lines, what was not verified, the file's path).
 - Effort stays at the agent's default; for one hard task pass `effort: high` on the Agent call
   (the Agent tool takes `effort`; text in a brief does not change effort).
-- Reuse a worker per area of code (SendMessage keeps what it has read); retire it when it compacts
-  or the area changes. A worker's cache lasts 5 minutes: send a fix-up before the long checks,
+- Reuse a worker per area of code (SendMessage keeps what it has read); retire it when the area
+  changes or `resume-gate` says it has grown too large (compaction now comes too late to be the
+  signal). A worker's cache lasts 5 minutes: send a fix-up before the long checks,
   and when `resume-gate` reports a cold worker, choose between resuming it and a fresh worker
   briefed from its handoff (the `delegating` skill).
 - Record each worker's outcome right after checking it and before the next brief: `cc-usage

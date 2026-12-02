@@ -17,7 +17,7 @@ check() {  # name expected to
   got=allow; [[ $out == *additionalContext* ]] && got=context; [[ $out == *'"deny"'* ]] && got=deny
   if [[ $got == "$2" ]]; then echo "ok   $1 -> $got"; else echo "FAIL $1: wanted $2, got $got ($out)"; fail=1; fi
 }
-worker warm 60 200000 1;    check "warm worker" allow warm
+worker warm 60 120000 1;    check "warm worker" allow warm
 worker cold 600 200000 1;   check "cold, handoff, big" deny cold
                             check "same send again" allow cold
 worker nohand 600 200000 0; check "cold, no handoff" context nohand
@@ -25,4 +25,8 @@ worker small 600 20000 1;   check "cold, small context" context small
 check "prefix of a decided worker" allow col   # only agent-cold matches, already denied once
 worker uniq123 600 200000 1; check "unique prefix" deny uniq
 check "unknown worker" allow nobody
+worker bigwarm 60 250000 1;  check "warm, 250k, handoff" deny bigwarm
+                             check "warm big, same send again" allow bigwarm
+worker bignoh 60 250000 0;   check "warm, 250k, no handoff" context bignoh
+worker midwarm 60 150000 1;  check "warm, 150k" allow midwarm
 exit $fail

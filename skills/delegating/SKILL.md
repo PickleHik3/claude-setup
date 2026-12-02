@@ -59,6 +59,8 @@ fixer-opus, ~$0.45 for a 150k fixer).
   the follow-up needs; or the same message again to resume, when the follow-up depends on what the
   worker read and the handoff leaves out. Record a fresh worker with `--retry-of <first id>`.
 - A worker that stopped with no commits is always continued fresh (step 2 above).
+- `resume-gate` also stops the first message to a warm worker whose context has grown large: the
+  same choice as above, since every request re-reads that context and compaction comes late.
 
 # Recording the outcome
 
