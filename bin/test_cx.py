@@ -100,6 +100,8 @@ class FakeNano(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(raw)
             return
+        elif FakeNano.mode == "longquota":
+            code, out = 400, {"error": {"message": "x" * 400 + " daily quota exceeded"}}
         elif FakeNano.mode == "shape":
             code, out = 200, {"data": ["x"]}
         elif FakeNano.mode == "junk":
@@ -640,6 +642,41 @@ class T(unittest.TestCase):
         with self.assertRaises(KeyboardInterrupt):
             self.run_cx("asset", str(self.wt), str(self.manual_brief()), "--base", "HEAD", "--out", str(self.d / "o"))
         self.assertTrue((self.d / "o" / "QUEUED").is_file())
+
+    def test_manual_prompt_ends_at_any_heading_or_rule(self):
+        for tail in ("### Notes\nsecret", "# Title\nsecret", "---\nsecret", "## Method\nsecret"):
+            got = cx.manual_prompt("## Prompt for manual generation\nA fox #ff0000.\n\n" + tail)
+            self.assertEqual(got, "A fox #ff0000.", tail)
+
+    def test_counter_unreadable_refuses(self):
+        self.nano()
+        f = cx.nano_state_file()
+        f.parent.mkdir(parents=True)
+        for i, bad in enumerate(("garbage", '{"count": -3}', '{"count": "5"}', "[]", '{"count": true}')):
+            f.write_text(bad)
+            rc, _, err = self.run_cx("image", str(self.manual_brief()), "--out", str(self.d / ("o%d" % i)))
+            self.assertEqual(rc, 1, bad)
+            self.assertIn("usage counter unreadable: " + f.name, err)
+        self.assertEqual(FakeNano.requests, [])
+        f.unlink()
+        self.assertEqual(cx.nano_count(f), 0)
+
+    def test_quota_in_long_body_beyond_display_cut(self):
+        self.nano()
+        FakeNano.mode = "longquota"
+        rc, _, err = self.run_cx("image", str(self.manual_brief()), "--out", str(self.d / "o"))
+        self.assertEqual(rc, 76)
+        self.assertEqual(cx.nano_used(), 0)
+
+    def test_png_needs_idat_and_sane_lengths(self):
+        enc = lambda b: {"b64_json": base64.b64encode(b).decode()}
+        png = tiny_png()
+        self.assertEqual(cx.nano_decode(enc(png))[0], "png")
+        ihdr_end = 8 + 12 + 13
+        no_idat = png[:ihdr_end] + png[-12:]
+        self.assertEqual(cx.nano_decode(enc(no_idat))[0], "")
+        liar = png[:ihdr_end] + (10 ** 6).to_bytes(4, "big") + png[ihdr_end + 4:]
+        self.assertEqual(cx.nano_decode(enc(liar))[0], "")
 
     def test_asset_bad_base_sends_nothing(self):
         self.nano()

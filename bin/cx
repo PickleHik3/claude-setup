@@ -435,7 +435,7 @@ def cmd_device(a):
 
 
 def manual_prompt(brief_text):
-    m = re.search(r"^##[ \t]+Prompt for manual generation[ \t]*\n(.*?)(?=^##[ \t]|\Z)",
+    m = re.search(r"^##[ \t]+Prompt for manual generation[ \t]*\n(.*?)(?=^#{1,6}[ \t]|^-{3,}[ \t]*$|\Z)",
                   brief_text, re.S | re.M)
     return m.group(1).strip() if m else ""
 
@@ -444,10 +444,29 @@ def nano_state_file():
     return state_root() / "nano" / (time.strftime("%Y-%m-%d") + ".json")
 
 
-def nano_used(path=None):
+def nano_count(path):
+    """Today's count from `path`: 0 only when the file is absent; ValueError when it is unreadable
+    or does not hold a non-negative integer count."""
     try:
-        return int(json.loads((path or nano_state_file()).read_text()).get("count", 0))
-    except (OSError, ValueError, AttributeError, TypeError):
+        raw = path.read_text()
+    except FileNotFoundError:
+        return 0
+    except OSError as e:
+        raise ValueError("unreadable") from e
+    try:
+        c = json.loads(raw)["count"]
+    except (ValueError, KeyError, TypeError) as e:
+        raise ValueError("unparsable") from e
+    if type(c) is not int or c < 0:
+        raise ValueError("bad count")
+    return c
+
+
+def nano_used(path=None):
+    """For display only: an unreadable counter shows as 0 (the reservation refuses it)."""
+    try:
+        return nano_count(path or nano_state_file())
+    except ValueError:
         return 0
 
 
@@ -457,7 +476,7 @@ def nano_adjust(path, delta, cap=None):
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path.parent / "lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        used = nano_used(path)
+        used = nano_count(path)
         if cap is not None and used + delta > cap:
             return False, used
         tmp = path.with_name(path.name + ".%d.tmp" % os.getpid())
@@ -568,6 +587,24 @@ NANO_LIMIT_RE = re.compile(
     r"quota|daily limit|rate.?limit|limit (reached|exceeded)|too many requests|insufficient", re.I)
 
 
+def png_whole(raw):
+    """Chunks walked by length: IHDR first, at least one IDAT, then IEND as the last bytes."""
+    o, idat, first = 8, False, True
+    while o + 12 <= len(raw):
+        ln = int.from_bytes(raw[o:o + 4], "big")
+        kind = raw[o + 4:o + 8]
+        end = o + 12 + ln
+        if end > len(raw) or (first and kind != b"IHDR"):
+            return False
+        first = False
+        if kind == b"IDAT":
+            idat = True
+        elif kind == b"IEND":
+            return idat and end == len(raw)
+        o = end
+    return False
+
+
 def nano_decode(item):
     """(extension, bytes) of a b64_json item that is a structurally whole PNG, JPEG or WebP, else
     ("", b""): PNG needs IHDR first and a closing IEND chunk; JPEG SOI, a SOF and EOI; WebP a RIFF size
@@ -578,8 +615,7 @@ def nano_decode(item):
         raw = base64.b64decode(item["b64_json"], validate=True)
     except (KeyError, TypeError, ValueError):
         return "", b""
-    if raw[:8] == b"\x89PNG\r\n\x1a\n" and raw[12:16] == b"IHDR" \
-            and raw[-12:-8] == b"\0\0\0\0" and raw[-8:-4] == b"IEND":
+    if raw[:8] == b"\x89PNG\r\n\x1a\n" and png_whole(raw):
         ext = "png"
     elif raw[:3] == b"\xff\xd8\xff" and raw[-2:] == b"\xff\xd9":
         ext = "jpg"
@@ -660,7 +696,11 @@ def nano_locked(prompt, key, model, sz, n, out, gen):
         return 1
     gen.mkdir(parents=True, exist_ok=True)
     day = nano_state_file()  # resolved once: a call spanning midnight keeps charging its own day
-    ok, used = nano_adjust(day, n, NANO_DAILY)
+    try:
+        ok, used = nano_adjust(day, n, NANO_DAILY)
+    except ValueError:
+        print("cx image: NanoGPT usage counter unreadable: %s" % day.name, file=sys.stderr)
+        return 1
     if not ok:
         print("cx image: nanogpt daily limit: %d of %d used today, %d left, %d asked" % (
             used, NANO_DAILY, max(NANO_DAILY - used, 0), n), file=sys.stderr)
@@ -679,10 +719,16 @@ def nano_locked(prompt, key, model, sz, n, out, gen):
         good = isinstance(items, list) and items and all(isinstance(x, dict) for x in items)
         if status == 200 and not good and not (isinstance(data, dict) and "error" in data):
             unknown = True  # an unreadable or invalid body: the images may have been generated
-        if status == 200 and unknown:
-            text = data if isinstance(data, NonJson) else nano_redact(json.dumps(data), key)
-            if NANO_LIMIT_RE.search(text):  # the provider rejected the request: refund
-                print("cx image: nanogpt daily limit (%s)" % nano_error_text(data, key), file=sys.stderr)
+        if status and not good:
+            # Classify from the whole redacted text, whatever is printed of it.
+            if isinstance(data, NonJson):
+                full = data
+            elif isinstance(data, (dict, list)):
+                full = nano_redact(json.dumps(data), key)
+            else:
+                full = nano_redact(str(data), key)
+            if status == 429 or NANO_LIMIT_RE.search(full):  # the provider rejected it: refund
+                print("cx image: nanogpt daily limit: %s" % nano_error_text(data, key), file=sys.stderr)
                 return EX_NANO_LIMIT
         if unknown:
             kept = n
