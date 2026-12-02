@@ -14,6 +14,13 @@ Every file to produce: exact path in the worktree, format, pixel size, and each 
 Existing files in the repo to match (paths), and the exact colours as hex values. Say what to keep
 (stroke weight, corner radius, palette) and what must differ.
 
+## Prompt for manual generation
+Only for `cx asset --manual` (the user pastes it into chatgpt.com and downloads the result). One
+self-contained paragraph, no reference to this repo or session: the subject; the style in words and
+the exact hex colours; the background (plain, transparent-look, colour); aspect ratio and pixel
+size; and "no text, letters or logos in the image" unless text is asked for. Delete this section
+for Codex runs.
+
 ## Method
 - Raster art: generate the image, then resize to each size with PIL or `magick`.
 - Vector: when the project uses SVG or Android vector drawables, write them by hand; no traced bitmaps.

@@ -58,7 +58,7 @@ report).
 - **Review**: `cx review <worktree> --base <current branch> [--brief FILE]`, in the background.
   It reads the diff for what a compile and the tests miss, and never builds (the gradle daemon is
   shared and you build after the merge). The first line of `review.md` is
-  `VERDICT: merge|fix-first|reject`. `hooks/review-gate.py` denies merging a worker branch with no
+  `VERDICT: merge|fix-first|reject` (when a `VERDICT:` line is missing, as with Codex's built-in review, any `[P0]`/`[P1]` bullet means fix-first and anything else non-empty means merge). `hooks/review-gate.py` denies merging a worker branch with no
   stamp for its head commit; `cx review` writes one, and new commits need a new review. On exit
   75, run the built-in `code-review` skill at medium on the branch, save its findings to a file,
   and `cx stamp <worktree> --report FILE --verdict merge|fix-first|reject`. The gate lets a
@@ -72,6 +72,12 @@ report).
   stamped as an asset commit only when the branch was already reviewed (or held no commits
   beyond the base) before the run, otherwise it still needs `cx review`. On a limit nothing is generated: `QUEUED` is written beside the
   report with the brief path and reset time, and you tell the user. No other model stands in.
+  To use ChatGPT's own image generation, or when Codex is out: put a "Prompt for manual
+  generation" section in the brief and run `cx asset <worktree> <brief.md> --base <ref> --manual`.
+  It prints the paste-ready prompt; the user generates the image on chatgpt.com and downloads it on
+  laptop, desktop or pong. Then `cx collect <out>` copies the newest new image(s) (only files
+  newer than the request; `--from`, `--count`, `--since`) into `<out>/collected/` and prints source,
+  size and pixel dimensions. No stamp: you look at the image, resize and commit it, or brief a worker.
 
 # Resuming a worker
 

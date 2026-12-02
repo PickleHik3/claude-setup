@@ -4,18 +4,21 @@
   cx limits [--json]                         Codex 5-hour and 7-day usage and reset times
   cx review <worktree> --base REF [--brief FILE] [--out DIR]
   cx device <brief.md> [--out DIR] [--model M] [--effort E]
-  cx asset <worktree> <brief.md> --base REF [--out DIR]
+  cx asset <worktree> <brief.md> --base REF [--out DIR] [--manual]
+  cx collect <out-dir> [--from laptop|desktop|pong|all] [--count N] [--since EPOCH]
   cx stamp <worktree> --report FILE --verdict merge|fix-first|reject
   cx stamp <worktree> --kind skip --reason TEXT
 
 Each job prints the report path on success. Exit 0 ok, 75 Codex usage limit, 1 other failure.
 CX_CODEX overrides the codex binary, CX_STATE the state root (~/.local/state/cx).
+CX_SSH / CX_ADB override ssh / adb; CX_IMAGE_SOURCES (JSON) replaces the image source table.
 """
 import argparse
 import calendar
 import json
 import os
 import re
+import shlex
 import signal
 import subprocess
 import sys
@@ -35,6 +38,19 @@ ASSET_CAP_MIN = 60
 STOP_AT_PERCENT = 98
 EX_LIMIT = 75
 PROMPTS = Path(__file__).resolve().parent / "cx-prompts"
+IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp")
+AD_BIN = Path.home() / ".claude/skills/android-control/ad"
+# Where a hand-downloaded image can land. kind ssh: `host` is an ssh alias (login shell fish, so
+# every remote command is wrapped in sh -c); kind adb: `target` is an `ad` target name, resolved
+# (and connected) with `ad -s NAME serial`; a literal `serial` is used as is. `dirs` holds
+# [directory, find depth] pairs. Override the whole table with env CX_IMAGE_SOURCES (JSON).
+IMAGE_SOURCES = {
+    "laptop": {"kind": "ssh", "host": "laptop",
+                   "dirs": [["$HOME/Downloads", 3]]},
+    "desktop": {"kind": "ssh", "host": "desktop", "dirs": [["$HOME/Downloads", 3]]},
+    "pong": {"kind": "adb", "target": "pong",
+             "dirs": [["/sdcard/Pictures", 3], ["/sdcard/Download", 3]]},
+}
 
 # The limit messages themselves, never a bare word or number: output shows issue numbers (#429)
 # and prose about limits, and a match ends the job as "limit".
@@ -256,12 +272,37 @@ def precheck(kind, out=None, brief=None):
 
 
 def verdict_of(path):
+    """VERDICT line in the first 5 lines wins; else a [P0]/[P1] bullet or a "Fix before merging" /
+    "patch is incorrect" summary -> fix-first; else merge only for the recognized Codex format (a
+    "Full review comments:" section with only [P2]/[P3] bullets) or an explicit approval in the
+    summary; anything else -> "" (the gate denies and the main session stamps by hand)."""
     try:
-        first = Path(path).read_text().strip().splitlines()[0]
-    except (OSError, IndexError):
+        text = Path(path).read_text().strip()
+    except OSError:
         return ""
-    m = re.match(r"\s*VERDICT:\s*(merge|fix-first|reject)\b", first, re.I)
-    return m.group(1).lower() if m else ""
+    if not text:
+        return ""
+    lines = text.splitlines()
+    for line in lines[:5]:
+        m = re.match(r"\s*VERDICT:\s*(merge|fix-first|reject)\b", line, re.I)
+        if m:
+            return m.group(1).lower()
+    if re.search(r"^\s*[-*]\s*\[P[01]\]", text, re.M):
+        return "fix-first"
+    first = lines[0].strip().lower()
+    if first.startswith("fix before merging") or "patch is incorrect" in first:
+        return "fix-first"
+    # A findings section counts only with at least one [P2]/[P3] bullet in it; a bare heading
+    # approves nothing. Approval phrases are anchored so "did not find any way to verify" or
+    # "no issues could be checked" do not read as approval.
+    if (re.search(r"^\s*full review comments:", text, re.I | re.M)
+            and re.search(r"^\s*[-*]\s*\[P[23]\]", text, re.M)):
+        return "merge"
+    approve = (r"\b(no issues (found|were found)|the patch (looks|is) correct|looks correct to me|"
+               r"did not find any (issues|problems|bugs))\b")
+    if re.search(approve, "\n".join(lines[:3]), re.I):
+        return "merge"
+    return ""
 
 
 def finish(kind, out, rc, final, on_ok=None, brief=None):
@@ -336,7 +377,203 @@ def cmd_device(a):
     return finish("device", out, code, final)
 
 
+def manual_prompt(brief_text):
+    m = re.search(r"^##[ \t]+Prompt for manual generation[ \t]*\n(.*?)(?=^##[ \t]|\Z)",
+                  brief_text, re.S | re.M)
+    return m.group(1).strip() if m else ""
+
+
+def cmd_asset_manual(a):
+    brief = Path(a.brief).resolve()
+    prompt = manual_prompt(brief.read_text())
+    if not prompt:
+        print("cx asset: %s has no 'Prompt for manual generation' section" % brief, file=sys.stderr)
+        return 1
+    out = make_out("asset", brief.stem, a.out)
+    (out / brief.name).write_text(brief.read_text())
+    (out / "meta.json").write_text(json.dumps({"manual": True, "requested_at": int(time.time())}) + "\n")
+    print(prompt)
+    print()
+    print("Paste this into chatgpt.com, then download the image on laptop, desktop or pong.")
+    print("Then run: cx collect %s" % shlex.quote(str(out)))
+    return 0
+
+
+def image_size(path):
+    """(width, height) from a PNG, JPEG or WebP header, or None."""
+    with open(path, "rb") as f:
+        head = f.read(32)
+        if head[:8] == b"\x89PNG\r\n\x1a\n" and len(head) >= 24:
+            return int.from_bytes(head[16:20], "big"), int.from_bytes(head[20:24], "big")
+        if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+            kind = head[12:16]
+            if kind == b"VP8X":
+                return (int.from_bytes(head[24:27], "little") + 1,
+                        int.from_bytes(head[27:30], "little") + 1)
+            if kind == b"VP8L":
+                b = int.from_bytes(head[21:25], "little")
+                return (b & 0x3FFF) + 1, ((b >> 14) & 0x3FFF) + 1
+            if kind == b"VP8 ":
+                return (int.from_bytes(head[26:28], "little") & 0x3FFF,
+                        int.from_bytes(head[28:30], "little") & 0x3FFF)
+            return None
+        if head[:2] == b"\xff\xd8":
+            f.seek(2)
+            while True:
+                m = f.read(2)
+                if len(m) < 2 or m[0] != 0xFF:
+                    return None
+                if m[1] == 0xFF or m[1] == 0x01 or 0xD0 <= m[1] <= 0xD9:
+                    f.seek(-1 if m[1] == 0xFF else 0, 1)
+                    continue
+                ln = f.read(2)
+                if len(ln) < 2:
+                    return None
+                n = int.from_bytes(ln, "big")
+                if 0xC0 <= m[1] <= 0xCF and m[1] not in (0xC4, 0xC8, 0xCC):
+                    d = f.read(5)
+                    if len(d) < 5:
+                        return None
+                    return int.from_bytes(d[3:5], "big"), int.from_bytes(d[1:3], "big")
+                f.seek(n - 2, 1)
+    return None
+
+
+def find_cmd(d, depth, since):
+    """A POSIX sh script that prints `mtime size path` only for images changed after `since`
+    (the cutoff is applied on the host, so older names never leave it), skipping hidden entries,
+    saved-page directories (*_files) and Screenshots folders (never a ChatGPT download). Exits non-zero when the directory cannot be scanned."""
+    names = " -o ".join("-iname '*%s'" % e for e in IMAGE_EXTS)
+    dq = ('"$HOME"' + shlex.quote(d[5:]) if d[5:] else '"$HOME"') if d.startswith("$HOME") else shlex.quote(d)
+    return ("r=$(find %s -maxdepth %d \\( -name '.*' -o -name '*_files' -o -name Screenshots \\) -prune -o -type f "
+            "\\( %s \\) -exec stat -c '%%Y %%s %%n' {} + 2>/dev/null) || exit 1; "
+            "printf '%%s\\n' \"$r\" | while read -r t z p; do "
+            "[ -n \"$t\" ] && [ \"$t\" -gt %d ] && echo \"$t $z $p\"; done; exit 0" % (dq, depth, names, since))
+
+
+def source_run(src, argv_tail, timeout=60):
+    if src["kind"] == "adb" and "serial" not in src:
+        ad = os.environ.get("CX_AD", str(AD_BIN))
+        try:
+            r = subprocess.run([ad, "-s", src["target"], "serial"], capture_output=True, timeout=60)
+        except subprocess.TimeoutExpired:
+            raise OSError("ad -s %s serial timed out" % src["target"])
+        ser = r.stdout.decode(errors="replace").strip().splitlines()
+        if r.returncode != 0 or not ser:
+            raise OSError((r.stderr.decode(errors="replace").strip().splitlines() or ["ad could not reach " + src["target"]])[-1])
+        src["serial"] = ser[-1]
+    if src["kind"] == "ssh":
+        cmd = [os.environ.get("CX_SSH", "ssh"), "-o", "BatchMode=yes", "-o", "ConnectTimeout=6",
+               src["host"]] + argv_tail
+    else:
+        cmd = [os.environ.get("CX_ADB", "adb"), "-s", src["serial"]] + argv_tail
+    return subprocess.run(cmd, capture_output=True, timeout=timeout)
+
+
+def list_source(src, since):
+    """([(mtime, size, path)] newer than `since`, [error per failed directory])."""
+    found, errors = [], []
+    for d, depth in src["dirs"]:
+        cmd = find_cmd(d, depth, since)
+        tail = ["shell", cmd] if src["kind"] == "adb" else ["sh -c " + shlex.quote(cmd)]
+        try:
+            r = source_run(src, tail)
+        except subprocess.TimeoutExpired:
+            errors.append(d)
+            continue
+        if r.returncode != 0:
+            errors.append(d)
+            continue
+        for line in r.stdout.decode(errors="replace").splitlines():
+            parts = line.rstrip("\r").split(" ", 2)
+            if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit() and int(parts[0]) > since:
+                found.append((int(parts[0]), int(parts[1]), parts[2]))
+    return found, errors
+
+
+def fetch(src, path, dest, since):
+    """Copy `path` to `dest` only if it is still newer than `since` (re-checked on the host)."""
+    q = shlex.quote(path)
+    try:
+        if src["kind"] == "adb":
+            r = source_run(src, ["shell", "stat -c %Y " + q], 30)
+            t = r.stdout.decode(errors="replace").strip()
+            if r.returncode != 0 or not t.isdigit() or int(t) <= since:
+                raise OSError("%s changed since listing, skipped" % path)
+            r = source_run(src, ["pull", path, str(dest)], 120)
+        else:
+            cmd = 't=$(stat -c %%Y %s) || exit 3; [ "$t" -gt %d ] || exit 3; cat %s' % (q, since, q)
+            r = source_run(src, ["sh -c " + shlex.quote(cmd)], 120)
+            if r.returncode == 3:
+                raise OSError("%s changed since listing, skipped" % path)
+            if r.returncode == 0:
+                Path(dest).write_bytes(r.stdout)
+    except subprocess.TimeoutExpired:
+        raise OSError("copy of %s timed out" % path)
+    if r.returncode != 0:
+        raise OSError("copy of %s failed" % path)
+
+
+def cmd_collect(a):
+    out = Path(a.out_dir).expanduser()
+    if a.since is not None:
+        since = a.since
+    else:
+        try:
+            since = int(json.loads((out / "meta.json").read_text())["requested_at"])
+        except (OSError, ValueError, KeyError):
+            print("cx collect: no meta.json with requested_at in %s; pass --since EPOCH" % out, file=sys.stderr)
+            return 1
+    table = json.loads(os.environ["CX_IMAGE_SOURCES"]) if os.environ.get("CX_IMAGE_SOURCES") else IMAGE_SOURCES
+    names = list(table) if a.source == "all" else [a.source]
+    if any(n not in table for n in names):
+        print("cx collect: unknown source %r (have %s)" % (a.source, ", ".join(table)), file=sys.stderr)
+        return 1
+    hits = []
+    for n in names:
+        try:
+            found, errors = list_source(table[n], since)
+        except OSError as e:
+            print("source %s unreachable: %s" % (n, e))
+            continue
+        for er in errors:
+            print("source %s: could not scan %s" % (n, er))
+        hits += [(m, sz, p, n) for m, sz, p in found]
+    hits.sort(key=lambda h: -h[0])
+    if not hits:
+        print("no new image yet on %s" % ", ".join(names))
+        return 1
+    dest = out / "collected"
+    dest.mkdir(parents=True, exist_ok=True)
+    taken, copied = set(), 0
+    for m, sz, p, n in hits:
+        if copied >= a.count:
+            break
+        base = "%s-%s" % (n, os.path.basename(p))
+        stem, ext = os.path.splitext(base)
+        i = 1
+        while base in taken:
+            i += 1
+            base = "%s-%d%s" % (stem, i, ext)
+        while (dest / base).exists():
+            i += 1
+            base = "%s-%d%s" % (stem, i, ext)
+        taken.add(base)
+        local = dest / base
+        try:
+            fetch(table[n], p, local, since)
+        except OSError as e:
+            print("source %s: %s" % (n, e))
+            continue
+        copied += 1
+        dim = image_size(local)
+        print("%s\t%s\t%d bytes\t%s\t%s" % (n, p, sz, "%dx%d" % dim if dim else "?x?", local))
+    return 0 if copied else 1
+
+
 def cmd_asset(a):
+    if a.manual:
+        return cmd_asset_manual(a)
     wt = Path(a.worktree).resolve()
     brief = Path(a.brief).resolve()
     out = Path(a.out).expanduser() if a.out else make_out("asset", brief.stem, None)
@@ -392,7 +629,12 @@ def main(argv=None):
     p = sub.add_parser("device"); p.add_argument("brief"); p.add_argument("--out")
     p.add_argument("--model"); p.add_argument("--effort"); p.set_defaults(f=cmd_device)
     p = sub.add_parser("asset"); p.add_argument("worktree"); p.add_argument("brief")
-    p.add_argument("--base", required=True); p.add_argument("--out"); p.set_defaults(f=cmd_asset)
+    p.add_argument("--base", required=True); p.add_argument("--out")
+    p.add_argument("--manual", action="store_true"); p.set_defaults(f=cmd_asset)
+    p = sub.add_parser("collect"); p.add_argument("out_dir")
+    p.add_argument("--from", dest="source", default="all", help="laptop|desktop|pong|all")
+    p.add_argument("--count", type=int, default=1); p.add_argument("--since", type=int)
+    p.set_defaults(f=cmd_collect)
     p = sub.add_parser("stamp"); p.add_argument("worktree"); p.add_argument("--report")
     p.add_argument("--kind", choices=["review", "asset", "skip"], default="review")
     p.add_argument("--reason"); p.add_argument("--verdict", choices=["merge", "fix-first", "reject"])

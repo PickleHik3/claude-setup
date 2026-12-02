@@ -35,6 +35,22 @@ out = args[args.index("-o") + 1]
 open(out, "w").write("VERDICT: merge\\n[minor] a:1 - x - y\\nCould not run builds.\\n")
 """
 
+FAKE_SSH = """#!/bin/sh
+# fake ssh: skip -o options, take the host, run the rest locally
+while [ "$1" = "-o" ]; do shift 2; done
+host=$1; shift
+[ "$host" = FAIL ] && { echo "Connection timed out" >&2; exit 255; }
+exec sh -c "$*"
+"""
+
+FAKE_ADB = """#!/bin/sh
+shift 2
+case "$1" in
+  shell) shift; exec sh -c "$*" ;;
+  pull) cp "$2" "$3" ;;
+esac
+"""
+
 
 class T(unittest.TestCase):
     def setUp(self):
@@ -224,6 +240,217 @@ class T(unittest.TestCase):
         self.assertEqual(rc, 1)
         rc, _, _ = self.run_cx("stamp", str(self.wt), "--kind", "skip", "--reason", "docs only")
         self.assertEqual(rc, 0)
+
+    # ---- manual route ----
+    def manual_brief(self, section=True):
+        b = self.d / "mbrief.md"
+        b.write_text("## Goal\nx\n\n" + ("## Prompt for manual generation\nDraw a red fox, #ff0000.\n\n" if section else "")
+                     + "## Method\nm\n")
+        return b
+
+    def test_manual_writes_meta_and_prints_prompt(self):
+        t0 = int(time.time())
+        rc, out, err = self.run_cx("asset", str(self.wt), str(self.manual_brief()), "--base", "HEAD",
+                                   "--manual", "--out", str(self.d / "o"))
+        self.assertEqual(rc, 0, err)
+        self.assertIn("Draw a red fox, #ff0000.", out)
+        self.assertNotIn("## Method", out)
+        self.assertIn("cx collect %s" % (self.d / "o"), out)
+        self.assertGreaterEqual(json.loads((self.d / "o" / "meta.json").read_text())["requested_at"], t0)
+        self.assertFalse((self.d / "args").exists())
+        self.assertFalse((self.d / "state" / "stamps").exists())
+
+    def test_manual_needs_section(self):
+        rc, _, err = self.run_cx("asset", str(self.wt), str(self.manual_brief(False)), "--base", "HEAD",
+                                 "--manual", "--out", str(self.d / "o"))
+        self.assertEqual(rc, 1)
+        self.assertIn("Prompt for manual generation", err)
+
+    def fake_remote(self):
+        for name, body in (("fakessh", FAKE_SSH), ("fakeadb", FAKE_ADB)):
+            f = self.d / name
+            f.write_text(body)
+            f.chmod(f.stat().st_mode | stat.S_IEXEC)
+            os.environ["CX_" + name[4:].upper()] = str(f)
+        roots = {}
+        for n in ("a", "b", "c"):
+            (self.d / n).mkdir()
+            roots[n] = self.d / n
+        os.environ["CX_IMAGE_SOURCES"] = json.dumps({
+            "laptop": {"kind": "ssh", "host": "h", "dirs": [[str(roots["a"]), 1]]},
+            "desktop": {"kind": "ssh", "host": "FAIL", "dirs": [[str(roots["b"]), 1]]},
+            "pong": {"kind": "adb", "serial": "s", "dirs": [[str(roots["c"]), 2]]}})
+        return roots
+
+    def put(self, path, age, data=b"\x89PNG\r\n\x1a\n" + bytes(8) + (3).to_bytes(4, "big") + (2).to_bytes(4, "big")):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        t = time.time() - age
+        os.utime(path, (t, t))
+
+    def test_collect_filters_sorts_and_skips(self):
+        roots = self.fake_remote()
+        a, c = roots["a"], roots["c"]
+        self.put(a / "new1.png", 100)
+        self.put(a / "old.png", 5000)
+        self.put(a / "notes.txt", 10)
+        self.put(a / ".hidden.png", 10)
+        self.put(a / "page_files" / "x.png", 10)
+        self.put(a / "Screenshots" / "shot.png", 10)
+        self.put(c / "Sub" / "newest.png", 20)
+        self.put(c / ".thumbnails" / "t.png", 10)
+        out = self.d / "o"
+        out.mkdir()
+        since = str(int(time.time()) - 600)
+        rc, so, err = self.run_cx("collect", str(out), "--since", since, "--count", "5")
+        self.assertEqual(rc, 0, err)
+        lines = [l for l in so.splitlines() if "\t" in l]
+        self.assertEqual([l.split("\t")[0] for l in lines], ["pong", "laptop"])
+        self.assertIn("3x2", lines[0])
+        self.assertIn("source desktop: could not scan", so)
+        self.assertEqual(sorted(p.name for p in (out / "collected").iterdir()),
+                         ["laptop-new1.png", "pong-newest.png"])
+        rc, so, _ = self.run_cx("collect", str(out), "--since", since)  # count 1
+        self.assertEqual([l.split("\t")[0] for l in so.splitlines() if "\t" in l], ["pong"])
+
+    def test_collect_none_and_default_cutoff(self):
+        roots = self.fake_remote()
+        out = self.d / "o"
+        rc, _, _ = self.run_cx("asset", str(self.wt), str(self.manual_brief()), "--base", "HEAD",
+                               "--manual", "--out", str(out))
+        self.assertEqual(rc, 0)
+        self.put(roots["a"] / "before.png", 3600)
+        self.put(roots["a"] / "justbefore.png", 30)
+        rc, so, _ = self.run_cx("collect", str(out), "--from", "laptop")
+        self.assertEqual(rc, 1)
+        self.assertIn("no new image yet on laptop", so)
+        self.put(roots["a"] / "after.png", -2)
+        rc, so, _ = self.run_cx("collect", str(out), "--from", "laptop")
+        self.assertEqual(rc, 0)
+        self.assertIn("after.png", so)
+        self.assertNotIn("before.png", so)
+        self.assertNotIn("justbefore.png", so)
+
+    def test_verdict_of_codex_builtin_review(self):
+        self.assertEqual(cx.verdict_of(HERE / "fixtures" / "codex-review-p1.md"), "fix-first")
+        low = self.d / "low.md"
+        low.write_text("No issues found.\n")
+        self.assertEqual(cx.verdict_of(low), "merge")
+        low.write_text("Some free text about the diff.\nNothing else.\n")
+        self.assertEqual(cx.verdict_of(low), "")
+        low.write_text("Looks fine.\n\nFull review comments:\n\n- [P2] nit - a.py:1-1\n  x\n- [P3] nit - b.py:2-2\n")
+        self.assertEqual(cx.verdict_of(low), "merge")
+        low.write_text("Fix before merging: x\n")
+        self.assertEqual(cx.verdict_of(low), "fix-first")
+        low.write_text("intro\nVERDICT: reject\n- [P2] x\n")
+        self.assertEqual(cx.verdict_of(low), "reject")
+        low.write_text("")
+        self.assertEqual(cx.verdict_of(low), "")
+        self.assertEqual(cx.verdict_of(self.d / "missing.md"), "")
+        # Ambiguous reports approve nothing.
+        low.write_text("I did not find any way to verify correctness.\n")
+        self.assertEqual(cx.verdict_of(low), "")
+        low.write_text("Summary.\n\nFull review comments:\n\n(none listed)\n")
+        self.assertEqual(cx.verdict_of(low), "")
+        low.write_text("The patch looks correct.\n")
+        self.assertEqual(cx.verdict_of(low), "merge")
+
+    def test_collect_cutoff_exact_dirs_and_names(self):
+        roots = self.fake_remote()
+        os.environ["CX_IMAGE_SOURCES"] = json.dumps({
+            "pong": {"kind": "adb", "serial": "s", "dirs": [
+                [str(roots["c"] / "nodir"), 2], [str(roots["c"] / "P"), 2]]}})
+        self.put(roots["c"] / "P" / "x" / "i.png", 30)
+        self.put(roots["c"] / "P" / "y" / "i.png", 20)
+        self.put(roots["c"] / "P" / "old.png", 130)
+        out = self.d / "o"
+        out.mkdir()
+        rc, so, _ = self.run_cx("collect", str(out), "--since", str(int(time.time()) - 100), "--count", "5")
+        self.assertEqual(rc, 0)
+        self.assertIn("could not scan", so)
+        self.assertNotIn("old.png", so)
+        self.assertEqual(sorted(p.name for p in (out / "collected").iterdir()), ["pong-i-2.png", "pong-i.png"])
+
+    def test_collect_resolves_pong_with_ad(self):
+        roots = self.fake_remote()
+        ad = self.d / "fakead"
+        ad.write_text("#!/bin/sh\n[ \"$1 $2 $3\" = '-s pong serial' ] && echo 10.0.0.5:5555\n")
+        ad.chmod(0o755)
+        os.environ["CX_AD"] = str(ad)
+        os.environ["CX_IMAGE_SOURCES"] = json.dumps({
+            "pong": {"kind": "adb", "target": "pong", "dirs": [[str(roots["c"]), 1]]}})
+        self.put(roots["c"] / "a.png", 5)
+        out = self.d / "o"
+        out.mkdir()
+        rc, so, _ = self.run_cx("collect", str(out), "--since", str(int(time.time()) - 100))
+        self.assertEqual(rc, 0, so)
+        self.assertIn("pong\t", so)
+
+    def test_collect_copy_failure_exits_1(self):
+        roots = self.fake_remote()
+        os.environ["CX_IMAGE_SOURCES"] = json.dumps({
+            "pong": {"kind": "adb", "serial": "s", "dirs": [[str(roots["c"]), 1]]}})
+        self.put(roots["c"] / "a.png", 5)
+        (self.d / "fakeadb").write_text(FAKE_ADB.replace('cp "$2" "$3"', "exit 1"))
+        out = self.d / "o"
+        out.mkdir()
+        rc, so, _ = self.run_cx("collect", str(out), "--since", str(int(time.time()) - 100))
+        self.assertEqual(rc, 1)
+
+    def test_manual_prints_quoted_out(self):
+        rc, out, _ = self.run_cx("asset", str(self.wt), str(self.manual_brief()), "--base", "HEAD",
+                                 "--manual", "--out", str(self.d / "o p"))
+        self.assertIn("cx collect '%s'" % (self.d / "o p"), out)
+
+    def test_collect_count_counts_copies_and_keeps_old_files(self):
+        roots = self.fake_remote()
+        os.environ["CX_IMAGE_SOURCES"] = json.dumps({
+            "pong": {"kind": "adb", "serial": "s", "dirs": [[str(roots["c"]), 3]]}})
+        self.put(roots["c"] / "a.png", 5)
+        self.put(roots["c"] / "d1" / "d2" / "b.png", 10)
+        out = self.d / "o"
+        (out / "collected").mkdir(parents=True)
+        (out / "collected" / "pong-a.png").write_text("earlier")
+        (self.d / "fakeadb").write_text(FAKE_ADB.replace('pull) cp', 'pull) case "$2" in *a.png) exit 1;; esac; cp'))
+        rc, so, _ = self.run_cx("collect", str(out), "--since", str(int(time.time()) - 100))
+        self.assertEqual(rc, 0, so)
+        self.assertIn("b.png", so)
+        self.assertEqual((out / "collected" / "pong-a.png").read_text(), "earlier")
+        (self.d / "fakeadb").write_text(FAKE_ADB)
+        rc, so, _ = self.run_cx("collect", str(out), "--since", str(int(time.time()) - 100))
+        self.assertTrue((out / "collected" / "pong-a-2.png").exists())
+
+    def test_collect_skips_file_changed_since_listing(self):
+        roots = self.fake_remote()
+        src = {"kind": "ssh", "host": "h", "dirs": [[str(roots["a"]), 1]]}
+        f = roots["a"] / "x.png"
+        self.put(f, 5)
+        dest = self.d / "x.out"
+        with self.assertRaises(OSError):
+            cx.fetch(src, str(f), dest, int(time.time()) + 100)
+        cx.fetch(src, str(f), dest, int(time.time()) - 100)
+        self.assertTrue(dest.exists())
+
+    def test_scan_error_carries_no_stderr(self):
+        roots = self.fake_remote()
+        found, errs = cx.list_source({"kind": "ssh", "host": "h", "dirs": [[str(roots["a"] / "nope"), 1]]}, 0)
+        self.assertEqual(errs, [str(roots["a"] / "nope")])
+
+    def test_image_size(self):
+        png = self.d / "t.png"
+        png.write_bytes(b"\x89PNG\r\n\x1a\n" + bytes(8) + (640).to_bytes(4, "big") + (480).to_bytes(4, "big"))
+        self.assertEqual(cx.image_size(png), (640, 480))
+        jpg = self.d / "t.jpg"
+        jpg.write_bytes(b"\xff\xd8\xff\xe0\x00\x04ab" + b"\xff\xc0\x00\x0b\x08" + (300).to_bytes(2, "big")
+                        + (400).to_bytes(2, "big") + b"\x01\x01\x11\x00")
+        self.assertEqual(cx.image_size(jpg), (400, 300))
+        webp = self.d / "t.webp"
+        webp.write_bytes(b"RIFF" + bytes(4) + b"WEBPVP8X" + bytes(4) + bytes(4)
+                         + (99).to_bytes(3, "little") + (49).to_bytes(3, "little"))
+        self.assertEqual(cx.image_size(webp), (100, 50))
+        junk = self.d / "j.png"
+        junk.write_bytes(b"nope")
+        self.assertIsNone(cx.image_size(junk))
 
 
 if __name__ == "__main__":
