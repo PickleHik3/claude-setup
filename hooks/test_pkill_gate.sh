@@ -19,12 +19,12 @@ check "pkill by name, no -f" allow 'pkill gtk3-demo'
 check "pkill -P parent" allow 'pkill -TERM -P 1234'
 check "kill by pid" allow 'kill $(cat /tmp/pid)'
 check "pkill only in a string" allow 'echo "never use pkill -f here"'
-check "pkill -f inside ssh to another host" deny "ssh termux 'pkill -f gtk3-demo'"
+check "pkill -f inside ssh to another host" deny "ssh host 'pkill -f gtk3-demo'"
 check "pgrep -f quoted pattern" deny 'pgrep -f "contract-tests.sh"'
 check "pgrep -fl in a chain" deny 'cd /tmp && pgrep -fl logcat | head'
 check "pgrep -f bracket pattern" allow "pgrep -f '[c]ontract-tests.sh'"
 check "pgrep by name, no -f" allow 'pgrep gtk3-demo'
-check "pgrep -f inside ssh" deny "ssh termux 'pgrep -f gtk3-demo'"
+check "pgrep -f inside ssh" deny "ssh host 'pgrep -f gtk3-demo'"
 check "pgrep with long delimiter option" deny "pgrep -f --delimiter '[,]' worker"
 check "pgrep with uid option" deny 'pgrep -f -u 1000 worker'
 check "pgrep --opt=value" deny 'pgrep -f --parent=1 worker'
@@ -34,6 +34,8 @@ check "quoted separator then pgrep -f" deny "printf '%s\\n' ';' ; pgrep -f worke
 json=$(python3 -c 'import json; print(json.dumps({"tool_name":"Bash","tool_input":{"command":"pgrep -f worker"}}))')
 out=$(printf '%s' "$json" | python3 pkill-gate.py)
 if [[ $out == *"pgrep -f '[w]orker'"* && $out != *pkill* ]]; then echo "ok   pgrep denial guidance"; else echo "FAIL pgrep denial guidance: $out"; fail=1; fi
+check "comment before pgrep -f" deny $'# it\'s a comment\npgrep -f worker'
+check "pgrep -f only in a comment" allow $'echo hi # pgrep -f worker\nls'
 check "no pkill at all" allow 'ls -la'
 check "other tool is ignored" allow ''
 out=$(printf '%s' '{"tool_name":"Read","tool_input":{"file_path":"/x"}}' | python3 pkill-gate.py)

@@ -24,9 +24,37 @@ LONG_VALUE = {"--delimiter", "--euid", "--uid", "--pgroup", "--group", "--parent
               "--terminal", "--ns", "--nslist", "--pidfile", "--signal"}
 
 
+def strip_comments(command):
+    """Drop shell comments: a `#` that starts a word outside quotes runs to the end of its line."""
+    out, quote, prev, i = [], None, "\n", 0
+    while i < len(command):
+        c = command[i]
+        if quote:
+            if c == "\\" and quote == '"' and i + 1 < len(command):
+                out.append(c)
+                i += 1
+                c = command[i]
+            elif c == quote:
+                quote = None
+        elif c == "\\" and i + 1 < len(command):
+            out.append(c)
+            i += 1
+            c = command[i]
+        elif c in "'\"":
+            quote = c
+        elif c == "#" and (prev.isspace() or prev in ";&|()"):
+            while i < len(command) and command[i] != "\n":
+                i += 1
+            continue
+        out.append(c)
+        prev = c
+        i += 1
+    return "".join(out)
+
+
 def tokenize(command):
     """Raw tokens: quotes are kept, so a quoted `;` is not mistaken for a separator."""
-    lex = shlex.shlex(command.replace("\n", " ; "), posix=False, punctuation_chars=";&|()")
+    lex = shlex.shlex(strip_comments(command).replace("\n", " ; "), posix=False, punctuation_chars=";&|()")
     lex.whitespace_split = True
     lex.commenters = ""
     return list(lex)

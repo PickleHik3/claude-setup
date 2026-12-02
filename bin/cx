@@ -376,6 +376,17 @@ def verdict_of(path):
     verdict = json_verdict(text)
     if verdict is not None:
         return verdict
+    # Lines inside fenced code blocks are examples, not findings or approvals.
+    kept, fenced = [], False
+    for line in lines:
+        if re.match(r"\s*(```|~~~)", line):
+            fenced = not fenced
+        elif not fenced:
+            kept.append(line)
+    lines = kept
+    text = "\n".join(lines)
+    if not lines:
+        return ""
     if re.search(r"^\s*[-*]\s*\[P[01]\]", text, re.M):
         return "fix-first"
     # [P2]/[P3] bullets alone mean merge, with or without a "Full review comments:" heading; a

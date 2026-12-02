@@ -15,22 +15,55 @@ import re
 import shlex
 import sys
 
-SEPARATORS = {";", "&&", "||", "|", "&", "(", ")", "\n"}
+SEPARATORS = {";", "&&", "||", "|", "&", "(", ")", "\n", ";;", ";&"}
 # Commands whose string argument is run by another shell.
 RUNNERS = {"ssh", "bash", "sh", "zsh", "dash", "su", "adb", "runas"}
 # Words after which the next word is a command.
-LEADERS = {"until", "while", "do", "then", "else", "elif", "!", "{", "time"}
+LEADERS = {"until", "while", "do", "then", "else", "elif", "if", "!", "{", "time"}
 # Commands that run the next command; their options and values are skipped.
 WRAPPERS = {"env", "command", "nice", "timeout", "stdbuf", "nohup", "exec", "sudo", "ionice",
             "setsid"}
 WRAPPER_VALUE_OPTS = {"-s", "-k", "-u", "-g", "-C", "-n", "-c", "-p", "-i", "-o", "-e"}
 GREPS = {"grep", "egrep", "fgrep", "rg"}
+# grep options that take a value: short letters and long names (also given as --name=value).
+GREP_SHORT_VALUE = "efmABCdD"
+GREP_LONG_VALUE = {"--regexp", "--file", "--max-count", "--context", "--after-context",
+                   "--before-context", "--label", "--include", "--exclude", "--exclude-from",
+                   "--exclude-dir", "--directories", "--devices", "--binary-files"}
 ASSIGN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+
+
+def strip_comments(command):
+    """Drop shell comments: a `#` that starts a word outside quotes runs to the end of its line."""
+    out, quote, prev, i = [], None, "\n", 0
+    while i < len(command):
+        c = command[i]
+        if quote:
+            if c == "\\" and quote == '"' and i + 1 < len(command):
+                out.append(c)
+                i += 1
+                c = command[i]
+            elif c == quote:
+                quote = None
+        elif c == "\\" and i + 1 < len(command):
+            out.append(c)
+            i += 1
+            c = command[i]
+        elif c in "'\"":
+            quote = c
+        elif c == "#" and (prev.isspace() or prev in ";&|()"):
+            while i < len(command) and command[i] != "\n":
+                i += 1
+            continue
+        out.append(c)
+        prev = c
+        i += 1
+    return "".join(out)
 
 
 def tokenize(command):
     """Raw tokens: quotes are kept, so a quoted `;` is not mistaken for a separator."""
-    lex = shlex.shlex(command.replace("\n", " ; "), posix=False, punctuation_chars=";&|()")
+    lex = shlex.shlex(strip_comments(command).replace("\n", " ; "), posix=False, punctuation_chars=";&|()")
     lex.whitespace_split = True
     lex.commenters = ""
     return list(lex)
@@ -99,7 +132,18 @@ def has_wait_loop(command, outer=()):
                 a = unquote(tokens[j])
                 if a == "--":
                     break
-                if a in ("--quiet", "--silent") or (re.match(r"-[A-Za-z]+$", a) and "q" in a):
+                quiet = a in ("--quiet", "--silent")
+                if a in GREP_LONG_VALUE:
+                    j += 1
+                elif re.match(r"-[A-Za-z]+$", a):
+                    for k, ch in enumerate(a[1:]):
+                        if ch == "q":
+                            quiet = True
+                        if ch in GREP_SHORT_VALUE:
+                            if k == len(a) - 2:
+                                j += 1  # the value is the next word
+                            break
+                if quiet:
                     for e in polling:
                         e[1] = True
                 j += 1

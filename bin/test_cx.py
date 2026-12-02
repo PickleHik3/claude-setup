@@ -854,6 +854,15 @@ class T(unittest.TestCase):
         self.assertEqual(put({"findings": None, "overall_correctness": "patch is correct"}), "")
         self.assertEqual(put({"findings": {}, "overall_correctness": "patch is correct"}), "")
 
+    def test_verdict_of_ignores_fenced_priority_examples(self):
+        f = self.d / "fenced.md"
+        f.write_text("Fix before merging: x\n\nExample format:\n```\n- [P2] nit - a.py:1-1\n```\n")
+        self.assertEqual(cx.verdict_of(f), "fix-first")
+        f.write_text("Summary.\n~~~\nNo issues found.\n- [P1] x\n~~~\n- [P3] nit - b.py:2-2\n")
+        self.assertEqual(cx.verdict_of(f), "merge")
+        f.write_text("```\n- [P1] x\n```\n- [P2] nit - b.py:2-2\n")
+        self.assertEqual(cx.verdict_of(f), "merge")
+
     def test_verdict_of_low_priority_markdown_without_heading(self):
         low = self.d / "nohead.md"
         low.write_text("Fix before merging: x\n\n- [P2] nit - a.py:1-1\n  x\n- [P3] nit - b.py:2-2\n")

@@ -24,6 +24,12 @@ check "remote pgrep in local loop condition" deny "while ssh host 'pgrep -x work
 check "remote grep -q with local sleep" deny "until ssh host 'grep -q DONE log'; do sleep 5; done"
 check "quoted separator in output text" allow "printf '%s\\n' ';' while pgrep"
 check "grep literal -q after --" allow 'while read -r line; do grep -- -q "$line"; sleep 1; done < files'
+check "pgrep in an if condition" deny 'while true; do if pgrep -x worker; then sleep 5; else break; fi; done'
+check "comment before multiline poll" deny $'# don\'t wait here\nuntil ! pgrep -x worker; do sleep 5; done'
+check "pgrep only in a comment" allow $'while read x; do echo $x; done < f # until pgrep -x w'
+check "grep -e consumes literal -q" allow 'while read -r f; do grep -e '"'-q'"' "$f"; sleep 1; done < files'
+check "grep --regexp=value is not quiet" allow 'while read -r f; do grep --regexp=-q "$f"; sleep 1; done < files'
+check "grep -qe is quiet" deny 'until grep -qe DONE log; do sleep 5; done'
 check "single pgrep" allow 'pgrep -x java'
 check "pgrep in a subshell, no loop" allow 'echo $(pgrep -x java)'
 check "while read loop" allow 'while read -r line; do echo "$line"; done < file'
