@@ -17,6 +17,13 @@ check "loop after a chain" deny 'cd /tmp && until ! pgrep -x java; do sleep 5; d
 check "multi-line loop" deny $'until ! pgrep -f x\ndo\n  sleep 5\ndone'
 check "ssh-wrapped loop" deny "ssh host 'until ! pgrep -f build.sh; do sleep 5; done'"
 check "bash -c loop" deny "bash -c 'while ! grep -q ok log; do sleep 1; done'"
+check "assignment-prefixed pgrep" deny 'until ! LC_ALL=C pgrep -x worker; do sleep 5; done'
+check "env-wrapped pgrep" deny 'while env LC_ALL=C pgrep -x worker; do sleep 5; done'
+check "timeout-wrapped pgrep" deny 'until ! timeout 5 pgrep -x worker; do sleep 5; done'
+check "remote pgrep in local loop condition" deny "while ssh host 'pgrep -x worker'; do sleep 5; done"
+check "remote grep -q with local sleep" deny "until ssh host 'grep -q DONE log'; do sleep 5; done"
+check "quoted separator in output text" allow "printf '%s\\n' ';' while pgrep"
+check "grep literal -q after --" allow 'while read -r line; do grep -- -q "$line"; sleep 1; done < files'
 check "single pgrep" allow 'pgrep -x java'
 check "pgrep in a subshell, no loop" allow 'echo $(pgrep -x java)'
 check "while read loop" allow 'while read -r line; do echo "$line"; done < file'

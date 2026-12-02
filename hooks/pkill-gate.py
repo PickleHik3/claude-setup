@@ -17,14 +17,30 @@ import sys
 SEPARATORS = {";", "&&", "||", "|", "&", "(", ")", "\n"}
 # Commands whose string argument is run by another shell.
 RUNNERS = {"ssh", "bash", "sh", "zsh", "dash", "su", "adb", "runas"}
+TARGETS = ("pkill", "pgrep")
+# Options that take a value: short letters, and long names (also given as --name=value).
+SHORT_VALUE = "gGPstuUdF"
+LONG_VALUE = {"--delimiter", "--euid", "--uid", "--pgroup", "--group", "--parent", "--session",
+              "--terminal", "--ns", "--nslist", "--pidfile", "--signal"}
 
 
-def self_matching_pkills(command):
-    """The patterns of `pkill -f` calls in command that would match their own shell."""
-    lex = shlex.shlex(command, posix=True, punctuation_chars=";&|()")
+def tokenize(command):
+    """Raw tokens: quotes are kept, so a quoted `;` is not mistaken for a separator."""
+    lex = shlex.shlex(command.replace("\n", " ; "), posix=False, punctuation_chars=";&|()")
     lex.whitespace_split = True
     lex.commenters = ""
-    tokens = list(lex)
+    return list(lex)
+
+
+def unquote(t):
+    if len(t) >= 2 and t[0] in "'\"" and t[-1] == t[0]:
+        return t[1:-1]
+    return t
+
+
+def self_matching(command):
+    """(executable, pattern) of `pkill -f` / `pgrep -f` calls in command that match their own shell."""
+    tokens = tokenize(command)
     found = []
     i = 0
     starts_command, runner = True, False
@@ -34,37 +50,57 @@ def self_matching_pkills(command):
             starts_command, runner = True, False
             i += 1
             continue
+        word = unquote(t)
+        base = word.rsplit("/", 1)[-1]
         if starts_command:
-            runner = t.rsplit("/", 1)[-1] in RUNNERS
+            runner = base in RUNNERS
             starts_command = False
-        if t.rsplit("/", 1)[-1] not in ("pkill", "pgrep"):
+        if base not in TARGETS:
             # A command handed to another shell as one string (ssh host '...', bash -c '...')
             # runs there as `sh -c '<string>'`, so the same self-match applies.
-            if runner and ("pkill" in t or "pgrep" in t) and " " in t:
-                found.extend(self_matching_pkills(t))
+            if runner and ("pkill" in word or "pgrep" in word) and " " in word:
+                found.extend(self_matching(word))
             i += 1
             continue
         full, pattern, j = False, None, i + 1
         while j < len(tokens) and tokens[j] not in SEPARATORS:
-            t = tokens[j]
+            t = unquote(tokens[j])
             if t == "--full":
                 full = True
             elif t.startswith("--"):
-                pass
+                if t in LONG_VALUE:
+                    j += 1
             elif t.startswith("-") and len(t) > 1 and not t[1:].isdigit():
                 letters = t[1:]
-                full = full or "f" in letters
-                # Options that take a value: -g -G -P -s -t -u -U -d -F (and their attached forms).
-                if letters[-1] in "gGPstuUdF" and len(letters) == 1:
-                    j += 1
-            elif pattern is None and not (t.startswith("-") and t[1:].isdigit()):
+                for k, ch in enumerate(letters):
+                    if ch in SHORT_VALUE:
+                        if k == len(letters) - 1:
+                            j += 1  # the value is the next word
+                        break
+                    if ch == "f":
+                        full = True
+            elif pattern is None:
                 pattern = t
             j += 1
         if full and pattern and "[" not in pattern:
-            found.append(pattern)
+            found.append((base, pattern))
         i = j
         starts_command = True
     return found
+
+
+def reason(exe, pattern):
+    bracket = "%s -f '[%s]%s'" % (exe, pattern[:1], pattern[1:])
+    if exe == "pgrep":
+        return ("pgrep -f %r would also match the shell running this command (its command line "
+                "holds the same text), so it always reports \"found\". Check a background job "
+                "by the PID saved when it started (`cmd & echo $! > pidfile`, then `kill -0 "
+                "$(cat pidfile)`), or put a bracket in the pattern so it cannot match itself: "
+                "%s." % (pattern, bracket))
+    return ("pkill -f %r would also match the shell running this command (its command line "
+            "holds the same text) and kill it. Stop a background job by the PID saved when "
+            "it started (`cmd & echo $! > pidfile`, then `kill $(cat pidfile)`), or put a "
+            "bracket in the pattern so it cannot match itself: %s." % (pattern, bracket))
 
 
 def main():
@@ -75,21 +111,14 @@ def main():
         command = (d.get("tool_input") or {}).get("command") or ""
         if not re.search(r"\b(pkill|pgrep)\b", command):
             return
-        hits = self_matching_pkills(command)
+        hits = self_matching(command)
     except Exception:
         return
     if hits:
         json.dump({"hookSpecificOutput": {
             "hookEventName": "PreToolUse",
             "permissionDecision": "deny",
-            "permissionDecisionReason": (
-                "pkill/pgrep -f %r would also match the shell running this command (its command "
-                "line holds the same text): pkill kills that shell and pgrep always reports "
-                "\"found\". Stop or check a background job by the PID saved when it started "
-                "(`cmd & echo $! > pidfile`, then `kill $(cat pidfile)` or `kill -0 $(cat "
-                "pidfile)`), or put a bracket in the pattern so it cannot match itself: "
-                "pkill -f '[%s]%s'."
-                % (hits[0], hits[0][:1], hits[0][1:])),
+            "permissionDecisionReason": reason(*hits[0]),
         }}, sys.stdout)
 
 

@@ -839,6 +839,30 @@ class T(unittest.TestCase):
         j.write_text("VERDICT: merge\n" + json.dumps({"findings": [{"priority": 1}]}))
         self.assertEqual(cx.verdict_of(j), "merge")
 
+    def test_verdict_of_malformed_json_review(self):
+        j = self.d / "m.json"
+
+        def put(data):
+            j.write_text(json.dumps(data))
+            return cx.verdict_of(j)
+        self.assertEqual(put({"findings": [{"priority": 4}]}), "fix-first")
+        self.assertEqual(put({"findings": [{"priority": -1}]}), "fix-first")
+        self.assertEqual(put({"findings": [{"priority": True}]}), "fix-first")
+        self.assertEqual(put({"findings": [{"priority": 2.0, "title": "x"}]}), "fix-first")
+        self.assertEqual(put({"findings": [{"priority": "3"}]}), "fix-first")
+        self.assertEqual(put({"findings": "none", "overall_correctness": "patch is correct"}), "")
+        self.assertEqual(put({"findings": None, "overall_correctness": "patch is correct"}), "")
+        self.assertEqual(put({"findings": {}, "overall_correctness": "patch is correct"}), "")
+
+    def test_verdict_of_low_priority_markdown_without_heading(self):
+        low = self.d / "nohead.md"
+        low.write_text("Fix before merging: x\n\n- [P2] nit - a.py:1-1\n  x\n- [P3] nit - b.py:2-2\n")
+        self.assertEqual(cx.verdict_of(low), "merge")
+        low.write_text("Notes\n\n* [P3] nit - b.py:2-2\n")
+        self.assertEqual(cx.verdict_of(low), "merge")
+        low.write_text("- [P1] bad - a.py:1-1\n- [P2] nit - b.py:2-2\n")
+        self.assertEqual(cx.verdict_of(low), "fix-first")
+
     def test_verdict_of_codex_builtin_review(self):
         self.assertEqual(cx.verdict_of(HERE / "fixtures" / "codex-review-p1.md"), "fix-first")
         low = self.d / "low.md"

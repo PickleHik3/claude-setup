@@ -25,6 +25,15 @@ check "pgrep -fl in a chain" deny 'cd /tmp && pgrep -fl logcat | head'
 check "pgrep -f bracket pattern" allow "pgrep -f '[c]ontract-tests.sh'"
 check "pgrep by name, no -f" allow 'pgrep gtk3-demo'
 check "pgrep -f inside ssh" deny "ssh termux 'pgrep -f gtk3-demo'"
+check "pgrep with long delimiter option" deny "pgrep -f --delimiter '[,]' worker"
+check "pgrep with uid option" deny 'pgrep -f -u 1000 worker'
+check "pgrep --opt=value" deny 'pgrep -f --parent=1 worker'
+check "pgrep bracket after option value" allow "pgrep -f -d , '[w]orker'"
+check "quoted separator in output text" allow "echo ';' && pgrep -f '[w]orker'"
+check "quoted separator then pgrep -f" deny "printf '%s\\n' ';' ; pgrep -f worker"
+json=$(python3 -c 'import json; print(json.dumps({"tool_name":"Bash","tool_input":{"command":"pgrep -f worker"}}))')
+out=$(printf '%s' "$json" | python3 pkill-gate.py)
+if [[ $out == *"pgrep -f '[w]orker'"* && $out != *pkill* ]]; then echo "ok   pgrep denial guidance"; else echo "FAIL pgrep denial guidance: $out"; fail=1; fi
 check "no pkill at all" allow 'ls -la'
 check "other tool is ignored" allow ''
 out=$(printf '%s' '{"tool_name":"Read","tool_input":{"file_path":"/x"}}' | python3 pkill-gate.py)

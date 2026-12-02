@@ -327,7 +327,9 @@ def precheck(kind, out=None, brief=None, nano=True):
 
 def json_verdict(text):
     """Verdict of Codex's JSON review ({"findings": [...], "overall_correctness": ...}), or None
-    when text is not that. A finding with a missing or non-int priority counts as priority 1."""
+    when text is not that. Only priority 2 or 3 is low; any other value (a missing, non-int,
+    bool or out-of-range priority) counts as fix-first. A `findings` value that is not a list
+    makes the review invalid ("")."""
     body = re.sub(r"^```\w*\s*|\s*```$", "", text.strip())
     try:
         data = json.loads(body)
@@ -335,11 +337,12 @@ def json_verdict(text):
         return None
     if not isinstance(data, dict) or not ("findings" in data or "overall_correctness" in data):
         return None
-    findings = data.get("findings")
-    findings = findings if isinstance(findings, list) else []
+    findings = data.get("findings", [])
+    if not isinstance(findings, list):
+        return ""
     for f in findings:
         pr = f.get("priority") if isinstance(f, dict) else None
-        if isinstance(pr, bool) or not isinstance(pr, int) or pr <= 1:
+        if isinstance(pr, bool) or not isinstance(pr, int) or pr not in (2, 3):
             return "fix-first"
     if findings:
         return "merge"
@@ -375,10 +378,9 @@ def verdict_of(path):
         return verdict
     if re.search(r"^\s*[-*]\s*\[P[01]\]", text, re.M):
         return "fix-first"
-    # A findings section counts only with at least one [P2]/[P3] bullet in it; a bare heading
-    # approves nothing.
-    if (re.search(r"^\s*full review comments:", text, re.I | re.M)
-            and re.search(r"^\s*[-*]\s*\[P[23]\]", text, re.M)):
+    # [P2]/[P3] bullets alone mean merge, with or without a "Full review comments:" heading; a
+    # bare heading approves nothing.
+    if re.search(r"^\s*[-*]\s*\[P[23]\]", text, re.M):
         return "merge"
     first = lines[0].strip().lower()
     if first.startswith("fix before merging") or "patch is incorrect" in first:
