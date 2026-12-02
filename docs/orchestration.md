@@ -114,6 +114,11 @@ The point is cost and predictability: nested agents multiply usage invisibly, an
 session is the only place where the routing decision has the full picture.
 `hooks/test_model_gate.sh` holds the cases.
 
+`hooks/wait-loop-gate.py` is a PreToolUse hook on `Bash`: it denies an `until`/`while` loop that polls
+with `pgrep` or with `grep -q` plus `sleep` (`pgrep -f` matches the loop's own command line, so it never
+ends); `hooks/pkill-gate.py` denies `pkill -f` and `pgrep -f` patterns that match their own shell. Wait with
+`run_in_background` or a foreground `timeout: 600000` instead.
+
 ## Why there is no lead
 
 From 2026-11-10 to 2026-11-23 an Opus `lead` agent sat between the main session and the fixers:

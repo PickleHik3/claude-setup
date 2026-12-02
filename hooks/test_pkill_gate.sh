@@ -20,6 +20,11 @@ check "pkill -P parent" allow 'pkill -TERM -P 1234'
 check "kill by pid" allow 'kill $(cat /tmp/pid)'
 check "pkill only in a string" allow 'echo "never use pkill -f here"'
 check "pkill -f inside ssh to another host" deny "ssh termux 'pkill -f gtk3-demo'"
+check "pgrep -f quoted pattern" deny 'pgrep -f "contract-tests.sh"'
+check "pgrep -fl in a chain" deny 'cd /tmp && pgrep -fl logcat | head'
+check "pgrep -f bracket pattern" allow "pgrep -f '[c]ontract-tests.sh'"
+check "pgrep by name, no -f" allow 'pgrep gtk3-demo'
+check "pgrep -f inside ssh" deny "ssh termux 'pgrep -f gtk3-demo'"
 check "no pkill at all" allow 'ls -la'
 check "other tool is ignored" allow ''
 out=$(printf '%s' '{"tool_name":"Read","tool_input":{"file_path":"/x"}}' | python3 pkill-gate.py)

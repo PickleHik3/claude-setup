@@ -325,11 +325,40 @@ def precheck(kind, out=None, brief=None, nano=True):
     return None
 
 
+def json_verdict(text):
+    """Verdict of Codex's JSON review ({"findings": [...], "overall_correctness": ...}), or None
+    when text is not that. A finding with a missing or non-int priority counts as priority 1."""
+    body = re.sub(r"^```\w*\s*|\s*```$", "", text.strip())
+    try:
+        data = json.loads(body)
+    except ValueError:
+        return None
+    if not isinstance(data, dict) or not ("findings" in data or "overall_correctness" in data):
+        return None
+    findings = data.get("findings")
+    findings = findings if isinstance(findings, list) else []
+    for f in findings:
+        pr = f.get("priority") if isinstance(f, dict) else None
+        if isinstance(pr, bool) or not isinstance(pr, int) or pr <= 1:
+            return "fix-first"
+    if findings:
+        return "merge"
+    overall = str(data.get("overall_correctness") or "").strip().lower()
+    if overall == "patch is correct":
+        return "merge"
+    if overall == "patch is incorrect":
+        return "fix-first"
+    return ""
+
+
 def verdict_of(path):
-    """VERDICT line in the first 5 lines wins; else a [P0]/[P1] bullet or a "Fix before merging" /
-    "patch is incorrect" summary -> fix-first; else merge only for the recognized Codex format (a
-    "Full review comments:" section with only [P2]/[P3] bullets) or an explicit approval in the
-    summary; anything else -> "" (the gate denies and the main session stamps by hand)."""
+    """VERDICT line in the first 5 lines wins; else any priority 0/1 finding (JSON `priority`, or
+    a [P0]/[P1] bullet) -> fix-first; else findings that are all priority 2/3 -> merge (also over
+    a "Fix before merging" / "patch is incorrect" summary, as the delegating skill says); else
+    with no findings: JSON `overall_correctness` "patch is correct" -> merge, "patch is
+    incorrect" -> fix-first, and for markdown a "Fix before merging" / "patch is incorrect"
+    first line -> fix-first or an explicit approval in the summary -> merge; anything else -> ""
+    (the gate denies and the main session stamps by hand)."""
     try:
         text = Path(path).read_text().strip()
     except OSError:
@@ -341,17 +370,21 @@ def verdict_of(path):
         m = re.match(r"\s*VERDICT:\s*(merge|fix-first|reject)\b", line, re.I)
         if m:
             return m.group(1).lower()
+    verdict = json_verdict(text)
+    if verdict is not None:
+        return verdict
     if re.search(r"^\s*[-*]\s*\[P[01]\]", text, re.M):
         return "fix-first"
-    first = lines[0].strip().lower()
-    if first.startswith("fix before merging") or "patch is incorrect" in first:
-        return "fix-first"
     # A findings section counts only with at least one [P2]/[P3] bullet in it; a bare heading
-    # approves nothing. Approval phrases are anchored so "did not find any way to verify" or
-    # "no issues could be checked" do not read as approval.
+    # approves nothing.
     if (re.search(r"^\s*full review comments:", text, re.I | re.M)
             and re.search(r"^\s*[-*]\s*\[P[23]\]", text, re.M)):
         return "merge"
+    first = lines[0].strip().lower()
+    if first.startswith("fix before merging") or "patch is incorrect" in first:
+        return "fix-first"
+    # Approval phrases are anchored so "did not find any way to verify" or "no issues could be
+    # checked" do not read as approval.
     approve = (r"\b(no issues (found|were found)|the patch (looks|is) correct|looks correct to me|"
                r"did not find any (issues|problems|bugs))\b")
     if re.search(approve, "\n".join(lines[:3]), re.I):

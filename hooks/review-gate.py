@@ -133,7 +133,8 @@ def main():
                  "After a Codex limit, run the `code-review` skill on the branch and record it "
                  "with `cx stamp <worktree> --report FILE --verdict merge|fix-first|reject`. "
                  "A docs-only change or a revert: `cx stamp <worktree> --kind skip --reason "
-                 "TEXT`. New commits after a review need a new review."
+                 "TEXT`. New commits after a review need a new review. Stamp and merge in separate Bash "
+                 "calls: the gate checks the whole command before any of it runs."
                  % (ref, sha[:12], problem, current))
             return
     except Exception:

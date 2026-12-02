@@ -20,7 +20,8 @@ Start with [docs/orchestration.md](docs/orchestration.md).
 | `agents/fixer.head.md`, `fixer-opus.head.md`, `fixer.body.md` | Parts of the two builder agents; the installer joins head and body into `fixer.md` and `fixer-opus.md` |
 | `hooks/model-gate.py` | PreToolUse gate on `Agent` and `Workflow` calls |
 | `hooks/resume-gate.py` | PreToolUse hook on `SendMessage`: before a cold worker, or a warm one of 200k tokens or more, is resumed, gives the cost and its handoff, and denies once when a fresh spawn may be cheaper |
-| `hooks/pkill-gate.py` | PreToolUse hook on `Bash`: denies `pkill -f PATTERN`, which matches the shell running it and kills it; a bracket in the pattern (`'[l]ogcat'`) or a saved PID is the way round |
+| `hooks/pkill-gate.py` | PreToolUse hook on `Bash`: denies `pkill -f PATTERN` and `pgrep -f PATTERN`, which match the shell running them (pkill kills it, pgrep always finds it); a bracket in the pattern (`'[l]ogcat'`) or a saved PID is the way round |
+| `hooks/wait-loop-gate.py` | PreToolUse hook on `Bash`: denies an `until`/`while` polling loop on `pgrep` or on `grep -q` with `sleep`, which never ends or outlives its job; use `run_in_background` or `timeout: 600000` |
 | `hooks/review-gate.py` | PreToolUse hook on `Bash`: denies merging a worker branch (`worktree-agent-*` or a `.claude/worktrees/` branch) until `cx review`, `cx asset` or `cx stamp` has recorded a review for its head commit |
 | `bin/cx`, `bin/cx-prompts/` | Codex jobs with a standard brief: `review` (before merge), `device` (goal-level device checks), `asset` (images, icons, glyphs; `--manual` plus `collect` for images the user generates by hand), `image` (NanoGPT image models from a brief's prompt, also used by `asset` when Codex is out; exit 76 at the 100 a day limit), `limits`, `stamp`; exit 75 on a Codex usage limit |
 | `docs/orchestration.md` | How the pieces fit together |
@@ -49,7 +50,7 @@ only the config directory, `~/.local/bin`, `~/.config/systemd/user` and `~/.conf
 `<name>.bak`. It also merges these into `~/.claude/settings.json` (the old file is kept as
 `settings.json.bak`, every other key is preserved): `CLAUDE_CODE_SUBAGENT_MODEL=sonnet`,
 `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=2` (main, fixer, Explore), the model-gate hook with `onFailure: block`,
-the resume-gate, pkill-gate and usage-collect hooks, and `skillOverrides` setting `mattpocock-skills:diagnosing-bugs` to `user-invocable-only` (its
+the resume-gate, pkill-gate, wait-loop-gate and usage-collect hooks, and `skillOverrides` setting `mattpocock-skills:diagnosing-bugs` to `user-invocable-only` (its
 description matches every bug report and it stops for a scripted reproduction; `/diagnosing-bugs`
 still runs it).
 
