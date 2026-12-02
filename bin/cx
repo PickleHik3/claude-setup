@@ -6,7 +6,7 @@
   cx device <brief.md> [--out DIR] [--model M] [--effort E]
   cx asset <worktree> <brief.md> --base REF [--out DIR] [--manual] [--no-nano]
   cx image <brief.md> [--model hidream|chroma|z-image-turbo|qwen-image] [--size WxH] [--n N] [--out DIR]
-  cx collect <out-dir> [--from laptop|desktop|pong|all] [--count N] [--since EPOCH]
+  cx collect <out-dir> [--from NAME|all] [--count N] [--since EPOCH]
   cx stamp <worktree> --report FILE --verdict merge|fix-first|reject
   cx stamp <worktree> --kind skip --reason TEXT
 
@@ -14,7 +14,8 @@ Each job prints the report path on success. Exit 0 ok, 75 Codex usage limit, 1 o
 `cx image` exits 76 on the NanoGPT daily limit (100 images a day).
 CX_CODEX overrides the codex binary, CX_STATE the state root (~/.local/state/cx).
 The NanoGPT endpoint is fixed (NANO_URL); the key is NANOGPT_API_KEY or ~/.config/nanogpt/key.
-CX_SSH / CX_ADB override ssh / adb; CX_IMAGE_SOURCES (JSON) replaces the image source table.
+CX_SSH / CX_ADB override ssh / adb. Image sources for collect come from
+~/.config/cx/image-sources.json; CX_IMAGE_SOURCES (JSON) replaces that table.
 """
 import argparse
 import base64
@@ -71,14 +72,26 @@ AD_BIN = Path.home() / ".claude/skills/android-control/ad"
 # Where a hand-downloaded image can land. kind ssh: `host` is an ssh alias (login shell fish, so
 # every remote command is wrapped in sh -c); kind adb: `target` is an `ad` target name, resolved
 # (and connected) with `ad -s NAME serial`; a literal `serial` is used as is. `dirs` holds
-# [directory, find depth] pairs. Override the whole table with env CX_IMAGE_SOURCES (JSON).
-IMAGE_SOURCES = {
-    "laptop": {"kind": "ssh", "host": "laptop",
-                   "dirs": [["$HOME/Downloads", 3]]},
-    "desktop": {"kind": "ssh", "host": "desktop", "dirs": [["$HOME/Downloads", 3]]},
-    "pong": {"kind": "adb", "target": "pong",
-             "dirs": [["/sdcard/Pictures", 3], ["/sdcard/Download", 3]]},
-}
+# [directory, find depth] pairs. The table is the user's own, read from IMAGE_SOURCES_FILE (env
+# CX_IMAGE_SOURCES, JSON, replaces it), e.g.
+#   {"laptop": {"kind": "ssh", "host": "laptop", "dirs": [["$HOME/Downloads", 3]]},
+#    "phone": {"kind": "adb", "target": "phone", "dirs": [["/sdcard/Download", 3]]}}
+IMAGE_SOURCES_FILE = Path("~/.config/cx/image-sources.json").expanduser()
+
+
+def image_sources():
+    """The image source table: env CX_IMAGE_SOURCES, else IMAGE_SOURCES_FILE, else empty."""
+    raw = os.environ.get("CX_IMAGE_SOURCES")
+    if not raw:
+        try:
+            raw = IMAGE_SOURCES_FILE.read_text()
+        except OSError:
+            return {}
+    try:
+        table = json.loads(raw)
+    except ValueError:
+        return {}
+    return table if isinstance(table, dict) else {}
 
 # The limit messages themselves, never a bare word or number: output shows issue numbers (#429)
 # and prose about limits, and a match ends the job as "limit".
@@ -854,7 +867,8 @@ def cmd_asset_manual(a):
     (out / "meta.json").write_text(json.dumps({"manual": True, "requested_at": int(time.time())}) + "\n")
     print(prompt)
     print()
-    print("Paste this into chatgpt.com, then download the image on laptop, desktop or pong.")
+    where = ", ".join(image_sources()) or "a machine listed in %s" % IMAGE_SOURCES_FILE
+    print("Paste this into chatgpt.com, then download the image on %s." % where)
     print("Then run: cx collect %s" % shlex.quote(str(out)))
     return 0
 
@@ -984,7 +998,10 @@ def cmd_collect(a):
         except (OSError, ValueError, KeyError):
             print("cx collect: no meta.json with requested_at in %s; pass --since EPOCH" % out, file=sys.stderr)
             return 1
-    table = json.loads(os.environ["CX_IMAGE_SOURCES"]) if os.environ.get("CX_IMAGE_SOURCES") else IMAGE_SOURCES
+    table = image_sources()
+    if not table:
+        print("cx collect: no image sources; list them in %s" % IMAGE_SOURCES_FILE, file=sys.stderr)
+        return 1
     names = list(table) if a.source == "all" else [a.source]
     if any(n not in table for n in names):
         print("cx collect: unknown source %r (have %s)" % (a.source, ", ".join(table)), file=sys.stderr)
@@ -1096,7 +1113,7 @@ def main(argv=None):
     p.add_argument("--size"); p.add_argument("--n", type=int, default=1); p.add_argument("--out")
     p.set_defaults(f=cmd_image)
     p = sub.add_parser("collect"); p.add_argument("out_dir")
-    p.add_argument("--from", dest="source", default="all", help="laptop|desktop|pong|all")
+    p.add_argument("--from", dest="source", default="all", help="a source name from the image-sources table, or all")
     p.add_argument("--count", type=int, default=1); p.add_argument("--since", type=int)
     p.set_defaults(f=cmd_collect)
     p = sub.add_parser("stamp"); p.add_argument("worktree"); p.add_argument("--report")
