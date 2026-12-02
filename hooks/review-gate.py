@@ -23,45 +23,47 @@ def git(cwd, *args):
     return r.stdout.strip() if r.returncode == 0 else ""
 
 
-def merge_targets(command):
-    """(git -C path or None, ref) for each merge of a single ref in command."""
-    lex = shlex.shlex(command, posix=True, punctuation_chars=";&|()")
-    lex.whitespace_split = True
-    lex.commenters = ""
-    tokens = list(lex)
-    found, i = [], 0
-    while i < len(tokens):
-        t = tokens[i]
-        base = t.rsplit("/", 1)[-1]
-        j = i + 1
-        if base == "git":
-            cpath = None
-            while j < len(tokens) and tokens[j] not in SEPARATORS and tokens[j].startswith("-"):
-                if tokens[j] in ("-C", "-c", "--git-dir", "--work-tree") and j + 1 < len(tokens):
-                    if tokens[j] == "-C":
-                        cpath = tokens[j + 1]
+def merge_targets(command, cwd):
+    """(directory, ref) for every ref of every merge in command; `cd` and `git -C` set the directory."""
+    found = []
+    here = cwd
+    for line in command.splitlines():
+        lex = shlex.shlex(line, posix=True, punctuation_chars=";&|()")
+        lex.whitespace_split = True
+        lex.commenters = "#"
+        try:
+            tokens = list(lex)
+        except ValueError:
+            continue  # cannot read this line: fail open
+        i = 0
+        while i < len(tokens):
+            base = tokens[i].rsplit("/", 1)[-1]
+            j = i + 1
+            if base == "cd" and j < len(tokens) and tokens[j] not in SEPARATORS:
+                here = os.path.join(here, os.path.expanduser(tokens[j]))
+            elif base == "git":
+                where = here
+                while j < len(tokens) and tokens[j] not in SEPARATORS and tokens[j].startswith("-"):
+                    if tokens[j] in ("-C", "-c", "--git-dir", "--work-tree") and j + 1 < len(tokens):
+                        if tokens[j] == "-C":
+                            where = os.path.join(where, os.path.expanduser(tokens[j + 1]))
+                        j += 1
                     j += 1
-                j += 1
-            if j < len(tokens) and tokens[j] == "merge":
-                refs, k = [], j + 1
-                while k < len(tokens) and tokens[k] not in SEPARATORS:
-                    if tokens[k] in ("-m", "-F", "-s", "-X", "--into-name"):
-                        k += 1  # takes a value
-                    elif not tokens[k].startswith("-"):
-                        refs.append(tokens[k])
-                    k += 1
-                if len(refs) == 1:
-                    found.append((cpath, refs[0]))
-        elif base == "merge-gated.sh":
-            refs = []
-            for u in tokens[j:]:
-                if u in SEPARATORS:
-                    break
-                if not u.startswith("-"):
-                    refs.append(u)
-            if refs:
-                found.append((None, refs[0]))
-        i += 1
+                if j < len(tokens) and tokens[j] == "merge":
+                    k = j + 1
+                    while k < len(tokens) and tokens[k] not in SEPARATORS:
+                        if tokens[k] in ("-m", "-F", "-s", "-X", "--into-name"):
+                            k += 1  # takes a value
+                        elif not tokens[k].startswith("-"):
+                            found.append((where, tokens[k]))
+                        k += 1
+            elif base == "merge-gated.sh":
+                for u in tokens[j:]:
+                    if u in SEPARATORS:
+                        break
+                    if not u.startswith("-"):
+                        found.append((here, u))
+            i += 1
     return found
 
 
@@ -74,6 +76,25 @@ def is_worker_branch(cwd, ref):
         elif line.startswith("branch ") and line[7:].rsplit("refs/heads/", 1)[-1] == ref:
             return "/.claude/worktrees/" in path
     return False
+
+
+def stamp_problem(path):
+    """None when the stamp file lets the merge through, else why not."""
+    try:
+        rec = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return "its stamp file is unreadable"
+    kind = rec.get("kind") if isinstance(rec, dict) else None
+    if kind in ("skip", "asset"):
+        return None
+    if kind == "review":
+        v = rec.get("verdict")
+        if v == "merge":
+            return None
+        if v in ("fix-first", "reject"):
+            return ("review said %s: send the findings to the worker, then review the new head"
+                    % v)
+    return "its stamp has no usable verdict (kind %r)" % kind
 
 
 def deny(reason):
@@ -91,22 +112,29 @@ def main():
         if "merge" not in command:
             return
         cwd = d.get("cwd") or os.getcwd()
-        targets = merge_targets(command)
+        targets = merge_targets(command, cwd)
         stamps = Path(os.environ.get("CX_STATE") or "~/.local/state/cx").expanduser() / "stamps"
-        for cpath, ref in targets:
-            where = os.path.join(cwd, cpath) if cpath else cwd
+        for where, ref in targets:
             if not is_worker_branch(where, ref):
                 continue
             sha = git(where, "rev-parse", "--verify", "--quiet", ref + "^{commit}")
-            if not sha or (stamps / sha).is_file():
+            if not sha:
+                if ref.startswith("worktree-agent-"):
+                    deny("cannot resolve %s from %s; run the merge from the repo" % (ref, where))
+                    return
                 continue
             current = git(where, "rev-parse", "--abbrev-ref", "HEAD") or "<current branch>"
-            deny("Worker branch %s (head %s) has no review stamp. Review it first: "
+            stamp = stamps / sha
+            problem = "it has no review stamp" if not stamp.is_file() else stamp_problem(stamp)
+            if problem is None:
+                continue
+            deny("Worker branch %s (head %s) cannot be merged: %s. Review it first: "
                  "`cx review <worktree> --base %s` (run it in the background), then merge. "
                  "After a Codex limit, run the `code-review` skill on the branch and record it "
-                 "with `cx stamp <worktree> --report FILE`. A docs-only change or a revert: "
-                 "`cx stamp <worktree> --kind skip --reason TEXT`. New commits after a review "
-                 "need a new review." % (ref, sha[:12], current))
+                 "with `cx stamp <worktree> --report FILE --verdict merge|fix-first|reject`. "
+                 "A docs-only change or a revert: `cx stamp <worktree> --kind skip --reason "
+                 "TEXT`. New commits after a review need a new review."
+                 % (ref, sha[:12], problem, current))
             return
     except Exception:
         return

@@ -32,9 +32,25 @@ check "ordinary branch" allow 'git merge feature'
 check "origin/main" allow 'git merge origin/main'
 check "merge --abort" allow 'git merge --abort'
 check "merge --continue" allow 'git merge --continue'
-check "unresolvable ref fails open" allow 'git merge worktree-agent-nope'
+check "unresolvable other ref fails open" allow 'git merge some-branch-nope'
+check "unresolvable worker ref fails closed" deny 'git merge worktree-agent-nope'
+check "newline then another command" deny $'git merge worktree-agent-y\ngit status'
+check "trailing comment" deny 'git merge worktree-agent-y # note'
+check "several refs, second is a worker" deny 'git merge feature worktree-agent-y'
+check "cd earlier in the line" deny "cd $R && git merge worktree-agent-y" "$T"
+check "cd to a dir where the ref does not exist" deny "cd $T && git merge worktree-agent-y" "$T"
 check "no merge" allow 'git log --oneline'
-echo "{\"kind\":\"review\"}" > "$CX_STATE/stamps/$SHA_Y"
+echo '{"kind":"review"}' > "$CX_STATE/stamps/$SHA_Y"
+check "review stamp without verdict" deny 'git merge worktree-agent-y'
+echo '{"kind":"review","verdict":"fix-first"}' > "$CX_STATE/stamps/$SHA_Y"
+check "review said fix-first" deny 'git merge worktree-agent-y'
+echo '{"kind":"review","verdict":"reject"}' > "$CX_STATE/stamps/$SHA_Y"
+check "review said reject" deny 'git merge worktree-agent-y'
+echo 'garbage' > "$CX_STATE/stamps/$SHA_Y"
+check "malformed stamp" deny 'git merge worktree-agent-y'
+echo '{"kind":"skip","reason":"docs"}' > "$CX_STATE/stamps/$SHA_Y"
+check "skip stamp" allow 'git merge worktree-agent-y'
+echo '{"kind":"review","verdict":"merge"}' > "$CX_STATE/stamps/$SHA_Y"
 check "stamp for head" allow 'git merge worktree-agent-y'
 check "merge-gated.sh with stamp" allow 'scripts/merge-gated.sh worktree-agent-y'
 git -C "$T/wt-y" commit -q --allow-empty -m y2

@@ -4,13 +4,15 @@
   cx limits [--json]                         Codex 5-hour and 7-day usage and reset times
   cx review <worktree> --base REF [--brief FILE] [--out DIR]
   cx device <brief.md> [--out DIR] [--model M] [--effort E]
-  cx asset <worktree> <brief.md> [--out DIR]
-  cx stamp <worktree> --report FILE [--kind review|asset|skip --reason TEXT]
+  cx asset <worktree> <brief.md> --base REF [--out DIR]
+  cx stamp <worktree> --report FILE --verdict merge|fix-first|reject
+  cx stamp <worktree> --kind skip --reason TEXT
 
 Each job prints the report path on success. Exit 0 ok, 75 Codex usage limit, 1 other failure.
 CX_CODEX overrides the codex binary, CX_STATE the state root (~/.local/state/cx).
 """
 import argparse
+import calendar
 import json
 import os
 import re
@@ -50,7 +52,7 @@ def codex_bin():
 
 def parse_iso(t):
     try:
-        return time.mktime(time.strptime(t[:19], "%Y-%m-%dT%H:%M:%S")) - time.timezone
+        return calendar.timegm(time.strptime(t[:19], "%Y-%m-%dT%H:%M:%S"))
     except (ValueError, TypeError):
         return None
 
@@ -132,7 +134,7 @@ def limit_line(five, seven, force=False):
 
 FALLBACK = {
     "review": "fallback: run the `code-review` skill at medium on the branch, then "
-              "`cx stamp <worktree> --report FILE`",
+              "`cx stamp <worktree> --report FILE --verdict merge|fix-first|reject`",
     "device": "fallback: spawn the `device-checker` subagent with the same brief",
 }
 
@@ -163,7 +165,8 @@ def event_errors(path):
             if not isinstance(d, dict):
                 continue
             t = str(d.get("type", ""))
-            if "error" in t or "fail" in t or "error" in d:
+            # An error event: the type says so and it carries an error (never `"error": null`).
+            if ("error" in t or "fail" in t) and (t == "error" or d.get("error")):
                 out.append(json.dumps(d))
     except OSError:
         pass
@@ -232,6 +235,16 @@ def write_stamp(wt, kind, report, verdict="", reason=""):
     return sha
 
 
+def stamp_accepts(sha):
+    """True when a stamp for sha lets a merge through (skip, asset, or a review that said merge)."""
+    try:
+        rec = json.loads((state_root() / "stamps" / sha).read_text())
+    except (OSError, ValueError):
+        return False
+    return isinstance(rec, dict) and (rec.get("kind") in ("skip", "asset") or
+                                      (rec.get("kind") == "review" and rec.get("verdict") == "merge"))
+
+
 def precheck(kind, out=None, brief=None):
     five, seven = read_limits()
     if limit_line(five, seven):
@@ -277,10 +290,13 @@ def cmd_limits(a):
 
 def cmd_review(a):
     wt = Path(a.worktree).resolve()
-    out = make_out("review", wt.name, a.out)
     rc = precheck("review")
     if rc:
         return rc
+    if not git(wt, "rev-parse", "--verify", "--quiet", a.base + "^{commit}"):
+        print("cx review: base %r does not resolve to a commit in %s" % (a.base, wt), file=sys.stderr)
+        return 1
+    out = make_out("review", wt.name, a.out)
     prompt = (PROMPTS / "review.md").read_text()
     if a.brief:
         prompt += "\n\nBrief the worker was given:\n\n" + Path(a.brief).read_text()
@@ -297,10 +313,10 @@ def cmd_review(a):
 
 def cmd_device(a):
     brief = Path(a.brief).resolve()
-    out = make_out("device", brief.stem, a.out)
     rc = precheck("device")
     if rc:
         return rc
+    out = make_out("device", brief.stem, a.out)
     model, effort = a.model or DEVICE_MODEL, a.effort or DEVICE_EFFORT
     run = "%s-%s" % (out.name, time.strftime("%m%d-%H%M%S"))
     env = dict(os.environ, AD_RUN=run, AD_LOG=str(out / "ad.jsonl"))
@@ -320,16 +336,29 @@ def cmd_device(a):
 def cmd_asset(a):
     wt = Path(a.worktree).resolve()
     brief = Path(a.brief).resolve()
-    out = make_out("asset", brief.stem, a.out)
+    out = Path(a.out).expanduser() if a.out else make_out("asset", brief.stem, None)
     rc = precheck("asset", out, str(brief))
     if rc:
         return rc
+    if not git(wt, "rev-parse", "--verify", "--quiet", a.base + "^{commit}"):
+        print("cx asset: base %r does not resolve to a commit in %s" % (a.base, wt), file=sys.stderr)
+        return 1
+    out.mkdir(parents=True, exist_ok=True)
+    pre = git(wt, "rev-parse", "HEAD")
+    reviewed = stamp_accepts(pre) or subprocess.run(
+        ["git", "-C", str(wt), "merge-base", "--is-ancestor", pre, a.base]).returncode == 0
     final = out / "report.md"
     cmd = [codex_bin(), "exec", "--skip-git-repo-check", "-s", "workspace-write", "-C", str(wt),
            "--json", "--color", "never", "-o", str(final), "-"]
     code = run_codex(cmd, brief.read_text(), out, str(wt), ASSET_CAP_MIN)
-    return finish("asset", out, code, final,
-                  lambda: write_stamp(wt, "asset", final), str(brief))
+    def stamp():
+        # Only when the code already on the branch was reviewed (or is just the base): an asset
+        # stamp on the new head must not wave through unreviewed code commits.
+        if reviewed:
+            write_stamp(wt, "asset", final)
+        else:
+            print("the branch had unreviewed commits before the asset run: it still needs `cx review`")
+    return finish("asset", out, code, final, stamp, str(brief))
 
 
 def cmd_stamp(a):
@@ -342,8 +371,11 @@ def cmd_stamp(a):
     if a.report and not Path(a.report).is_file():
         print("cx stamp: no such report: %s" % a.report, file=sys.stderr)
         return 1
+    if a.kind == "review" and not a.verdict:
+        print("cx stamp: --kind review needs --verdict merge|fix-first|reject", file=sys.stderr)
+        return 1
     report = Path(a.report).resolve() if a.report else ""
-    sha = write_stamp(Path(a.worktree), a.kind, report, verdict_of(report) if report else "", a.reason or "")
+    sha = write_stamp(Path(a.worktree), a.kind, report, a.verdict or "", a.reason or "")
     print("stamped %s (%s)" % (sha, a.kind))
     return 0
 
@@ -357,10 +389,11 @@ def main(argv=None):
     p = sub.add_parser("device"); p.add_argument("brief"); p.add_argument("--out")
     p.add_argument("--model"); p.add_argument("--effort"); p.set_defaults(f=cmd_device)
     p = sub.add_parser("asset"); p.add_argument("worktree"); p.add_argument("brief")
-    p.add_argument("--out"); p.set_defaults(f=cmd_asset)
+    p.add_argument("--base", required=True); p.add_argument("--out"); p.set_defaults(f=cmd_asset)
     p = sub.add_parser("stamp"); p.add_argument("worktree"); p.add_argument("--report")
     p.add_argument("--kind", choices=["review", "asset", "skip"], default="review")
-    p.add_argument("--reason"); p.set_defaults(f=cmd_stamp)
+    p.add_argument("--reason"); p.add_argument("--verdict", choices=["merge", "fix-first", "reject"])
+    p.set_defaults(f=cmd_stamp)
     a = ap.parse_args(argv)
     try:
         return a.f(a)

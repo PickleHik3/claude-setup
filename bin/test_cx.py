@@ -121,7 +121,7 @@ class T(unittest.TestCase):
 
     def test_review_ok_writes_stamp(self):
         self.session(10, 10)
-        rc, out, err = self.run_cx("review", str(self.wt), "--base", "main",
+        rc, out, err = self.run_cx("review", str(self.wt), "--base", "HEAD",
                                    "--brief", str(self.brief), "--out", str(self.d / "o"))
         self.assertEqual(rc, 0, err)
         self.assertTrue(out.strip().endswith("review.md"))
@@ -130,7 +130,7 @@ class T(unittest.TestCase):
         args = (self.d / "args").read_text()
         self.assertIn("exec review -c", args)
         self.assertNotIn("--base", args)
-        self.assertIn("git diff main...HEAD", args)
+        self.assertIn("git diff HEAD...HEAD", args)
         self.assertIn("read-only", args)
         self.assertIn("do the thing", args)
         self.assertIn("Do NOT run gradle", args)
@@ -138,7 +138,7 @@ class T(unittest.TestCase):
     def test_review_limit_message_exits_75(self):
         self.session(10, 10)
         os.environ["FAKE_MODE"] = "limit"
-        rc, out, _ = self.run_cx("review", str(self.wt), "--base", "main", "--out", str(self.d / "o"))
+        rc, out, _ = self.run_cx("review", str(self.wt), "--base", "HEAD", "--out", str(self.d / "o"))
         self.assertEqual(rc, 75)
         self.assertIn("codex limit:", out)
         self.assertIn("code-review", out)
@@ -146,7 +146,7 @@ class T(unittest.TestCase):
 
     def test_review_precheck_does_not_start_codex(self):
         self.session(99, 10)
-        rc, out, _ = self.run_cx("review", str(self.wt), "--base", "main", "--out", str(self.d / "o"))
+        rc, out, _ = self.run_cx("review", str(self.wt), "--base", "HEAD", "--out", str(self.d / "o"))
         self.assertEqual(rc, 75)
         self.assertIn("codex limit: 5-hour 99% resets", out)
         self.assertFalse((self.d / "args").exists())
@@ -154,12 +154,12 @@ class T(unittest.TestCase):
     def test_other_failure_exits_1(self):
         self.session(10, 10)
         os.environ["FAKE_MODE"] = "fail"
-        rc, _, _ = self.run_cx("review", str(self.wt), "--base", "main", "--out", str(self.d / "o"))
+        rc, _, _ = self.run_cx("review", str(self.wt), "--base", "HEAD", "--out", str(self.d / "o"))
         self.assertEqual(rc, 1)
 
     def test_asset_queued_on_limit(self):
         self.session(10, 99)
-        rc, out, _ = self.run_cx("asset", str(self.wt), str(self.brief), "--out", str(self.d / "o"))
+        rc, out, _ = self.run_cx("asset", str(self.wt), str(self.brief), "--base", "HEAD", "--out", str(self.d / "o"))
         self.assertEqual(rc, 75)
         q = (self.d / "o" / "QUEUED").read_text()
         self.assertIn(str(self.brief), q)
@@ -169,7 +169,7 @@ class T(unittest.TestCase):
 
     def test_asset_ok_stamps_asset(self):
         self.session(10, 10)
-        rc, _, err = self.run_cx("asset", str(self.wt), str(self.brief), "--out", str(self.d / "o"))
+        rc, _, err = self.run_cx("asset", str(self.wt), str(self.brief), "--base", "HEAD", "--out", str(self.d / "o"))
         self.assertEqual(rc, 0, err)
         self.assertEqual(json.loads((self.d / "state" / "stamps" / self.sha()).read_text())["kind"], "asset")
         self.assertIn("workspace-write", (self.d / "args").read_text())
@@ -182,10 +182,42 @@ class T(unittest.TestCase):
         self.assertEqual((meta["model"], meta["effort"], meta["exit"]), ("gpt-6.1-terra", "low", 0))
         self.assertIn("danger-full-access", (self.d / "args").read_text())
 
+    def test_asset_on_unreviewed_branch_writes_no_stamp(self):
+        self.session(10, 10)
+        sub = lambda *a: subprocess.run(["git", "-C", str(self.wt)] + list(a), check=True, capture_output=True)
+        sub("branch", "basept")
+        sub("commit", "-q", "--allow-empty", "-m", "unreviewed code")
+        rc, out, err = self.run_cx("asset", str(self.wt), str(self.brief), "--base", "basept",
+                                   "--out", str(self.d / "o"))
+        self.assertEqual(rc, 0, err)
+        self.assertIn("still needs `cx review`", out)
+        self.assertFalse((self.d / "state" / "stamps" / self.sha()).exists())
+
+    def test_stamp_review_needs_verdict(self):
+        rep = self.d / "r.md"
+        rep.write_text("x\n")
+        rc, _, _ = self.run_cx("stamp", str(self.wt), "--report", str(rep))
+        self.assertEqual(rc, 1)
+
+    def test_bad_base_exits_1(self):
+        self.session(10, 10)
+        rc, _, err = self.run_cx("review", str(self.wt), "--base", "nope", "--out", str(self.d / "o"))
+        self.assertEqual(rc, 1)
+        self.assertIn("does not resolve", err)
+        self.assertFalse((self.d / "o").exists())
+
+    def test_null_error_is_not_an_error_event(self):
+        p = self.d / "e.jsonl"
+        p.write_text('{"type":"item.completed","error":null,"text":"usage limit reached"}\n'
+                     '{"type":"turn.failed","error":{"message":"hit your usage limit"}}\n')
+        self.assertEqual(cx.event_errors(p).count("\n"), 0)
+        self.assertIn("usage limit", cx.event_errors(p))
+        self.assertEqual(cx.parse_iso("2026-12-02T06:24:43Z"), 1796192683)
+
     def test_stamp_by_hand(self):
         rep = self.d / "r.md"
         rep.write_text("VERDICT: fix-first\n")
-        rc, _, _ = self.run_cx("stamp", str(self.wt), "--report", str(rep))
+        rc, _, _ = self.run_cx("stamp", str(self.wt), "--report", str(rep), "--verdict", "fix-first")
         self.assertEqual(rc, 0)
         self.assertEqual(json.loads((self.d / "state" / "stamps" / self.sha()).read_text())["verdict"], "fix-first")
         rc, _, _ = self.run_cx("stamp", str(self.wt), "--kind", "skip")

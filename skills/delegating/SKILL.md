@@ -61,14 +61,16 @@ report).
   `VERDICT: merge|fix-first|reject`. `hooks/review-gate.py` denies merging a worker branch with no
   stamp for its head commit; `cx review` writes one, and new commits need a new review. On exit
   75, run the built-in `code-review` skill at medium on the branch, save its findings to a file,
-  and `cx stamp <worktree> --report FILE`. A merge that needs no review (docs only, a revert):
+  and `cx stamp <worktree> --report FILE --verdict merge|fix-first|reject`. The gate lets a
+  `merge` verdict through and denies `fix-first` and `reject`. A merge that needs no review (docs only, a revert):
   `cx stamp <worktree> --kind skip --reason TEXT`.
 - **Device check**: after the build, `cx device <brief.md>` (Codex drives the phone faster than
   Claude; model and effort are constants at the top of `cx`). On exit 75 spawn the
   `device-checker` subagent with the same brief.
 - **Assets** (images, icons, glyphs, GIFs): write the brief from `bin/cx-prompts/asset-brief.md`,
-  then `cx asset <worktree> <brief.md>`. Codex commits on the branch; the asset commit is stamped
-  and needs no code review. On a limit nothing is generated: `QUEUED` is written beside the
+  then `cx asset <worktree> <brief.md> --base <ref>`. Codex commits on the branch; the head is
+  stamped as an asset commit only when the branch was already reviewed (or held no commits
+  beyond the base) before the run, otherwise it still needs `cx review`. On a limit nothing is generated: `QUEUED` is written beside the
   report with the brief path and reset time, and you tell the user. No other model stands in.
 
 # Resuming a worker
