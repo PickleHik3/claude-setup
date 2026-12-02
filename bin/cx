@@ -43,10 +43,10 @@ AD_BIN = Path.home() / ".claude/skills/android-control/ad"
 # [directory, find depth] pairs. Override the whole table with env CX_IMAGE_SOURCES (JSON).
 IMAGE_SOURCES = {
     "laptop": {"kind": "ssh", "host": "laptop",
-                   "dirs": [["$HOME/Downloads", 1]]},
-    "desktop": {"kind": "ssh", "host": "desktop", "dirs": [["$HOME/Downloads", 1]]},
+                   "dirs": [["$HOME/Downloads", 3]]},
+    "desktop": {"kind": "ssh", "host": "desktop", "dirs": [["$HOME/Downloads", 3]]},
     "pong": {"kind": "adb", "target": "pong",
-             "dirs": [["/sdcard/Pictures", 2], ["/sdcard/Download", 1]]},
+             "dirs": [["/sdcard/Pictures", 3], ["/sdcard/Download", 3]]},
 }
 
 # The limit messages themselves, never a bare word or number: output shows issue numbers (#429)
@@ -269,21 +269,31 @@ def precheck(kind, out=None, brief=None):
 
 
 def verdict_of(path):
-    """VERDICT line in the first 5 lines; else any [P0]/[P1] bullet -> fix-first; else a
-    non-empty review (summary, only [P2]/[P3] bullets or none) -> merge; empty -> ""."""
+    """VERDICT line in the first 5 lines wins; else a [P0]/[P1] bullet or a "Fix before merging" /
+    "patch is incorrect" summary -> fix-first; else merge only for the recognized Codex format (a
+    "Full review comments:" section with only [P2]/[P3] bullets) or an explicit approval in the
+    summary; anything else -> "" (the gate denies and the main session stamps by hand)."""
     try:
         text = Path(path).read_text().strip()
     except OSError:
         return ""
     if not text:
         return ""
-    for line in text.splitlines()[:5]:
+    lines = text.splitlines()
+    for line in lines[:5]:
         m = re.match(r"\s*VERDICT:\s*(merge|fix-first|reject)\b", line, re.I)
         if m:
             return m.group(1).lower()
     if re.search(r"^\s*[-*]\s*\[P[01]\]", text, re.M):
         return "fix-first"
-    return "merge"
+    first = lines[0].strip().lower()
+    if first.startswith("fix before merging") or "patch is incorrect" in first:
+        return "fix-first"
+    if re.search(r"^\s*full review comments:", text, re.I | re.M):
+        return "merge"
+    if re.search(r"no issues|looks correct|patch is correct|did not find any", "\n".join(lines[:3]), re.I):
+        return "merge"
+    return ""
 
 
 def finish(kind, out, rc, final, on_ok=None, brief=None):
@@ -427,7 +437,7 @@ def find_cmd(d, depth, since):
     names = " -o ".join("-iname '*%s'" % e for e in IMAGE_EXTS)
     dq = ('"$HOME"' + shlex.quote(d[5:]) if d[5:] else '"$HOME"') if d.startswith("$HOME") else shlex.quote(d)
     return ("r=$(find %s -maxdepth %d \\( -name '.*' -o -name '*_files' -o -name Screenshots \\) -prune -o -type f "
-            "\\( %s \\) -exec stat -c '%%Y %%s %%n' {} +) || exit 1; "
+            "\\( %s \\) -exec stat -c '%%Y %%s %%n' {} + 2>/dev/null) || exit 1; "
             "printf '%%s\\n' \"$r\" | while read -r t z p; do "
             "[ -n \"$t\" ] && [ \"$t\" -gt %d ] && echo \"$t $z $p\"; done; exit 0" % (dq, depth, names, since))
 
@@ -460,10 +470,10 @@ def list_source(src, since):
         try:
             r = source_run(src, tail)
         except subprocess.TimeoutExpired:
-            errors.append("%s: timed out" % d)
+            errors.append(d)
             continue
         if r.returncode != 0:
-            errors.append("%s: %s" % (d, (r.stderr.decode(errors="replace").strip().splitlines() or ["exit %d" % r.returncode])[-1]))
+            errors.append(d)
             continue
         for line in r.stdout.decode(errors="replace").splitlines():
             parts = line.rstrip("\r").split(" ", 2)
@@ -472,12 +482,21 @@ def list_source(src, since):
     return found, errors
 
 
-def fetch(src, path, dest):
+def fetch(src, path, dest, since):
+    """Copy `path` to `dest` only if it is still newer than `since` (re-checked on the host)."""
+    q = shlex.quote(path)
     try:
         if src["kind"] == "adb":
+            r = source_run(src, ["shell", "stat -c %Y " + q], 30)
+            t = r.stdout.decode(errors="replace").strip()
+            if r.returncode != 0 or not t.isdigit() or int(t) <= since:
+                raise OSError("%s changed since listing, skipped" % path)
             r = source_run(src, ["pull", path, str(dest)], 120)
         else:
-            r = source_run(src, ["sh -c " + shlex.quote("cat " + shlex.quote(path))], 120)
+            cmd = 't=$(stat -c %%Y %s) || exit 3; [ "$t" -gt %d ] || exit 3; cat %s' % (q, since, q)
+            r = source_run(src, ["sh -c " + shlex.quote(cmd)], 120)
+            if r.returncode == 3:
+                raise OSError("%s changed since listing, skipped" % path)
             if r.returncode == 0:
                 Path(dest).write_bytes(r.stdout)
     except subprocess.TimeoutExpired:
@@ -512,7 +531,6 @@ def cmd_collect(a):
             print("source %s: could not scan %s" % (n, er))
         hits += [(m, sz, p, n) for m, sz, p in found]
     hits.sort(key=lambda h: -h[0])
-    hits = hits[:max(a.count, 0)]
     if not hits:
         print("no new image yet on %s" % ", ".join(names))
         return 1
@@ -520,16 +538,21 @@ def cmd_collect(a):
     dest.mkdir(parents=True, exist_ok=True)
     taken, copied = set(), 0
     for m, sz, p, n in hits:
+        if copied >= a.count:
+            break
         base = "%s-%s" % (n, os.path.basename(p))
         stem, ext = os.path.splitext(base)
         i = 1
         while base in taken:
             i += 1
             base = "%s-%d%s" % (stem, i, ext)
+        while (dest / base).exists():
+            i += 1
+            base = "%s-%d%s" % (stem, i, ext)
         taken.add(base)
         local = dest / base
         try:
-            fetch(table[n], p, local)
+            fetch(table[n], p, local, since)
         except OSError as e:
             print("source %s: %s" % (n, e))
             continue

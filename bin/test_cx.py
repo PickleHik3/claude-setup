@@ -334,10 +334,14 @@ class T(unittest.TestCase):
     def test_verdict_of_codex_builtin_review(self):
         self.assertEqual(cx.verdict_of(HERE / "fixtures" / "codex-review-p1.md"), "fix-first")
         low = self.d / "low.md"
+        low.write_text("No issues found.\n")
+        self.assertEqual(cx.verdict_of(low), "merge")
+        low.write_text("Some free text about the diff.\nNothing else.\n")
+        self.assertEqual(cx.verdict_of(low), "")
         low.write_text("Looks fine.\n\nFull review comments:\n\n- [P2] nit - a.py:1-1\n  x\n- [P3] nit - b.py:2-2\n")
         self.assertEqual(cx.verdict_of(low), "merge")
-        low.write_text("Looks fine, no findings.\n")
-        self.assertEqual(cx.verdict_of(low), "merge")
+        low.write_text("Fix before merging: x\n")
+        self.assertEqual(cx.verdict_of(low), "fix-first")
         low.write_text("intro\nVERDICT: reject\n- [P2] x\n")
         self.assertEqual(cx.verdict_of(low), "reject")
         low.write_text("")
@@ -390,6 +394,40 @@ class T(unittest.TestCase):
         rc, out, _ = self.run_cx("asset", str(self.wt), str(self.manual_brief()), "--base", "HEAD",
                                  "--manual", "--out", str(self.d / "o p"))
         self.assertIn("cx collect '%s'" % (self.d / "o p"), out)
+
+    def test_collect_count_counts_copies_and_keeps_old_files(self):
+        roots = self.fake_remote()
+        os.environ["CX_IMAGE_SOURCES"] = json.dumps({
+            "pong": {"kind": "adb", "serial": "s", "dirs": [[str(roots["c"]), 3]]}})
+        self.put(roots["c"] / "a.png", 5)
+        self.put(roots["c"] / "d1" / "d2" / "b.png", 10)
+        out = self.d / "o"
+        (out / "collected").mkdir(parents=True)
+        (out / "collected" / "pong-a.png").write_text("earlier")
+        (self.d / "fakeadb").write_text(FAKE_ADB.replace('pull) cp', 'pull) case "$2" in *a.png) exit 1;; esac; cp'))
+        rc, so, _ = self.run_cx("collect", str(out), "--since", str(int(time.time()) - 100))
+        self.assertEqual(rc, 0, so)
+        self.assertIn("b.png", so)
+        self.assertEqual((out / "collected" / "pong-a.png").read_text(), "earlier")
+        (self.d / "fakeadb").write_text(FAKE_ADB)
+        rc, so, _ = self.run_cx("collect", str(out), "--since", str(int(time.time()) - 100))
+        self.assertTrue((out / "collected" / "pong-a-2.png").exists())
+
+    def test_collect_skips_file_changed_since_listing(self):
+        roots = self.fake_remote()
+        src = {"kind": "ssh", "host": "h", "dirs": [[str(roots["a"]), 1]]}
+        f = roots["a"] / "x.png"
+        self.put(f, 5)
+        dest = self.d / "x.out"
+        with self.assertRaises(OSError):
+            cx.fetch(src, str(f), dest, int(time.time()) + 100)
+        cx.fetch(src, str(f), dest, int(time.time()) - 100)
+        self.assertTrue(dest.exists())
+
+    def test_scan_error_carries_no_stderr(self):
+        roots = self.fake_remote()
+        found, errs = cx.list_source({"kind": "ssh", "host": "h", "dirs": [[str(roots["a"] / "nope"), 1]]}, 0)
+        self.assertEqual(errs, [str(roots["a"] / "nope")])
 
     def test_image_size(self):
         png = self.d / "t.png"
