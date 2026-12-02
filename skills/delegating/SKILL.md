@@ -67,7 +67,8 @@ report).
 - **Device check**: after the build, `cx device <brief.md>` (Codex drives the phone faster than
   Claude; model and effort are constants at the top of `cx`). On exit 75 spawn the
   `device-checker` subagent with the same brief.
-- **Assets** (images, icons, glyphs, GIFs): write the brief from `bin/cx-prompts/asset-brief.md`,
+- **Assets** (images, icons, glyphs, GIFs): write the brief from `bin/cx-prompts/asset-brief.md`
+  and always keep its "Prompt for manual generation" section (the fallback when Codex is out),
   then `cx asset <worktree> <brief.md> --base <ref>`. Codex commits on the branch; the head is
   stamped as an asset commit only when the branch was already reviewed (or held no commits
   beyond the base) before the run, otherwise it still needs `cx review`. On a limit nothing is generated: `QUEUED` is written beside the

@@ -73,6 +73,12 @@ class FakeNano(http.server.BaseHTTPRequestHandler):
         FakeNano.requests.append((dict(self.headers), body))
         if FakeNano.mode == "429":
             code, out = 429, {"error": {"message": "slow down"}}
+        elif FakeNano.mode == "envelope":
+            code, out = 200, {"error": {"message": "Daily quota exceeded"}}
+        elif FakeNano.mode == "leak":
+            code, out = 400, {"error": {"message": "bad auth Bearer test-key / test-key"}}
+        elif FakeNano.mode == "short":
+            code, out = 200, {"data": [{"b64_json": base64.b64encode(tiny_png()).decode()}], "requestId": "r"}
         elif FakeNano.mode == "error":
             code, out = 400, {"error": {"message": "bad prompt"}}
         else:
@@ -363,6 +369,72 @@ class T(unittest.TestCase):
         self.assertEqual(rc, 76)
         self.assertIn("1 left", err)
         self.assertEqual(FakeNano.requests, [])
+
+    def test_image_envelope_quota_on_200(self):
+        self.nano()
+        FakeNano.mode = "envelope"
+        rc, _, err = self.run_cx("image", str(self.manual_brief()), "--out", str(self.d / "o"))
+        self.assertEqual(rc, 76)
+        self.assertEqual(cx.nano_used(), 0)
+
+    def test_image_redacts_key(self):
+        self.nano()
+        FakeNano.mode = "leak"
+        rc, out, err = self.run_cx("image", str(self.manual_brief()), "--out", str(self.d / "o"))
+        self.assertEqual(rc, 1)
+        self.assertNotIn("test-key", out + err)
+        self.assertIn("<redacted>", err)
+
+    def test_image_short_batch_fails_but_keeps_images(self):
+        self.nano()
+        FakeNano.mode = "short"
+        rc, out, err = self.run_cx("image", str(self.manual_brief()), "--n", "3", "--out", str(self.d / "o"))
+        self.assertEqual(rc, 1)
+        self.assertIn("incomplete batch", err)
+        self.assertIn("qwen-image-1.png", out)
+        self.assertEqual(cx.nano_used(), 1)
+
+    def test_image_bad_size(self):
+        self.nano()
+        rc, _, err = self.run_cx("image", str(self.manual_brief()), "--size", "0x512", "--out", str(self.d / "o"))
+        self.assertEqual(rc, 1)
+        self.assertIn("positive", err)
+        self.assertEqual(FakeNano.requests, [])
+
+    def test_limits_json_has_nanogpt(self):
+        self.session(12.5, 40)
+        rc, out, _ = self.run_cx("limits", "--json")
+        j = json.loads(out)
+        self.assertEqual(j["nanogpt"]["cap"], 100)
+        self.assertEqual(j["nanogpt"]["used"], 0)
+        self.assertEqual(j["five_hour"]["used_percent"], 12.5)
+
+    def test_nano_reservation_is_exclusive(self):
+        f = self.d / "state" / "nano" / "x.json"
+        res = []
+        ts = [threading.Thread(target=lambda: res.append(cx.nano_adjust(f, 1, 5)[0])) for _ in range(12)]
+        [t.start() for t in ts]
+        [t.join() for t in ts]
+        self.assertEqual(sum(res), 5)
+        cx.nano_adjust(f, -2)
+        self.assertEqual(cx.nano_used(f), 3)
+
+    def test_asset_fallback_failure_still_queues(self):
+        self.session(10, 99)
+        b = self.manual_brief()
+        os.environ["NANOGPT_API_KEY"] = "k"
+        os.environ["CX_NANO_URL"] = "http://127.0.0.1:1/x"
+        rc, out, _ = self.run_cx("asset", str(self.wt), str(b), "--base", "HEAD", "--out", str(self.d / "o"))
+        self.assertEqual(rc, 75)
+        self.assertTrue((self.d / "o" / "QUEUED").is_file())
+        self.assertIn("fallback failed", out)
+        orig = cx.nano_generate
+        cx.nano_generate = lambda *a, **k: 1 / 0
+        self.addCleanup(lambda: setattr(cx, "nano_generate", orig))
+        rc, out, _ = self.run_cx("asset", str(self.wt), str(b), "--base", "HEAD", "--out", str(self.d / "o2"))
+        self.assertEqual(rc, 75)
+        self.assertTrue((self.d / "o2" / "QUEUED").is_file())
+        self.assertIn("skipped (ZeroDivisionError)", out)
 
     def test_image_needs_section(self):
         self.nano()
