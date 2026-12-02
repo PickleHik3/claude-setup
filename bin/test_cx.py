@@ -179,7 +179,7 @@ class T(unittest.TestCase):
         rc, out, err = self.run_cx("device", str(self.brief), "--out", str(self.d / "o"))
         self.assertEqual(rc, 0, err)
         meta = json.loads((self.d / "o" / "meta.json").read_text())
-        self.assertEqual((meta["model"], meta["effort"], meta["exit"]), ("gpt-6.1-terra", "low", 0))
+        self.assertEqual((meta["model"], meta["effort"], meta["exit"]), (cx.DEVICE_MODEL, cx.DEVICE_EFFORT, 0))
         self.assertIn("danger-full-access", (self.d / "args").read_text())
 
     def test_asset_on_unreviewed_branch_writes_no_stamp(self):

@@ -23,8 +23,11 @@ import time
 from pathlib import Path
 
 # The device-checker default comes from the benchmark in
-# android/skills/android-control/bench/device-checker (the cheapest model that passes).
-DEVICE_MODEL = os.environ.get("CX_DEVICE_MODEL", "gpt-6.1-terra")
+# android/skills/android-control/bench/device-checker (the cheapest model that passes reliably).
+# 2026-12-02: gpt-6.2-sol low scored 13/13 twice (8.0 and 4.0 min, about 3-6% of the 5-hour
+# window each); gpt-6.1-terra low, cheaper on paper, scored 13, 11 and 9 of 13 (it marked
+# answers not_verified); gpt-6.2-astra low passed but used about 20% of the window.
+DEVICE_MODEL = os.environ.get("CX_DEVICE_MODEL", "gpt-6.2-sol")
 DEVICE_EFFORT = os.environ.get("CX_DEVICE_EFFORT", "low")
 DEVICE_CAP_MIN = 45
 REVIEW_CAP_MIN = 30
