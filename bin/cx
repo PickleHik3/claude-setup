@@ -1,0 +1,367 @@
+#!/usr/bin/env python3
+"""cx: hand jobs to the Codex CLI with a standard brief, and record that a branch was reviewed.
+
+  cx limits [--json]                         Codex 5-hour and 7-day usage and reset times
+  cx review <worktree> --base REF [--brief FILE] [--out DIR]
+  cx device <brief.md> [--out DIR] [--model M] [--effort E]
+  cx asset <worktree> <brief.md> [--out DIR]
+  cx stamp <worktree> --report FILE [--kind review|asset|skip --reason TEXT]
+
+Each job prints the report path on success. Exit 0 ok, 75 Codex usage limit, 1 other failure.
+CX_CODEX overrides the codex binary, CX_STATE the state root (~/.local/state/cx).
+"""
+import argparse
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+# The device-checker default comes from the benchmark in
+# android/skills/android-control/bench/device-checker (the cheapest model that passes).
+DEVICE_MODEL = os.environ.get("CX_DEVICE_MODEL", "gpt-6.1-terra")
+DEVICE_EFFORT = os.environ.get("CX_DEVICE_EFFORT", "low")
+DEVICE_CAP_MIN = 45
+REVIEW_CAP_MIN = 30
+ASSET_CAP_MIN = 60
+STOP_AT_PERCENT = 98
+EX_LIMIT = 75
+PROMPTS = Path(__file__).resolve().parent / "cx-prompts"
+
+# The limit messages themselves, never a bare word or number: output shows issue numbers (#429)
+# and prose about limits, and a match ends the job as "limit".
+LIMIT_RE = re.compile(
+    r"(usage limit reached|hit your (usage )?limit|(5-hour|weekly|session|opus|sonnet) limit reached|"
+    r"limit reached\s*[·∙•|,-]?\s*resets?|out of extra usage|rate_limit_error|"
+    r"API Error:?\s*(429\b|.{0,40}rate.?limit)|\b429 Too Many Requests|status(?: code)?:? 429\b|"
+    r"insufficient (credits|balance)|quota exceeded)", re.I)
+
+
+def state_root():
+    return Path(os.environ.get("CX_STATE") or "~/.local/state/cx").expanduser()
+
+
+def codex_bin():
+    return os.environ.get("CX_CODEX") or "codex"
+
+
+def parse_iso(t):
+    try:
+        return time.mktime(time.strptime(t[:19], "%Y-%m-%dT%H:%M:%S")) - time.timezone
+    except (ValueError, TypeError):
+        return None
+
+
+def codex_limits(text, event_ts):
+    """((used, reset), (used, reset), ts) for 5-hour and 7-day, from the newest rate_limits event."""
+    for line in reversed(text.splitlines()):
+        if '"rate_limits"' not in line:
+            continue
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        rl = (d.get("payload") or {}).get("rate_limits")
+        if not rl:
+            continue
+        ets = parse_iso(d.get("timestamp") or "") or event_ts
+        five = seven = None
+        for k in ("primary", "secondary"):
+            w = rl.get(k)
+            if not w or w.get("used_percent") is None:
+                continue
+            reset = w.get("resets_at")
+            if reset is None and w.get("resets_in_seconds") is not None:
+                reset = int(ets + w["resets_in_seconds"])
+            mins = w.get("window_minutes") or 0
+            val = (w["used_percent"], reset)
+            if abs(mins - 300) <= 60:
+                five = val
+            elif abs(mins - 10080) <= 1440:
+                seven = val
+        if five or seven:
+            return five, seven, ets
+    return None
+
+
+def read_limits():
+    """(five, seven) as (used %, reset epoch) or None, from the newest Codex session logs."""
+    home = Path(os.environ.get("CODEX_HOME") or "~/.codex").expanduser()
+    try:
+        files = sorted((home / "sessions").glob("**/*.jsonl"),
+                       key=lambda p: p.stat().st_mtime, reverse=True)[:5]
+    except OSError:
+        return None, None
+    for f in files:
+        try:
+            with f.open("rb") as fh:
+                fh.seek(0, 2)
+                fh.seek(max(0, fh.tell() - 2_000_000))
+                text = fh.read().decode("utf-8", "replace")
+            got = codex_limits(text, f.stat().st_mtime)
+        except OSError:
+            continue
+        if got:
+            return got[0], got[1]
+    return None, None
+
+
+def local_time(epoch):
+    return time.strftime("%a %H:%M", time.localtime(epoch)) if epoch else "unknown"
+
+
+def limit_line(five, seven, force=False):
+    """`codex limit: <window> <used>% resets <time>` for the window at or over the stop mark,
+    or (force) the fuller one; None when no window is."""
+    best = None
+    for name, w in (("5-hour", five), ("7-day", seven)):
+        if w and (w[0] >= STOP_AT_PERCENT or force) and (best is None or w[0] > best[1][0]):
+            best = (name, w)
+    if not best:
+        return "codex limit: unknown window resets unknown" if force else None
+    return "codex limit: %s %g%% resets %s" % (best[0], best[1][0], local_time(best[1][1]))
+
+
+FALLBACK = {
+    "review": "fallback: run the `code-review` skill at medium on the branch, then "
+              "`cx stamp <worktree> --report FILE`",
+    "device": "fallback: spawn the `device-checker` subagent with the same brief",
+}
+
+
+def limit_exit(kind, five, seven, force, out=None, brief=None):
+    line = limit_line(five, seven, force)
+    print(line)
+    if kind in FALLBACK:
+        print(FALLBACK[kind])
+    if kind == "asset" and out is not None:
+        reset = max((w[1] for w in (five, seven) if w and w[1]), default=None)
+        Path(out).mkdir(parents=True, exist_ok=True)
+        (Path(out) / "QUEUED").write_text("brief: %s\nresets: %s\n%s\n" % (
+            brief, local_time(reset), line))
+        print("queued: %s/QUEUED (assets are never handed to another model)" % out)
+    return EX_LIMIT
+
+
+def event_errors(path):
+    """Text of error events in a Codex --json log: model output may talk about limits, errors may not."""
+    out = []
+    try:
+        for line in Path(path).read_text(errors="replace").splitlines():
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(d, dict):
+                continue
+            t = str(d.get("type", ""))
+            if "error" in t or "fail" in t or "error" in d:
+                out.append(json.dumps(d))
+    except OSError:
+        pass
+    return "\n".join(out)
+
+
+def hit_limit(out, final):
+    """True when stderr or error events carry a limit message and no final message was written."""
+    text = ""
+    try:
+        text = (Path(out) / "stderr.log").read_text(errors="replace")
+    except OSError:
+        pass
+    text += "\n" + event_errors(Path(out) / "codex.jsonl")
+    if not LIMIT_RE.search(text):
+        return False
+    try:
+        return not Path(final).read_text().strip()
+    except OSError:
+        return True
+
+
+def make_out(kind, name, out):
+    d = Path(out).expanduser() if out else state_root() / kind / (
+        "%s-%s" % (time.strftime("%Y%m%d-%H%M%S"), re.sub(r"[^A-Za-z0-9_.-]", "_", name)))
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def run_codex(cmd, stdin_text, out, cwd, cap_min, env=None):
+    """Run codex with events in codex.jsonl and stderr in stderr.log; returns the exit code
+    (124 when the time cap ended it)."""
+    with open(Path(out) / "codex.jsonl", "w") as ev, open(Path(out) / "stderr.log", "w") as er:
+        p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=ev, stderr=er, cwd=cwd, env=env,
+                             text=True, start_new_session=True)
+        try:
+            p.communicate(stdin_text, timeout=cap_min * 60)
+        except subprocess.TimeoutExpired:
+            os.killpg(p.pid, signal.SIGTERM)
+            try:
+                p.wait(30)
+            except subprocess.TimeoutExpired:
+                os.killpg(p.pid, signal.SIGKILL)
+                p.wait()
+            return 124
+        except OSError:
+            pass
+        return p.returncode
+
+
+def git(wt, *args):
+    r = subprocess.run(["git", "-C", str(wt)] + list(args), capture_output=True, text=True)
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def write_stamp(wt, kind, report, verdict="", reason=""):
+    sha = git(wt, "rev-parse", "HEAD")
+    if not sha:
+        raise SystemExit("cx: %s is not a git worktree with a commit" % wt)
+    d = state_root() / "stamps"
+    d.mkdir(parents=True, exist_ok=True)
+    rec = {"kind": kind, "report": str(report or ""), "verdict": verdict, "reason": reason,
+           "time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "worktree": str(Path(wt).resolve()),
+           "branch": git(wt, "rev-parse", "--abbrev-ref", "HEAD")}
+    (d / sha).write_text(json.dumps(rec) + "\n")
+    return sha
+
+
+def precheck(kind, out=None, brief=None):
+    five, seven = read_limits()
+    if limit_line(five, seven):
+        return limit_exit(kind, five, seven, False, out, brief)
+    return None
+
+
+def verdict_of(path):
+    try:
+        first = Path(path).read_text().strip().splitlines()[0]
+    except (OSError, IndexError):
+        return ""
+    m = re.match(r"\s*VERDICT:\s*(merge|fix-first|reject)\b", first, re.I)
+    return m.group(1).lower() if m else ""
+
+
+def finish(kind, out, rc, final, on_ok=None, brief=None):
+    if hit_limit(out, final):
+        five, seven = read_limits()
+        return limit_exit(kind, five, seven, True, out, brief)
+    if rc != 0 or not Path(final).is_file() or not Path(final).read_text().strip():
+        print("cx %s failed (exit %s); see %s/stderr.log" % (kind, rc, out), file=sys.stderr)
+        return 1
+    if on_ok:
+        on_ok()
+    print(final)
+    return 0
+
+
+def cmd_limits(a):
+    five, seven = read_limits()
+    if a.json:
+        print(json.dumps({k: ({"used_percent": w[0], "resets_at": w[1]} if w else None)
+                          for k, w in (("five_hour", five), ("seven_day", seven))}))
+        return 0
+    if not (five or seven):
+        print("no rate_limits found in the newest Codex sessions (run codex once)")
+        return 1
+    for name, w in (("5-hour", five), ("7-day", seven)):
+        print("%s: %s" % (name, "unknown" if not w else "%g%% used, resets %s" % (w[0], local_time(w[1]))))
+    return 0
+
+
+def cmd_review(a):
+    wt = Path(a.worktree).resolve()
+    out = make_out("review", wt.name, a.out)
+    rc = precheck("review")
+    if rc:
+        return rc
+    prompt = (PROMPTS / "review.md").read_text()
+    if a.brief:
+        prompt += "\n\nBrief the worker was given:\n\n" + Path(a.brief).read_text()
+    final = out / "review.md"
+    cmd = [codex_bin(), "exec", "review", "--base", a.base, "-c", 'sandbox_mode="read-only"',
+           "--json", "-o", str(final), "-"]
+    code = run_codex(cmd, prompt, out, str(wt), REVIEW_CAP_MIN)
+    return finish("review", out, code, final,
+                  lambda: write_stamp(wt, "review", final, verdict_of(final)))
+
+
+def cmd_device(a):
+    brief = Path(a.brief).resolve()
+    out = make_out("device", brief.stem, a.out)
+    rc = precheck("device")
+    if rc:
+        return rc
+    model, effort = a.model or DEVICE_MODEL, a.effort or DEVICE_EFFORT
+    run = "%s-%s" % (out.name, time.strftime("%m%d-%H%M%S"))
+    env = dict(os.environ, AD_RUN=run, AD_LOG=str(out / "ad.jsonl"))
+    final = out / "final.md"
+    cmd = [codex_bin(), "exec", "--skip-git-repo-check", "-s", "danger-full-access", "-C", str(out),
+           "-m", model, "-c", 'model_reasoning_effort="%s"' % effort,
+           "-c", "shell_environment_policy.inherit=all", "--json", "--color", "never",
+           "-o", str(final), "-"]
+    t0 = time.time()
+    code = run_codex(cmd, brief.read_text(), out, str(out), DEVICE_CAP_MIN, env)
+    (out / "meta.json").write_text(json.dumps({
+        "run": run, "model": model, "effort": effort, "wall_s": int(time.time() - t0),
+        "exit": code, "cap_min": DEVICE_CAP_MIN}) + "\n")
+    return finish("device", out, code, final)
+
+
+def cmd_asset(a):
+    wt = Path(a.worktree).resolve()
+    brief = Path(a.brief).resolve()
+    out = make_out("asset", brief.stem, a.out)
+    rc = precheck("asset", out, str(brief))
+    if rc:
+        return rc
+    final = out / "report.md"
+    cmd = [codex_bin(), "exec", "--skip-git-repo-check", "-s", "workspace-write", "-C", str(wt),
+           "--json", "--color", "never", "-o", str(final), "-"]
+    code = run_codex(cmd, brief.read_text(), out, str(wt), ASSET_CAP_MIN)
+    return finish("asset", out, code, final,
+                  lambda: write_stamp(wt, "asset", final), str(brief))
+
+
+def cmd_stamp(a):
+    if a.kind == "skip" and not a.reason:
+        print("cx stamp: --kind skip needs --reason", file=sys.stderr)
+        return 1
+    if a.kind != "skip" and not a.report:
+        print("cx stamp: --report FILE is required", file=sys.stderr)
+        return 1
+    if a.report and not Path(a.report).is_file():
+        print("cx stamp: no such report: %s" % a.report, file=sys.stderr)
+        return 1
+    report = Path(a.report).resolve() if a.report else ""
+    sha = write_stamp(Path(a.worktree), a.kind, report, verdict_of(report) if report else "", a.reason or "")
+    print("stamped %s (%s)" % (sha, a.kind))
+    return 0
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="cx", description=__doc__.split("\n")[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("limits"); p.add_argument("--json", action="store_true"); p.set_defaults(f=cmd_limits)
+    p = sub.add_parser("review"); p.add_argument("worktree"); p.add_argument("--base", required=True)
+    p.add_argument("--brief"); p.add_argument("--out"); p.set_defaults(f=cmd_review)
+    p = sub.add_parser("device"); p.add_argument("brief"); p.add_argument("--out")
+    p.add_argument("--model"); p.add_argument("--effort"); p.set_defaults(f=cmd_device)
+    p = sub.add_parser("asset"); p.add_argument("worktree"); p.add_argument("brief")
+    p.add_argument("--out"); p.set_defaults(f=cmd_asset)
+    p = sub.add_parser("stamp"); p.add_argument("worktree"); p.add_argument("--report")
+    p.add_argument("--kind", choices=["review", "asset", "skip"], default="review")
+    p.add_argument("--reason"); p.set_defaults(f=cmd_stamp)
+    a = ap.parse_args(argv)
+    try:
+        return a.f(a)
+    except (OSError, SystemExit) as e:
+        if isinstance(e, SystemExit) and not isinstance(e.code, str):
+            raise
+        print("cx: %s" % (e.code if isinstance(e, SystemExit) else e), file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

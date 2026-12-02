@@ -38,10 +38,12 @@ link skills/wrap-up "$CLAUDE/skills/wrap-up"
 link skills/delegating "$CLAUDE/skills/delegating"
 link bin/agent-tidy "$HOME/.local/bin/agent-tidy"
 link bin/cc-usage "$HOME/.local/bin/cc-usage"
+link bin/cx "$HOME/.local/bin/cx"
 link bin/claude-memory-link "$HOME/.local/bin/claude-memory-link"
 link hooks/usage-collect.py "$CLAUDE/hooks/usage-collect.py"
 link hooks/resume-gate.py "$CLAUDE/hooks/resume-gate.py"
 link hooks/pkill-gate.py "$CLAUDE/hooks/pkill-gate.py"
+link hooks/review-gate.py "$CLAUDE/hooks/review-gate.py"
 link systemd/agent-tidy.service "$UNITS/agent-tidy.service"
 link systemd/agent-tidy.timer "$UNITS/agent-tidy.timer"
 
@@ -98,6 +100,12 @@ if not any("pkill-gate.py" in h.get("command", "") for entry in pre for h in ent
     pre.append({"matcher": "^Bash$",
                 "hooks": [{"type": "command",
                            "command": 'python3 "%s/hooks/pkill-gate.py"' % config_dir,
+                           "timeout": 10}]})
+# Merging a worker branch needs a review stamp (hooks/review-gate.py, bin/cx). Fails open.
+if not any("review-gate.py" in h.get("command", "") for entry in pre for h in entry.get("hooks", [])):
+    pre.append({"matcher": "^Bash$",
+                "hooks": [{"type": "command",
+                           "command": 'python3 "%s/hooks/review-gate.py"' % config_dir,
                            "timeout": 10}]})
 # Collect usage after every session and subagent (docs/usage-tracking.md). The hook always exits 0
 # and collects every profile, so it is the same whichever profile's session ends. An entry whose

@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+"""Tests for bin/cx, with a fake codex (CX_CODEX); the real one is never run."""
+import importlib.machinery
+import importlib.util
+import io
+import json
+import os
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from contextlib import redirect_stdout, redirect_stderr
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+loader = importlib.machinery.SourceFileLoader("cx", str(HERE / "cx"))
+spec = importlib.util.spec_from_loader("cx", loader)
+cx = importlib.util.module_from_spec(spec)
+loader.exec_module(cx)
+
+FAKE = """#!/usr/bin/env python3
+import os, sys
+args = sys.argv[1:]
+open(os.environ["FAKE_ARGS"], "w").write(" ".join(args) + "\\n" + sys.stdin.read())
+mode = os.environ.get("FAKE_MODE", "ok")
+if mode == "limit":
+    sys.stderr.write("ERROR: You've hit your usage limit. Try again later.\\n")
+    sys.exit(1)
+if mode == "fail":
+    sys.stderr.write("boom\\n")
+    sys.exit(2)
+out = args[args.index("-o") + 1]
+open(out, "w").write("VERDICT: merge\\n[minor] a:1 - x - y\\nCould not run builds.\\n")
+"""
+
+
+class T(unittest.TestCase):
+    def setUp(self):
+        self.d = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: subprocess.run(["rm", "-rf", str(self.d)]))
+        fake = self.d / "fakecodex"
+        fake.write_text(FAKE)
+        fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+        env = {"CX_CODEX": str(fake), "CX_STATE": str(self.d / "state"),
+               "CODEX_HOME": str(self.d / "home"), "FAKE_ARGS": str(self.d / "args"),
+               "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+               "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+        self.saved = dict(os.environ)
+        os.environ.update(env)
+        os.environ.pop("FAKE_MODE", None)
+        self.addCleanup(self._restore)
+        self.wt = self.d / "wt"
+        subprocess.run(["git", "init", "-q", str(self.wt)], check=True)
+        subprocess.run(["git", "-C", str(self.wt), "commit", "-q", "--allow-empty", "-m", "a"], check=True)
+        self.brief = self.d / "brief.md"
+        self.brief.write_text("do the thing\n")
+
+    def _restore(self):
+        os.environ.clear()
+        os.environ.update(self.saved)
+
+    def run_cx(self, *argv):
+        o, e = io.StringIO(), io.StringIO()
+        with redirect_stdout(o), redirect_stderr(e):
+            rc = cx.main(list(argv))
+        return rc, o.getvalue(), e.getvalue()
+
+    def sha(self):
+        return subprocess.run(["git", "-C", str(self.wt), "rev-parse", "HEAD"],
+                              capture_output=True, text=True).stdout.strip()
+
+    def session(self, five, seven):
+        p = self.d / "home" / "sessions" / "2026" / "a.jsonl"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        ev = {"timestamp": "2026-12-02T10:00:00Z", "payload": {"rate_limits": {
+            "primary": {"used_percent": five, "window_minutes": 300, "resets_at": 1900000000},
+            "secondary": {"used_percent": seven, "window_minutes": 10080, "resets_at": 1900500000}}}}
+        p.write_text(json.dumps(ev) + "\n")
+
+    def test_limit_regex(self):
+        for s in ["You've hit your usage limit", "usage limit reached", "5-hour limit reached",
+                  "limit reached | resets 3pm", "API Error: 429", "429 Too Many Requests",
+                  "rate_limit_error", "quota exceeded"]:
+            self.assertTrue(cx.LIMIT_RE.search(s), s)
+        for s in ["fixes #429", "limit reached in the loop counter", "the limit is 5",
+                  "retry with backoff", "see issue 429"]:
+            self.assertFalse(cx.LIMIT_RE.search(s), s)
+
+    def test_rate_limits_parsing(self):
+        self.session(12.5, 40)
+        five, seven = cx.read_limits()
+        self.assertEqual(five, (12.5, 1900000000))
+        self.assertEqual(seven, (40, 1900500000))
+        rc, out, _ = self.run_cx("limits", "--json")
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(out)["seven_day"]["used_percent"], 40)
+
+    def test_review_ok_writes_stamp(self):
+        self.session(10, 10)
+        rc, out, err = self.run_cx("review", str(self.wt), "--base", "main",
+                                   "--brief", str(self.brief), "--out", str(self.d / "o"))
+        self.assertEqual(rc, 0, err)
+        self.assertTrue(out.strip().endswith("review.md"))
+        stamp = json.loads((self.d / "state" / "stamps" / self.sha()).read_text())
+        self.assertEqual((stamp["kind"], stamp["verdict"]), ("review", "merge"))
+        args = (self.d / "args").read_text()
+        self.assertIn("exec review --base main", args)
+        self.assertIn("read-only", args)
+        self.assertIn("do the thing", args)
+        self.assertIn("Do NOT run gradle", args)
+
+    def test_review_limit_message_exits_75(self):
+        self.session(10, 10)
+        os.environ["FAKE_MODE"] = "limit"
+        rc, out, _ = self.run_cx("review", str(self.wt), "--base", "main", "--out", str(self.d / "o"))
+        self.assertEqual(rc, 75)
+        self.assertIn("codex limit:", out)
+        self.assertIn("code-review", out)
+        self.assertFalse((self.d / "state" / "stamps" / self.sha()).exists())
+
+    def test_review_precheck_does_not_start_codex(self):
+        self.session(99, 10)
+        rc, out, _ = self.run_cx("review", str(self.wt), "--base", "main", "--out", str(self.d / "o"))
+        self.assertEqual(rc, 75)
+        self.assertIn("codex limit: 5-hour 99% resets", out)
+        self.assertFalse((self.d / "args").exists())
+
+    def test_other_failure_exits_1(self):
+        self.session(10, 10)
+        os.environ["FAKE_MODE"] = "fail"
+        rc, _, _ = self.run_cx("review", str(self.wt), "--base", "main", "--out", str(self.d / "o"))
+        self.assertEqual(rc, 1)
+
+    def test_asset_queued_on_limit(self):
+        self.session(10, 99)
+        rc, out, _ = self.run_cx("asset", str(self.wt), str(self.brief), "--out", str(self.d / "o"))
+        self.assertEqual(rc, 75)
+        q = (self.d / "o" / "QUEUED").read_text()
+        self.assertIn(str(self.brief), q)
+        self.assertIn("resets", q)
+        self.assertNotIn("fallback", out)
+        self.assertFalse((self.d / "args").exists())
+
+    def test_asset_ok_stamps_asset(self):
+        self.session(10, 10)
+        rc, _, err = self.run_cx("asset", str(self.wt), str(self.brief), "--out", str(self.d / "o"))
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(json.loads((self.d / "state" / "stamps" / self.sha()).read_text())["kind"], "asset")
+        self.assertIn("workspace-write", (self.d / "args").read_text())
+
+    def test_device_ok(self):
+        self.session(10, 10)
+        rc, out, err = self.run_cx("device", str(self.brief), "--out", str(self.d / "o"))
+        self.assertEqual(rc, 0, err)
+        meta = json.loads((self.d / "o" / "meta.json").read_text())
+        self.assertEqual((meta["model"], meta["effort"], meta["exit"]), ("gpt-6.1-terra", "low", 0))
+        self.assertIn("danger-full-access", (self.d / "args").read_text())
+
+    def test_stamp_by_hand(self):
+        rep = self.d / "r.md"
+        rep.write_text("VERDICT: fix-first\n")
+        rc, _, _ = self.run_cx("stamp", str(self.wt), "--report", str(rep))
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads((self.d / "state" / "stamps" / self.sha()).read_text())["verdict"], "fix-first")
+        rc, _, _ = self.run_cx("stamp", str(self.wt), "--kind", "skip")
+        self.assertEqual(rc, 1)
+        rc, _, _ = self.run_cx("stamp", str(self.wt), "--kind", "skip", "--reason", "docs only")
+        self.assertEqual(rc, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -36,7 +36,10 @@ report).
    SendMessage, or it edits this session's tree.
 3. One worker per seam (one file, one view hierarchy, one hook); parallel workers only on disjoint
    modules.
-4. Before merging, read the worker's report and `git diff --stat`. Read the full hunks only where
+4. Before merging, read the worker's report and `git diff --stat`, and start `cx review` in the
+   background at once (Codex reviews while you read; see "Codex jobs"). Real findings go to the
+   worker as one fix-up together with yours. A review takes several minutes, so the worker is
+   often cold by then and `resume-gate` will offer the handoff route. Read the full hunks only where
    the report flags something ("outside the brief", "verify first", a failed or skipped check) or
    for geometry and layout work. For code that was moved, compare each moved method with its
    body at the base mechanically; every difference should be a field or call that changed owner.
@@ -46,6 +49,27 @@ report).
    only the failures. Then remove the worktree and branch (`/wrap-up` does this at session end).
 - Stay on the branch a shared main checkout is on, and address other worktrees with `git -C
   <path>` in background chains.
+
+# Codex jobs
+
+`cx` hands a job to the Codex CLI with a standard brief. Each prints its report path; exit 0 ok,
+75 Codex usage limit (it prints the window, the reset time and the fallback), 1 other failure.
+`cx limits` shows the 5-hour and 7-day use; a job does not start at 98% or more.
+- **Review**: `cx review <worktree> --base <current branch> [--brief FILE]`, in the background.
+  It reads the diff for what a compile and the tests miss, and never builds (the gradle daemon is
+  shared and you build after the merge). The first line of `review.md` is
+  `VERDICT: merge|fix-first|reject`. `hooks/review-gate.py` denies merging a worker branch with no
+  stamp for its head commit; `cx review` writes one, and new commits need a new review. On exit
+  75, run the built-in `code-review` skill at medium on the branch, save its findings to a file,
+  and `cx stamp <worktree> --report FILE`. A merge that needs no review (docs only, a revert):
+  `cx stamp <worktree> --kind skip --reason TEXT`.
+- **Device check**: after the build, `cx device <brief.md>` (Codex drives the phone faster than
+  Claude; model and effort are constants at the top of `cx`). On exit 75 spawn the
+  `device-checker` subagent with the same brief.
+- **Assets** (images, icons, glyphs, GIFs): write the brief from `bin/cx-prompts/asset-brief.md`,
+  then `cx asset <worktree> <brief.md>`. Codex commits on the branch; the asset commit is stamped
+  and needs no code review. On a limit nothing is generated: `QUEUED` is written beside the
+  report with the brief path and reset time, and you tell the user. No other model stands in.
 
 # Resuming a worker
 

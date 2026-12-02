@@ -21,6 +21,8 @@ Start with [docs/orchestration.md](docs/orchestration.md).
 | `hooks/model-gate.py` | PreToolUse gate on `Agent` and `Workflow` calls |
 | `hooks/resume-gate.py` | PreToolUse hook on `SendMessage`: before a cold worker, or a warm one of 200k tokens or more, is resumed, gives the cost and its handoff, and denies once when a fresh spawn may be cheaper |
 | `hooks/pkill-gate.py` | PreToolUse hook on `Bash`: denies `pkill -f PATTERN`, which matches the shell running it and kills it; a bracket in the pattern (`'[l]ogcat'`) or a saved PID is the way round |
+| `hooks/review-gate.py` | PreToolUse hook on `Bash`: denies merging a worker branch (`worktree-agent-*` or a `.claude/worktrees/` branch) until `cx review`, `cx asset` or `cx stamp` has recorded a review for its head commit |
+| `bin/cx`, `bin/cx-prompts/` | Codex jobs with a standard brief: `review` (before merge), `device` (goal-level device checks), `asset` (images, icons, glyphs), `limits`, `stamp`; exit 75 on a Codex usage limit |
 | `docs/orchestration.md` | How the pieces fit together |
 | `bin/cc-usage`, `usage/` | Tokens, list-price cost, time and outcome per agent across sessions and every `~/.claude*` profile (`CC_USAGE_CONFIG_DIRS` restricts): `collect`, `outcome`, `report [--profile] [--html]` |
 | `hooks/usage-collect.py` | SessionEnd / SubagentStop hook that runs `cc-usage collect`; linked and enabled by the installer |

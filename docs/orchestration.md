@@ -201,3 +201,19 @@ review and before the next brief; `/wrap-up` records any the session missed. Sep
 review / fail, what it missed, tokens and calls. Keep it outside the repo. Routing rules in
 `CLAUDE.md` should change when the ledger changes, for example when Sonnet fails a kind of task
 the table says it handles, or passes one that the table reserves for Opus.
+
+## Codex jobs
+
+`bin/cx` runs three kinds of job on the Codex CLI with a standard brief: a code review before a
+merge, a goal-level device check, and creative assets. Decisions:
+- The merge of a worker branch is blocked by `hooks/review-gate.py` until a stamp exists for its
+  head sha (`~/.local/state/cx/stamps/`). The review uses Codex's built-in review, told not to
+  build, so it does not fight the main session for the gradle daemon; it looks for gaps a compile
+  cannot see.
+- When Codex is out of its 5-hour or 7-day window (`cx` exits 75), a review falls back to the
+  main session running Claude Code's built-in `code-review` skill, then `cx stamp`; a device check
+  falls back to the `device-checker` subagent.
+- A creative job that hits the limit is queued (`QUEUED`) and reported, never given to another
+  model: the point of using Codex there is its image generation.
+- The device-checker model and effort are constants in `cx`, set from the benchmark in
+  `android/skills/android-control/bench/device-checker`.

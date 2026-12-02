@@ -111,9 +111,10 @@ missing a step, end your report with the lines that should be added, so the next
 ## 3. Drive: steps, then verify
 
 **Goals.** For a device-level goal where the path through the app doesn't matter, only the end
-state does, hand it to the `device-checker` subagent with the end state to report and, for
-read-only questions, "do not change anything". It drives `ad`'s steps under the lease and
-reports what the screen showed.
+state does, run `cx device <brief.md>` first (headless Codex, faster at the phone; the brief
+names the end state to report, the device and the build, and for read-only questions "do not
+change anything"). If it exits 75 (Codex limit), hand the same brief to the `device-checker`
+subagent. Either drives `ad`'s steps under the lease and reports what the screen showed.
 
 **Steps** (`ad`, about 1 s each): the building blocks, and the only route when the exact path
 matters, as in tests, bug reproductions and typing into a terminal.
