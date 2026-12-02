@@ -296,6 +296,7 @@ class T(unittest.TestCase):
         self.put(a / "notes.txt", 10)
         self.put(a / ".hidden.png", 10)
         self.put(a / "page_files" / "x.png", 10)
+        self.put(a / "Screenshots" / "shot.png", 10)
         self.put(c / "Sub" / "newest.png", 20)
         self.put(c / ".thumbnails" / "t.png", 10)
         out = self.d / "o"

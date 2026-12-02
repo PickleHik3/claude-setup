@@ -422,11 +422,11 @@ def image_size(path):
 
 def find_cmd(d, depth, since):
     """A POSIX sh script that prints `mtime size path` only for images changed after `since`
-    (the cutoff is applied on the host, so older names never leave it), skipping hidden entries
-    and saved-page directories (*_files). Exits non-zero when the directory cannot be scanned."""
+    (the cutoff is applied on the host, so older names never leave it), skipping hidden entries,
+    saved-page directories (*_files) and Screenshots folders (never a ChatGPT download). Exits non-zero when the directory cannot be scanned."""
     names = " -o ".join("-iname '*%s'" % e for e in IMAGE_EXTS)
     dq = ('"$HOME"' + shlex.quote(d[5:]) if d[5:] else '"$HOME"') if d.startswith("$HOME") else shlex.quote(d)
-    return ("r=$(find %s -maxdepth %d \\( -name '.*' -o -name '*_files' \\) -prune -o -type f "
+    return ("r=$(find %s -maxdepth %d \\( -name '.*' -o -name '*_files' -o -name Screenshots \\) -prune -o -type f "
             "\\( %s \\) -exec stat -c '%%Y %%s %%n' {} +) || exit 1; "
             "printf '%%s\\n' \"$r\" | while read -r t z p; do "
             "[ -n \"$t\" ] && [ \"$t\" -gt %d ] && echo \"$t $z $p\"; done; exit 0" % (dq, depth, names, since))
