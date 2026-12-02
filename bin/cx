@@ -289,9 +289,15 @@ def verdict_of(path):
     first = lines[0].strip().lower()
     if first.startswith("fix before merging") or "patch is incorrect" in first:
         return "fix-first"
-    if re.search(r"^\s*full review comments:", text, re.I | re.M):
+    # A findings section counts only with at least one [P2]/[P3] bullet in it; a bare heading
+    # approves nothing. Approval phrases are anchored so "did not find any way to verify" or
+    # "no issues could be checked" do not read as approval.
+    if (re.search(r"^\s*full review comments:", text, re.I | re.M)
+            and re.search(r"^\s*[-*]\s*\[P[23]\]", text, re.M)):
         return "merge"
-    if re.search(r"no issues|looks correct|patch is correct|did not find any", "\n".join(lines[:3]), re.I):
+    approve = (r"\b(no issues (found|were found)|the patch (looks|is) correct|looks correct to me|"
+               r"did not find any (issues|problems|bugs))\b")
+    if re.search(approve, "\n".join(lines[:3]), re.I):
         return "merge"
     return ""
 

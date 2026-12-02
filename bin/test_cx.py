@@ -347,6 +347,13 @@ class T(unittest.TestCase):
         low.write_text("")
         self.assertEqual(cx.verdict_of(low), "")
         self.assertEqual(cx.verdict_of(self.d / "missing.md"), "")
+        # Ambiguous reports approve nothing.
+        low.write_text("I did not find any way to verify correctness.\n")
+        self.assertEqual(cx.verdict_of(low), "")
+        low.write_text("Summary.\n\nFull review comments:\n\n(none listed)\n")
+        self.assertEqual(cx.verdict_of(low), "")
+        low.write_text("The patch looks correct.\n")
+        self.assertEqual(cx.verdict_of(low), "merge")
 
     def test_collect_cutoff_exact_dirs_and_names(self):
         roots = self.fake_remote()
