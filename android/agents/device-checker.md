@@ -25,6 +25,9 @@ Pass 1 — the listed checks. For each item: do it, then see the result yourself
 `frames`). Your own reading of the screen is the evidence, not a guess. Drive with `ad` steps
 (`tap`, `type`, `key`, `swipe`) and follow the app's map when the path is long.
 Verdict per item: PASS, FAIL (what you saw against what should happen), or BLOCKED (why).
+Before a FAIL, show the check's precondition held (a still of the setup it needs, e.g. two bays
+on screen and the drag starting on the right element) and say which failed: the setup (BLOCKED,
+or redo the setup) or the behaviour (FAIL).
 Record each check: `ad record 30 <evidence>/NN-name.mp4` while you do it (keep clips under about
 60 s), and keep a still of the end state. When you were given the old build too, record the same
 steps on it as `NN-name-before.mp4`. List every recording and still in the report, so the main

@@ -44,9 +44,11 @@ report).
    for geometry and layout work. For code that was moved, compare each moved method with its
    body at the base mechanically; every difference should be a field or call that changed owner.
    Say in the merge what you read.
-5. After merging, run the project's build and its full unit suite once into a log (a worker's
-   scoped run misses tests in other packages and tests that scan sources); have Explore report
-   only the failures. Then remove the worktree and branch (`/wrap-up` does this at session end).
+   When the base branch has moved since the worker's base, merge it into the worker's branch in
+   its worktree (`git -C <worktree> merge <current branch>`) before the project's merge gate.
+5. After merging, run the project's build and its full unit suite once per round into a log
+   (workers run only the test classes they touched; the review names missing tests); have Explore
+   report only the failures. Then remove the worktree and branch (`/wrap-up` does this at session end).
 - Stay on the branch a shared main checkout is on, and address other worktrees with `git -C
   <path>` in background chains.
 
@@ -58,15 +60,16 @@ report).
 - **Review**: `cx review <worktree> --base <current branch> [--brief FILE]`, in the background.
   It reads the diff for what a compile and the tests miss, and never builds (the gradle daemon is
   shared and you build after the merge). The first line of `review.md` is
-  `VERDICT: merge|fix-first|reject` (when a `VERDICT:` line is missing, as with Codex's built-in review, any `[P0]`/`[P1]` bullet means fix-first and anything else non-empty means merge). `hooks/review-gate.py` denies merging a worker branch with no
+  `VERDICT: merge|fix-first|reject` (when a `VERDICT:` line is missing, as with Codex's built-in review in markdown or JSON, any P0/P1 finding means fix-first and P2/P3 only means merge). `hooks/review-gate.py` denies merging a worker branch with no
   stamp for its head commit; `cx review` writes one, and new commits need a new review. On exit
   75, run the built-in `code-review` skill at medium on the branch, save its findings to a file,
   and `cx stamp <worktree> --report FILE --verdict merge|fix-first|reject`. The gate lets a
   `merge` verdict through and denies `fix-first` and `reject`. A merge that needs no review (docs only, a revert):
   `cx stamp <worktree> --kind skip --reason TEXT`.
 - **Device check**: after the build, `cx device <brief.md>` (Codex drives the phone faster than
-  Claude; model and effort are constants at the top of `cx`). On exit 75 spawn the
-  `device-checker` subagent with the same brief.
+  Claude; model and effort are constants at the top of `cx`). `cx` sends the brief as written, so
+  the brief asks for a still of each check's precondition before any FAIL, and for whether the
+  setup or the behaviour failed. On exit 75 spawn the `device-checker` subagent with the same brief.
 - **Assets** (images, icons, glyphs, GIFs): write the brief from `bin/cx-prompts/asset-brief.md`
   and always keep its "Prompt for manual generation" section (the fallback when Codex is out),
   then `cx asset <worktree> <brief.md> --base <ref>`. Codex commits on the branch; the head is

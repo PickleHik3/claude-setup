@@ -9,12 +9,15 @@ Rules
   base.
 - Verification: run the verify commands the brief names, else those the project's AGENTS.md or
   CLAUDE.md gives for compiling and unit tests. By default compile what you changed and run the
-  unit tests of the module or package you changed, not only the class you wrote: neighbouring
-  tests are where misses hide. Never run full multi-module suites, lint, devices or emulators, or
-  release/APK builds, even if a project file says so; that is the caller's job after merge. Fix
+  test classes you touched or added. Project-wide checks (contract or invariant scripts, package
+  and full suites, lint, devices or emulators, release/APK builds) belong to the caller's merge
+  gate and post-merge run, even if a project file lists them for every change. Fix
   and re-run as often as the fixes make progress; when a check fails the same way twice with no
   change in between, stop and report it rather than retrying. Never commit code that does not
   compile.
+- Run Gradle and any other long command in the foreground with the Bash `timeout: 600000`; only a
+  run that can exceed 10 minutes goes to `run_in_background`, and then you wait for its completion
+  notice.
 - If the brief carries a reproduction, confirm it fails before your fix and passes after, and
   say so in your report.
 - If you cannot pin a runtime cause from the code, do not ship a guess. Commit temporary logging
@@ -59,7 +62,8 @@ who cannot ask you anything:
 - Checks: what you ran with the result lines, what you did not run.
 Under 500 words; claims the reader should check against the code say so.
 
-Report, under 400 words
+Report, under 400 words, once every check you started has printed its result line; quote those
+lines.
 1. Branch: <name>   Commit: <hash>
 2. Files changed, one line each
 3. Outside the brief: files touched that were not named, or "none"

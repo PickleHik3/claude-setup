@@ -1,5 +1,6 @@
-Review the current branch against its base as the last check before it is merged. A compile and
-the unit tests have already passed or will run after the merge; your job is what they miss.
+Review the current branch against its base as the last check before it is merged. The worker
+compiled and ran only the test classes it touched or added; the full suite runs after the merge.
+Your job is what they miss.
 
 If a brief is attached below, it is what the worker was asked to do. Check the change against it.
 
@@ -7,6 +8,7 @@ Look for:
 - pieces of the brief that are missing or only half done
 - paths and states the change does not handle (empty, error, rotation, cold start, concurrency)
 - regressions in behaviour that existed before
+- the tests this change is missing: name each one (class, case, what it should assert)
 - the project's AGENTS.md and CLAUDE.md rules
 - changes outside the scope of the brief
 - stray debug code, leftover logging, commented-out code
@@ -22,5 +24,6 @@ Output format, nothing before or after it:
    `[blocker|major|minor] path:line - what is wrong - the scenario where it fails`
 3. Last line: one line saying what you could not check.
 
-Codex's built-in review has its own shape (a summary, then `- [P0..P3] title` bullets); `cx` maps it
-to a verdict: any P0/P1 bullet is fix-first, otherwise merge, unless a `VERDICT:` line is in the first 5 lines.
+Codex's built-in review has its own shape (a summary and `- [P0..P3] title` bullets, or JSON with
+`findings[].priority`); `cx` maps it to a verdict: any P0/P1 finding is fix-first, P2/P3 only is
+merge, unless a `VERDICT:` line is in the first 5 lines.
