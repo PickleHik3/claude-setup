@@ -11,6 +11,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import socket
 import threading
 import urllib.error
 import urllib.request
@@ -80,6 +81,13 @@ class FakeNano(http.server.BaseHTTPRequestHandler):
             self.send_header("Location", "/elsewhere")
             self.send_header("Content-Length", "0")
             self.end_headers()
+            return
+        elif FakeNano.mode == "garbage":
+            raw = b"<html>oops</html>"
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
             return
         elif FakeNano.mode == "shape":
             code, out = 200, {"data": ["x"]}
@@ -489,7 +497,75 @@ class T(unittest.TestCase):
         rc, _, err = self.run_cx("image", str(self.manual_brief()), "--out", str(self.d / "o"))
         self.assertEqual(rc, 1)
         self.assertIn("invalid response", err)
-        self.assertEqual(cx.nano_used(), 0)
+        self.assertIn("outcome unknown; counted 1", err)
+        self.assertEqual(cx.nano_used(), 1)
+
+    def test_image_unreadable_body_and_timeout_keep_charge(self):
+        self.nano()
+        FakeNano.mode = "garbage"
+        rc, _, err = self.run_cx("image", str(self.manual_brief()), "--n", "2", "--out", str(self.d / "o"))
+        self.assertEqual(rc, 1)
+        self.assertEqual(cx.nano_used(), 2)
+        orig = urllib.request.OpenerDirector.open
+
+        def slow(*a, **k):
+            raise socket.timeout("timed out")
+        urllib.request.OpenerDirector.open = slow
+        self.addCleanup(lambda: setattr(urllib.request.OpenerDirector, "open", orig))
+        rc, _, err = self.run_cx("image", str(self.manual_brief()), "--out", str(self.d / "o2"))
+        self.assertEqual(rc, 1)
+        self.assertIn("outcome unknown", err)
+        self.assertEqual(cx.nano_used(), 3)
+
+    def test_image_out_lock_busy(self):
+        self.nano()
+        import fcntl
+        out = self.d / "o"
+        out.mkdir()
+        with open(out / ".cx-image.lock", "w") as lk:
+            fcntl.flock(lk, fcntl.LOCK_EX)
+            rc, _, err = self.run_cx("image", str(self.manual_brief()), "--out", str(out))
+        self.assertEqual(rc, 1)
+        self.assertIn("another cx image is using this --out", err)
+        self.assertEqual(FakeNano.requests, [])
+
+    def test_decode_structural(self):
+        enc = lambda b: {"b64_json": base64.b64encode(b).decode()}
+        png = tiny_png()
+        self.assertEqual(cx.nano_decode(enc(png + b"x"))[0], "")  # no closing IEND
+        self.assertEqual(cx.nano_decode(enc(png[:-12]))[0], "")
+        webp = b"RIFF" + (4 + 8 + 10 - 0).to_bytes(4, "little") + b"WEBPVP8X" + (10).to_bytes(4, "little") \
+            + b"\0\0\0\0" + (99).to_bytes(3, "little") + (49).to_bytes(3, "little")
+        self.assertEqual(cx.nano_decode(enc(webp))[0], "webp")
+        self.assertEqual(cx.nano_decode(enc(webp + b"\0"))[0], "")  # RIFF size field wrong
+
+    def test_save_converts_with_magick_or_keeps_native(self):
+        import shutil as sh
+        magick = sh.which("magick")
+        if not magick:
+            self.skipTest("no magick")
+        src = self.d / "s.png"
+        src.write_bytes(tiny_png(8, 4))
+        jpg = subprocess.run([magick, str(src), "jpg:-"], capture_output=True).stdout
+        gen = self.d / "g"
+        gen.mkdir()
+        ext, raw = cx.nano_decode({"b64_json": base64.b64encode(jpg).decode()})
+        self.assertEqual(ext, "jpg")
+        f = cx.nano_save(gen, "m", 1, ext, raw, magick)
+        self.assertEqual((f.name, cx.image_size(f)), ("m-1.png", (8, 4)))
+        self.assertEqual(sorted(p.name for p in gen.iterdir()), ["m-1.png"])
+        f = cx.nano_save(gen, "m", 2, ext, raw, None)
+        self.assertEqual(f.name, "m-2.jpg")
+        self.assertIsNone(cx.nano_save(gen, "m", 3, ext, b"junk", magick))
+
+    def test_asset_bad_base_sends_nothing(self):
+        self.nano()
+        self.session(10, 99)
+        rc, _, err = self.run_cx("asset", str(self.wt), str(self.manual_brief()), "--base", "nosuchref",
+                                 "--out", str(self.d / "o"))
+        self.assertEqual(rc, 1)
+        self.assertEqual(FakeNano.requests, [])
+        self.assertFalse((self.d / "o" / "QUEUED").exists())
 
     def test_decode_rejects_truncated_and_keeps_format(self):
         enc = lambda b: {"b64_json": base64.b64encode(b).decode()}

@@ -28,7 +28,9 @@ import os
 import random
 import re
 import shlex
+import shutil
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -198,7 +200,7 @@ def limit_exit(kind, five, seven, force, out=None, brief=None, nano=True):
                 text = Path(brief).read_text()
                 if manual_prompt(text):
                     if nano_generate(text, Path(brief).name, Path(out), None, None, 2) == 0:
-                        print("candidates generated via NanoGPT in %s/generated (<model>-<n>.<png|jpg|webp>); they still need the "
+                        print("candidates generated via NanoGPT in %s/generated (<model>-<n>.png); they still need the "
                               "Codex/manual post-processing (resize per density, commit)" % out)
                     else:
                         print("NanoGPT fallback failed; see the message above")
@@ -501,7 +503,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 def nano_request(model, prompt, size, n, key):
     """POST to NanoGPT. Only the prompt text, model, size and count leave this machine: no repo
-    files and no paths beyond what the prompt itself says. Returns (status, parsed-or-text)."""
+    files and no paths beyond what the prompt itself says. Returns (status, parsed-or-text, outcome_unknown)."""
     body = json.dumps({"model": model, "prompt": prompt, "n": n, "size": "%dx%d" % size,
                        "response_format": "b64_json"}).encode()
     req = urllib.request.Request(NANO_URL, data=body, method="POST", headers={
@@ -513,13 +515,17 @@ def nano_request(model, prompt, size, n, key):
     except urllib.error.HTTPError as e:
         status, raw = e.code, e.read()
     except (urllib.error.URLError, OSError) as e:
-        return 0, str(getattr(e, "reason", e))
-    except (ValueError, http.client.HTTPException) as e:
-        return 0, "request failed (%s)" % type(e).__name__  # never the text: it could echo the key
+        why = getattr(e, "reason", e)
+        # Only a refused connection or a failed lookup is known not to have reached the server.
+        return 0, str(why), not isinstance(why, (ConnectionRefusedError, socket.gaierror))
+    except ValueError as e:  # while building the request: nothing was sent
+        return 0, "request failed (%s)" % type(e).__name__, False  # never the text: it could echo the key
+    except http.client.HTTPException as e:
+        return 0, "request failed (%s)" % type(e).__name__, True
     try:
-        return status, json.loads(raw)
+        return status, json.loads(raw), False
     except ValueError:
-        return status, raw.decode("utf-8", "replace")[:500]
+        return status, raw.decode("utf-8", "replace")[:500], status == 200
 
 
 def nano_error_text(data, key=""):
@@ -541,24 +547,27 @@ NANO_LIMIT_RE = re.compile(
 
 
 def nano_decode(item):
-    """(extension, bytes) of a b64_json item when it decodes to a PNG, JPEG or WebP whose header gives
-    positive dimensions, else ("", b""). The format is kept: the stdlib cannot convert between them."""
+    """(extension, bytes) of a b64_json item that is a structurally whole PNG, JPEG or WebP, else
+    ("", b""): PNG needs IHDR first and a closing IEND chunk; JPEG SOI, a SOF and EOI; WebP a RIFF size
+    equal to len-8 and a VP8/VP8L/VP8X chunk; all positive dimensions."""
     try:
         if not isinstance(item, dict):
             return "", b""
         raw = base64.b64decode(item["b64_json"], validate=True)
     except (KeyError, TypeError, ValueError):
         return "", b""
-    if raw[:8] == b"\x89PNG\r\n\x1a\n":
+    if raw[:8] == b"\x89PNG\r\n\x1a\n" and raw[12:16] == b"IHDR" \
+            and raw[-12:-8] == b"\0\0\0\0" and raw[-8:-4] == b"IEND":
         ext = "png"
-    elif raw[:3] == b"\xff\xd8\xff":
+    elif raw[:3] == b"\xff\xd8\xff" and raw[-2:] == b"\xff\xd9":
         ext = "jpg"
-    elif raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+    elif raw[:4] == b"RIFF" and raw[8:12] == b"WEBP" and raw[12:16] in (b"VP8 ", b"VP8L", b"VP8X") \
+            and int.from_bytes(raw[4:8], "little") == len(raw) - 8:
         ext = "webp"
     else:
         return "", b""
     try:
-        dim = image_size(io.BytesIO(raw))  # a truncated file has no readable header
+        dim = image_size(io.BytesIO(raw))
     except (OSError, ValueError):
         dim = None
     if not dim or dim[0] <= 0 or dim[1] <= 0:
@@ -566,8 +575,32 @@ def nano_decode(item):
     return ext, raw
 
 
+def nano_save(gen, model, num, ext, raw, magick):
+    """Write one image as generated/<model>-<num>.png, converting JPEG and WebP with ImageMagick.
+    Without magick the native extension is kept (warned once by the caller). None when the
+    conversion fails; else the path."""
+    if ext == "png" or not magick:
+        f = gen / ("%s-%d.%s" % (model, num, ext))
+        f.write_bytes(raw)
+        return f
+    tmp = gen / (".tmp-%d.%s" % (num, ext))
+    dest = gen / ("%s-%d.png" % (model, num))
+    try:
+        tmp.write_bytes(raw)
+        r = subprocess.run([magick, str(tmp), "png:%s" % dest], capture_output=True, timeout=60)
+        dim = image_size(dest) if r.returncode == 0 and dest.is_file() else None
+    except (OSError, subprocess.SubprocessError):
+        dim = None
+    finally:
+        tmp.unlink(missing_ok=True)
+    if not dim:
+        dest.unlink(missing_ok=True)
+        return None
+    return dest
+
+
 def nano_generate(brief_text, brief_name, out, model=None, size=None, n=1):
-    """Generate n images from the brief's manual prompt into <out>/generated/<model>-<n>.<png|jpg|webp>. 0 ok, 1 error or a
+    """Generate n images from the brief's manual prompt into <out>/generated/<model>-<n>.png (jpg/webp kept only if ImageMagick is missing). 0 ok, 1 error or a
     short batch, 76 limit. Only the prompt text leaves the machine: no repo files, no paths."""
     model = model or NANO_DEFAULT
     prompt = manual_prompt(brief_text)
@@ -585,34 +618,45 @@ def nano_generate(brief_text, brief_name, out, model=None, size=None, n=1):
     sz, note = nano_pick_size(model, size)
     if note:
         print(note)
-    # Claim the output before sending: mkdir fails if another call got there first.
+    out.mkdir(parents=True, exist_ok=True)
+    lock = open(out / ".cx-image.lock", "a")
     try:
-        if (out / "meta.json").exists():
-            raise FileExistsError
         try:
-            gen.mkdir(parents=True)
-        except FileExistsError:
-            if any(gen.iterdir()):
-                raise
-    except FileExistsError:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            print("cx image: another cx image is using this --out", file=sys.stderr)
+            return 1
+        return nano_locked(prompt, key, model, sz, n, out, gen)
+    finally:
+        lock.close()  # releases the lock
+
+
+def nano_locked(prompt, key, model, sz, n, out, gen):
+    """The rest of nano_generate, with the --out lock held through meta.json."""
+    if (out / "meta.json").exists() or (gen.is_dir() and any(gen.iterdir())):
         print("cx image: %s already holds generated images or meta.json; use an empty --out" % out,
               file=sys.stderr)
         return 1
+    gen.mkdir(parents=True, exist_ok=True)
     day = nano_state_file()  # resolved once: a call spanning midnight keeps charging its own day
     ok, used = nano_adjust(day, n, NANO_DAILY)
     if not ok:
         print("cx image: nanogpt daily limit: %d of %d used today, %d left, %d asked" % (
             used, NANO_DAILY, max(NANO_DAILY - used, 0), n), file=sys.stderr)
         return EX_NANO_LIMIT
-    kept = 0  # images that really arrived; the rest of the reservation is given back
+    kept = 0  # what stays charged; the rest of the reservation is given back
     try:
-        status, data = nano_request(model, prompt, sz, n, key)
+        status, data, unknown = nano_request(model, prompt, sz, n, key)
         items = data.get("data") if isinstance(data, dict) else None
-        if status == 200 and items is not None and (
-                not isinstance(items, list) or not all(isinstance(x, dict) for x in items)):
-            print("cx image: invalid response", file=sys.stderr)
+        good = isinstance(items, list) and items and all(isinstance(x, dict) for x in items)
+        if status == 200 and not good and not (isinstance(data, dict) and "error" in data):
+            unknown = True  # an unreadable or invalid body: the images may have been generated
+        if unknown:
+            kept = n
+            print("cx image: %s; outcome unknown; counted %d against today's budget" % (
+                "invalid response" if status == 200 else nano_error_text(data, key), n), file=sys.stderr)
             return 1
-        if status != 200 or not items:
+        if status != 200 or not good:
             msg = nano_error_text(data, key)
             if status == 429 or (status and NANO_LIMIT_RE.search(msg)):
                 print("cx image: nanogpt daily limit: %s" % msg, file=sys.stderr)
@@ -621,14 +665,21 @@ def nano_generate(brief_text, brief_name, out, model=None, size=None, n=1):
             return 1
         items = items[:n]
         kept = len(items)  # the provider generated these: charged even if a local write fails
+        magick = shutil.which("magick")
+        warned = False
         files = []
         for i, item in enumerate(items, 1):
-            ext, png = nano_decode(item)
-            if not png:
+            ext, raw = nano_decode(item)
+            if not raw:
                 print("cx image: response item %d is not a usable image" % i, file=sys.stderr)
                 continue
-            f = gen / ("%s-%d.%s" % (model, len(files) + 1, ext))
-            f.write_bytes(png)
+            if ext != "png" and not magick and not warned:
+                print("cx image: ImageMagick not found; keeping jpg/webp files as they are", file=sys.stderr)
+                warned = True
+            f = nano_save(gen, model, len(files) + 1, ext, raw, magick)
+            if f is None:
+                print("cx image: response item %d could not be converted to png" % i, file=sys.stderr)
+                continue
             files.append(f)
         if not files:
             print("cx image: the response held no usable image", file=sys.stderr)
@@ -850,13 +901,13 @@ def cmd_asset(a):
         return cmd_asset_manual(a)
     wt = Path(a.worktree).resolve()
     brief = Path(a.brief).resolve()
+    if not git(wt, "rev-parse", "--verify", "--quiet", a.base + "^{commit}"):
+        print("cx asset: base %r does not resolve to a commit in %s" % (a.base, wt), file=sys.stderr)
+        return 1
     out = Path(a.out).expanduser() if a.out else make_out("asset", brief.stem, None)
     rc = precheck("asset", out, str(brief), not a.no_nano)
     if rc:
         return rc
-    if not git(wt, "rev-parse", "--verify", "--quiet", a.base + "^{commit}"):
-        print("cx asset: base %r does not resolve to a commit in %s" % (a.base, wt), file=sys.stderr)
-        return 1
     out.mkdir(parents=True, exist_ok=True)
     pre = git(wt, "rev-parse", "HEAD")
     reviewed = stamp_accepts(pre) or subprocess.run(

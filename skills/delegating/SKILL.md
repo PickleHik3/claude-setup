@@ -75,7 +75,7 @@ report).
   report with the brief path and reset time, and you tell the user. No other text or code model stands in.
   Order for images: Codex first; when Codex is out and the brief has the manual-prompt section,
   `cx asset` automatically generates 2 candidates with NanoGPT (`cx image`, 100 free a day, `--no-nano`
-  skips; they land in `<out>/generated/<model>-<n>.<png|jpg|webp>` and still need resize and commit; `cx image --model` picks another model); or `--manual` for ChatGPT
+  skips; they land in `<out>/generated/<model>-<n>.png` (jpg/webp kept only if ImageMagick is missing) and still need resize and commit; `cx image --model` picks another model); or `--manual` for ChatGPT
   by hand. Only the prompt text goes to NanoGPT, no repo files. To use ChatGPT's own image generation: put a "Prompt for manual
   generation" section in the brief and run `cx asset <worktree> <brief.md> --base <ref> --manual`.
   It prints the paste-ready prompt; the user generates the image on chatgpt.com and downloads it on
