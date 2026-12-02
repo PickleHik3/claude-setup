@@ -4,25 +4,38 @@
   cx limits [--json]                         Codex 5-hour and 7-day usage and reset times
   cx review <worktree> --base REF [--brief FILE] [--out DIR]
   cx device <brief.md> [--out DIR] [--model M] [--effort E]
-  cx asset <worktree> <brief.md> --base REF [--out DIR] [--manual]
+  cx asset <worktree> <brief.md> --base REF [--out DIR] [--manual] [--no-nano]
+  cx image <brief.md> [--model hidream|chroma|z-image-turbo|qwen-image] [--size WxH] [--n N] [--out DIR]
   cx collect <out-dir> [--from laptop|desktop|pong|all] [--count N] [--since EPOCH]
   cx stamp <worktree> --report FILE --verdict merge|fix-first|reject
   cx stamp <worktree> --kind skip --reason TEXT
 
 Each job prints the report path on success. Exit 0 ok, 75 Codex usage limit, 1 other failure.
+`cx image` exits 76 on the NanoGPT daily limit (100 images a day).
 CX_CODEX overrides the codex binary, CX_STATE the state root (~/.local/state/cx).
+The NanoGPT endpoint is fixed (NANO_URL); the key is NANOGPT_API_KEY or ~/.config/nanogpt/key.
 CX_SSH / CX_ADB override ssh / adb; CX_IMAGE_SOURCES (JSON) replaces the image source table.
 """
 import argparse
+import base64
+import fcntl
+import http.client
+import io
 import calendar
 import json
+import math
 import os
+import random
 import re
 import shlex
+import shutil
 import signal
+import socket
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 # The device-checker default comes from the benchmark in
@@ -37,6 +50,21 @@ REVIEW_CAP_MIN = 30
 ASSET_CAP_MIN = 60
 STOP_AT_PERCENT = 98
 EX_LIMIT = 75
+EX_NANO_LIMIT = 76
+NANO_DAILY = 100
+NANO_URL = "https://nano-gpt.com/v1/images/generations"
+NANO_KEY_FILE = Path("~/.config/nanogpt/key")
+NANO_DEFAULT = "qwen-image"
+# Supported sizes per model, from GET https://nano-gpt.com/api/v1/image-models
+# (supported_parameters.resolutions) on 2026-12-02. z-image-turbo lists them as "512*512"; we try "x".
+NANO_SIZES = {
+    "qwen-image": [(1024, 1024), (512, 512), (768, 1024), (576, 1024), (1024, 768), (1024, 576)],
+    "hidream": [(1024, 1024), (768, 1360), (1360, 768), (880, 1168), (1168, 880), (1248, 832), (832, 1248)],
+    "chroma": [(1024, 1024), (1536, 1024), (1024, 1536), (512, 512), (768, 1024), (576, 1024),
+               (1024, 768), (1024, 576)],
+    "z-image-turbo": [(256, 256), (512, 512), (768, 768), (1024, 1024), (1280, 720), (720, 1280),
+                      (1536, 1024), (1024, 1536), (1536, 1536)],
+}
 PROMPTS = Path(__file__).resolve().parent / "cx-prompts"
 IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp")
 AD_BIN = Path.home() / ".claude/skills/android-control/ad"
@@ -158,7 +186,7 @@ FALLBACK = {
 }
 
 
-def limit_exit(kind, five, seven, force, out=None, brief=None):
+def limit_exit(kind, five, seven, force, out=None, brief=None, nano=True):
     line = limit_line(five, seven, force)
     print(line)
     if kind in FALLBACK:
@@ -166,9 +194,26 @@ def limit_exit(kind, five, seven, force, out=None, brief=None):
     if kind == "asset" and out is not None:
         reset = max((w[1] for w in (five, seven) if w and w[1]), default=None)
         Path(out).mkdir(parents=True, exist_ok=True)
-        (Path(out) / "QUEUED").write_text("brief: %s\nresets: %s\n%s\n" % (
-            brief, local_time(reset), line))
-        print("queued: %s/QUEUED (assets are never handed to another model)" % out)
+        try:
+            if not (nano and brief):
+                raise LookupError
+            # Any failure here, Ctrl-C included, must still leave the QUEUED marker.
+            try:
+                text = Path(brief).read_text()
+                if manual_prompt(text):
+                    if nano_generate(text, Path(brief).name, Path(out), None, None, 2) == 0:
+                        print("candidates generated via NanoGPT in %s/generated (<model>-<n>.png); they still need the "
+                              "Codex/manual post-processing (resize per density, commit)" % out)
+                    else:
+                        print("NanoGPT fallback failed; see the message above")
+            except Exception as e:
+                print("NanoGPT fallback skipped (%s)" % type(e).__name__)
+        except LookupError:
+            pass
+        finally:
+            (Path(out) / "QUEUED").write_text("brief: %s\nresets: %s\n%s\n" % (
+                brief, local_time(reset), line))
+            print("queued: %s/QUEUED (assets are never handed to another model)" % out)
     return EX_LIMIT
 
 
@@ -209,10 +254,19 @@ def hit_limit(out, final):
 
 
 def make_out(kind, name, out):
-    d = Path(out).expanduser() if out else state_root() / kind / (
-        "%s-%s" % (time.strftime("%Y%m%d-%H%M%S"), re.sub(r"[^A-Za-z0-9_.-]", "_", name)))
-    d.mkdir(parents=True, exist_ok=True)
-    return d
+    if out:
+        d = Path(out).expanduser()
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+    base = "%s-%s" % (time.strftime("%Y%m%d-%H%M%S"), re.sub(r"[^A-Za-z0-9_.-]", "_", name))
+    (state_root() / kind).mkdir(parents=True, exist_ok=True)
+    while True:  # a fresh directory per call, even for two calls in the same second
+        d = state_root() / kind / ("%s-%04x" % (base, random.randrange(0x10000)))
+        try:
+            d.mkdir()
+            return d
+        except FileExistsError:
+            continue
 
 
 def run_codex(cmd, stdin_text, out, cwd, cap_min, env=None):
@@ -264,10 +318,10 @@ def stamp_accepts(sha):
                                       (rec.get("kind") == "review" and rec.get("verdict") == "merge"))
 
 
-def precheck(kind, out=None, brief=None):
+def precheck(kind, out=None, brief=None, nano=True):
     five, seven = read_limits()
     if limit_line(five, seven):
-        return limit_exit(kind, five, seven, False, out, brief)
+        return limit_exit(kind, five, seven, False, out, brief, nano)
     return None
 
 
@@ -305,10 +359,10 @@ def verdict_of(path):
     return ""
 
 
-def finish(kind, out, rc, final, on_ok=None, brief=None):
+def finish(kind, out, rc, final, on_ok=None, brief=None, nano=True):
     if hit_limit(out, final):
         five, seven = read_limits()
-        return limit_exit(kind, five, seven, True, out, brief)
+        return limit_exit(kind, five, seven, True, out, brief, nano)
     if rc != 0 or not Path(final).is_file() or not Path(final).read_text().strip():
         print("cx %s failed (exit %s); see %s/stderr.log" % (kind, rc, out), file=sys.stderr)
         return 1
@@ -321,14 +375,17 @@ def finish(kind, out, rc, final, on_ok=None, brief=None):
 def cmd_limits(a):
     five, seven = read_limits()
     if a.json:
-        print(json.dumps({k: ({"used_percent": w[0], "resets_at": w[1]} if w else None)
-                          for k, w in (("five_hour", five), ("seven_day", seven))}))
+        print(json.dumps(dict(**{k: ({"used_percent": w[0], "resets_at": w[1]} if w else None)
+                                 for k, w in (("five_hour", five), ("seven_day", seven))},
+                         nanogpt={"used": nano_used(), "cap": NANO_DAILY, "date": time.strftime("%Y-%m-%d")})))
         return 0
     if not (five or seven):
         print("no rate_limits found in the newest Codex sessions (run codex once)")
+        print(nano_line())
         return 1
     for name, w in (("5-hour", five), ("7-day", seven)):
         print("%s: %s" % (name, "unknown" if not w else "%g%% used, resets %s" % (w[0], local_time(w[1]))))
+    print(nano_line())
     return 0
 
 
@@ -378,9 +435,359 @@ def cmd_device(a):
 
 
 def manual_prompt(brief_text):
-    m = re.search(r"^##[ \t]+Prompt for manual generation[ \t]*\n(.*?)(?=^##[ \t]|\Z)",
+    m = re.search(r"^##[ \t]+Prompt for manual generation[ \t]*\n(.*?)(?=^#{1,6}[ \t]|^-{3,}[ \t]*$|\Z)",
                   brief_text, re.S | re.M)
     return m.group(1).strip() if m else ""
+
+
+def nano_state_file():
+    return state_root() / "nano" / (time.strftime("%Y-%m-%d") + ".json")
+
+
+def nano_count(path):
+    """Today's count from `path`: 0 only when the file is absent; ValueError when it is unreadable
+    or does not hold a non-negative integer count."""
+    try:
+        raw = path.read_text()
+    except FileNotFoundError:
+        return 0
+    except OSError as e:
+        raise ValueError("unreadable") from e
+    try:
+        c = json.loads(raw)["count"]
+    except (ValueError, KeyError, TypeError) as e:
+        raise ValueError("unparsable") from e
+    if type(c) is not int or c < 0:
+        raise ValueError("bad count")
+    return c
+
+
+def nano_used(path=None):
+    """For display only: an unreadable counter shows as 0 (the reservation refuses it)."""
+    try:
+        return nano_count(path or nano_state_file())
+    except ValueError:
+        return 0
+
+
+def nano_adjust(path, delta, cap=None):
+    """Under an exclusive lock add delta to the day's count in `path` (never below 0). With a cap,
+    refuse (and change nothing) when the new count would pass it. Returns (ok, count before)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path.parent / "lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        used = nano_count(path)
+        if cap is not None and used + delta > cap:
+            return False, used
+        tmp = path.with_name(path.name + ".%d.tmp" % os.getpid())
+        tmp.write_text(json.dumps({"count": max(used + delta, 0)}) + "\n")
+        os.replace(tmp, path)
+        return True, used
+
+
+def nano_line():
+    return "nanogpt images today: %d/%d" % (nano_used(), NANO_DAILY)
+
+
+def nano_key():
+    k = os.environ.get("NANOGPT_API_KEY", "").strip()
+    if not k:
+        try:
+            k = NANO_KEY_FILE.expanduser().read_text().strip()
+        except OSError:
+            k = ""
+    return k
+
+
+def nano_pick_size(model, want):
+    """(size, note): the requested size when the model supports it, else the supported size with the
+    nearest aspect ratio and, among those, the largest area."""
+    sizes = NANO_SIZES[model]
+    if want is None:
+        return sizes[0], ""
+    m = re.fullmatch(r"(\d+)[x*](\d+)", want)
+    if not m:
+        raise SystemExit("cx image: --size must look like 1024x1024")
+    w, h = int(m.group(1)), int(m.group(2))
+    if w <= 0 or h <= 0:
+        raise SystemExit("cx image: --size needs positive width and height, like 1024x1024")
+    if (w, h) in sizes:
+        return (w, h), ""
+    best = min(sizes, key=lambda s: (round(abs(math.log(s[0] / s[1]) - math.log(w / h)), 6), -s[0] * s[1]))
+    return best, "%dx%d is not supported by %s; using %dx%d (nearest aspect ratio, largest area)" % (
+        w, h, model, best[0], best[1])
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Never follow a redirect: urllib would copy the Authorization header to the new location."""
+
+    def redirect_request(self, *a, **k):
+        return None
+
+
+class NonJson(str):
+    """A response body that was not JSON, already redacted; only its length is ever shown."""
+
+    def __new__(cls, text, length):
+        o = super().__new__(cls, text)
+        o.length = length
+        return o
+
+
+def nano_redact(text, key):
+    return text.replace("Bearer " + key, "<redacted>").replace(key, "<redacted>") if key else text
+
+
+def nano_request(model, prompt, size, n, key):
+    """POST to NanoGPT. Only the prompt text, model, size and count leave this machine: no repo
+    files and no paths beyond what the prompt itself says. Returns (status, parsed-or-text, outcome_unknown)."""
+    body = json.dumps({"model": model, "prompt": prompt, "n": n, "size": "%dx%d" % size,
+                       "response_format": "b64_json"}).encode()
+    req = urllib.request.Request(NANO_URL, data=body, method="POST", headers={
+        "Authorization": "Bearer " + key, "Content-Type": "application/json",
+        "User-Agent": "cx"})
+    try:
+        with urllib.request.build_opener(NoRedirect).open(req, timeout=300) as r:
+            status, raw = r.status, r.read()
+    except urllib.error.HTTPError as e:
+        status = e.code  # the status first: the body is best effort
+        try:
+            raw = e.read()
+        except Exception:
+            raw = b""
+    except (urllib.error.URLError, OSError) as e:
+        why = getattr(e, "reason", e)
+        # Only a refused connection or a failed lookup is known not to have reached the server.
+        return 0, str(why), not isinstance(why, (ConnectionRefusedError, socket.gaierror))
+    except ValueError as e:  # while building the request: nothing was sent
+        return 0, "request failed (%s)" % type(e).__name__, False  # never the text: it could echo the key
+    except http.client.HTTPException as e:
+        return 0, "request failed (%s)" % type(e).__name__, True
+    try:
+        return status, json.loads(raw), False
+    except ValueError:
+        # Redact the whole body before anything else looks at it; it is never printed.
+        return status, NonJson(nano_redact(raw.decode("utf-8", "replace"), key), len(raw)), status == 200
+
+
+def nano_error_text(data, key=""):
+    """A short remote error message: the key is removed from the whole text, then it is cut."""
+    if isinstance(data, NonJson):
+        return "non-JSON body (%d bytes)" % data.length
+    if isinstance(data, dict):
+        e = data.get("error", data.get("message", data))
+        if isinstance(e, dict):
+            e = e.get("message") or json.dumps(e)
+    else:
+        e = data
+    return nano_redact(str(e), key)[:300]
+
+
+NANO_LIMIT_RE = re.compile(
+    r"quota|daily limit|rate.?limit|limit (reached|exceeded)|too many requests|insufficient", re.I)
+
+
+def png_whole(raw):
+    """Chunks walked by length: IHDR first, at least one IDAT, then IEND as the last bytes."""
+    o, idat, first = 8, False, True
+    while o + 12 <= len(raw):
+        ln = int.from_bytes(raw[o:o + 4], "big")
+        kind = raw[o + 4:o + 8]
+        end = o + 12 + ln
+        if end > len(raw) or (first and kind != b"IHDR"):
+            return False
+        first = False
+        if kind == b"IDAT":
+            idat = True
+        elif kind == b"IEND":
+            return idat and end == len(raw)
+        o = end
+    return False
+
+
+def nano_decode(item):
+    """(extension, bytes) of a b64_json item that is a structurally whole PNG, JPEG or WebP, else
+    ("", b""): PNG needs IHDR first and a closing IEND chunk; JPEG SOI, a SOF and EOI; WebP a RIFF size
+    equal to len-8 and a VP8/VP8L/VP8X chunk; all positive dimensions."""
+    try:
+        if not isinstance(item, dict):
+            return "", b""
+        raw = base64.b64decode(item["b64_json"], validate=True)
+    except (KeyError, TypeError, ValueError):
+        return "", b""
+    if raw[:8] == b"\x89PNG\r\n\x1a\n" and png_whole(raw):
+        ext = "png"
+    elif raw[:3] == b"\xff\xd8\xff" and raw[-2:] == b"\xff\xd9":
+        ext = "jpg"
+    elif raw[:4] == b"RIFF" and raw[8:12] == b"WEBP" and raw[12:16] in (b"VP8 ", b"VP8L", b"VP8X") \
+            and int.from_bytes(raw[4:8], "little") == len(raw) - 8:
+        ext = "webp"
+    else:
+        return "", b""
+    try:
+        dim = image_size(io.BytesIO(raw))
+    except (OSError, ValueError):
+        dim = None
+    if not dim or dim[0] <= 0 or dim[1] <= 0:
+        return "", b""
+    return ext, raw
+
+
+def nano_save(gen, model, num, ext, raw, magick):
+    """Write one image as generated/<model>-<num>.png, converting JPEG and WebP with ImageMagick.
+    None when the conversion fails; else the path."""
+    if ext == "png":
+        f = gen / ("%s-%d.%s" % (model, num, ext))
+        f.write_bytes(raw)
+        return f
+    tmp = gen / (".tmp-%d.%s" % (num, ext))
+    dest = gen / ("%s-%d.png" % (model, num))
+    try:
+        tmp.write_bytes(raw)
+        r = subprocess.run([magick, str(tmp), "png:%s" % dest], capture_output=True, timeout=60)
+        dim = image_size(dest) if r.returncode == 0 and dest.is_file() else None
+    except (OSError, subprocess.SubprocessError):
+        dim = None
+    finally:
+        tmp.unlink(missing_ok=True)
+    if not dim:
+        dest.unlink(missing_ok=True)
+        return None
+    return dest
+
+
+def nano_generate(brief_text, brief_name, out, model=None, size=None, n=1):
+    """Generate n images from the brief's manual prompt into <out>/generated/<model>-<n>.png; JPEG/WebP responses are converted with ImageMagick. 0 ok, 1 error or a
+    short batch, 76 limit. Only the prompt text leaves the machine: no repo files, no paths."""
+    model = model or NANO_DEFAULT
+    prompt = manual_prompt(brief_text)
+    if not prompt:
+        print("cx image: %s has no 'Prompt for manual generation' section" % brief_name, file=sys.stderr)
+        return 1
+    key = nano_key()
+    if not key:
+        print("cx image: no NanoGPT key (NANOGPT_API_KEY or %s)" % NANO_KEY_FILE, file=sys.stderr)
+        return 1
+    if re.search(r"[\s\x00-\x1f\x7f]", key):
+        print("cx image: NanoGPT key is malformed", file=sys.stderr)
+        return 1
+    gen = out / "generated"
+    sz, note = nano_pick_size(model, size)
+    if note:
+        print(note)
+    out.mkdir(parents=True, exist_ok=True)
+    lock = open(out / ".cx-image.lock", "a")
+    try:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            print("cx image: another cx image is using this --out", file=sys.stderr)
+            return 1
+        return nano_locked(prompt, key, model, sz, n, out, gen)
+    finally:
+        lock.close()  # releases the lock
+
+
+def nano_locked(prompt, key, model, sz, n, out, gen):
+    """The rest of nano_generate, with the --out lock held through meta.json."""
+    if (out / "meta.json").exists() or (gen.is_dir() and any(gen.iterdir())):
+        print("cx image: %s already holds generated images or meta.json; use an empty --out" % out,
+              file=sys.stderr)
+        return 1
+    gen.mkdir(parents=True, exist_ok=True)
+    day = nano_state_file()  # resolved once: a call spanning midnight keeps charging its own day
+    try:
+        ok, used = nano_adjust(day, n, NANO_DAILY)
+    except ValueError:
+        print("cx image: NanoGPT usage counter unreadable: %s" % day.name, file=sys.stderr)
+        return 1
+    if not ok:
+        print("cx image: nanogpt daily limit: %d of %d used today, %d left, %d asked" % (
+            used, NANO_DAILY, max(NANO_DAILY - used, 0), n), file=sys.stderr)
+        return EX_NANO_LIMIT
+    kept = 0  # what stays charged; the rest of the reservation is given back
+    try:
+        kept = n  # from here an interrupt leaves the outcome unknown: the charge stays
+        try:
+            status, data, unknown = nano_request(model, prompt, sz, n, key)
+        except BaseException:
+            print("cx image: interrupted after sending; outcome unknown; counted %d against today's "
+                  "budget" % n, file=sys.stderr)
+            raise
+        kept = 0
+        items = data.get("data") if isinstance(data, dict) else None
+        good = isinstance(items, list) and items and all(isinstance(x, dict) for x in items)
+        if status == 200 and not good and not (isinstance(data, dict) and "error" in data):
+            unknown = True  # an unreadable or invalid body: the images may have been generated
+        if status and not good:
+            # Classify from the whole redacted text, whatever is printed of it.
+            if isinstance(data, NonJson):
+                full = data
+            elif isinstance(data, (dict, list)):
+                full = nano_redact(json.dumps(data), key)
+            else:
+                full = nano_redact(str(data), key)
+            if status == 429 or NANO_LIMIT_RE.search(full):  # the provider rejected it: refund
+                print("cx image: nanogpt daily limit: %s" % nano_error_text(data, key), file=sys.stderr)
+                return EX_NANO_LIMIT
+        if unknown:
+            kept = n
+            print("cx image: %s; outcome unknown; counted %d against today's budget" % (
+                "invalid response" if status == 200 and not isinstance(data, NonJson)
+                else nano_error_text(data, key), n), file=sys.stderr)
+            return 1
+        if status != 200 or not good:
+            msg = nano_error_text(data, key)
+            if status == 429 or (status and NANO_LIMIT_RE.search(msg)):
+                print("cx image: nanogpt daily limit: %s" % msg, file=sys.stderr)
+                return EX_NANO_LIMIT
+            print("cx image: HTTP %s: %s" % (status or "no response", msg), file=sys.stderr)
+            return 1
+        items = items[:n]
+        kept = len(items)  # the provider generated these: charged even if a local write fails
+        magick = shutil.which("magick")
+        warned = False
+        files = []
+        for i, item in enumerate(items, 1):
+            ext, raw = nano_decode(item)
+            if not raw:
+                print("cx image: response item %d is not a usable image" % i, file=sys.stderr)
+                continue
+            if ext != "png" and not magick:
+                if not warned:
+                    print("cx image: ImageMagick needed to convert %s to PNG" % ext, file=sys.stderr)
+                    warned = True
+                continue
+            f = nano_save(gen, model, len(files) + 1, ext, raw, magick)
+            if f is None:
+                print("cx image: response item %d could not be converted to png" % i, file=sys.stderr)
+                continue
+            files.append(f)
+        if not files:
+            print("cx image: the response held no usable image", file=sys.stderr)
+            return 1
+        (out / "meta.json").write_text(json.dumps({
+            "model": model, "size": "%dx%d" % sz, "n": len(files), "prompt": prompt,
+            "requestId": data.get("requestId"), "time": int(time.time())}) + "\n")
+        for f in files:
+            dim = image_size(f)
+            print("%s\t%s" % (f, "%dx%d" % dim if dim else "?x?"))
+        if len(files) < n:
+            print("cx image: incomplete batch: %d of %d images arrived" % (len(files), n), file=sys.stderr)
+            return 1
+        return 0
+    finally:
+        if kept < n:
+            nano_adjust(day, kept - n)
+
+
+def cmd_image(a):
+    if a.n < 1:
+        print("cx image: --n must be at least 1", file=sys.stderr)
+        return 1
+    brief = Path(a.brief).resolve()
+    out = make_out("image", brief.stem, a.out)
+    return nano_generate(brief.read_text(), brief, out, a.model, a.size, a.n)
 
 
 def cmd_asset_manual(a):
@@ -401,7 +808,7 @@ def cmd_asset_manual(a):
 
 def image_size(path):
     """(width, height) from a PNG, JPEG or WebP header, or None."""
-    with open(path, "rb") as f:
+    with (path if hasattr(path, "read") else open(path, "rb")) as f:
         head = f.read(32)
         if head[:8] == b"\x89PNG\r\n\x1a\n" and len(head) >= 24:
             return int.from_bytes(head[16:20], "big"), int.from_bytes(head[20:24], "big")
@@ -576,13 +983,13 @@ def cmd_asset(a):
         return cmd_asset_manual(a)
     wt = Path(a.worktree).resolve()
     brief = Path(a.brief).resolve()
-    out = Path(a.out).expanduser() if a.out else make_out("asset", brief.stem, None)
-    rc = precheck("asset", out, str(brief))
-    if rc:
-        return rc
     if not git(wt, "rev-parse", "--verify", "--quiet", a.base + "^{commit}"):
         print("cx asset: base %r does not resolve to a commit in %s" % (a.base, wt), file=sys.stderr)
         return 1
+    out = Path(a.out).expanduser() if a.out else make_out("asset", brief.stem, None)
+    rc = precheck("asset", out, str(brief), not a.no_nano)
+    if rc:
+        return rc
     out.mkdir(parents=True, exist_ok=True)
     pre = git(wt, "rev-parse", "HEAD")
     reviewed = stamp_accepts(pre) or subprocess.run(
@@ -598,7 +1005,7 @@ def cmd_asset(a):
             write_stamp(wt, "asset", final)
         else:
             print("the branch had unreviewed commits before the asset run: it still needs `cx review`")
-    return finish("asset", out, code, final, stamp, str(brief))
+    return finish("asset", out, code, final, stamp, str(brief), not a.no_nano)
 
 
 def cmd_stamp(a):
@@ -630,7 +1037,11 @@ def main(argv=None):
     p.add_argument("--model"); p.add_argument("--effort"); p.set_defaults(f=cmd_device)
     p = sub.add_parser("asset"); p.add_argument("worktree"); p.add_argument("brief")
     p.add_argument("--base", required=True); p.add_argument("--out")
-    p.add_argument("--manual", action="store_true"); p.set_defaults(f=cmd_asset)
+    p.add_argument("--manual", action="store_true"); p.add_argument("--no-nano", action="store_true")
+    p.set_defaults(f=cmd_asset)
+    p = sub.add_parser("image"); p.add_argument("brief"); p.add_argument("--model", choices=sorted(NANO_SIZES))
+    p.add_argument("--size"); p.add_argument("--n", type=int, default=1); p.add_argument("--out")
+    p.set_defaults(f=cmd_image)
     p = sub.add_parser("collect"); p.add_argument("out_dir")
     p.add_argument("--from", dest="source", default="all", help="laptop|desktop|pong|all")
     p.add_argument("--count", type=int, default=1); p.add_argument("--since", type=int)
