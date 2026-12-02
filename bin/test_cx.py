@@ -2,6 +2,8 @@
 """Tests for bin/cx, with a fake codex (CX_CODEX); the real one is never run."""
 import importlib.machinery
 import importlib.util
+import base64
+import http.server
 import io
 import json
 import os
@@ -9,6 +11,8 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
+import zlib
 import time
 import unittest
 from contextlib import redirect_stdout, redirect_stderr
@@ -51,6 +55,38 @@ case "$1" in
 esac
 """
 
+def tiny_png(w=4, h=2):
+    def chunk(t, d):
+        c = t + d
+        return len(d).to_bytes(4, "big") + c + (zlib.crc32(c) & 0xFFFFFFFF).to_bytes(4, "big")
+    raw = b"".join(b"\x00" + b"\x00\x00\x00" * w for _ in range(h))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", w.to_bytes(4, "big") + h.to_bytes(4, "big") + b"\x08\x02\x00\x00\x00")
+            + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+
+class FakeNano(http.server.BaseHTTPRequestHandler):
+    mode = "ok"
+    requests = []
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        FakeNano.requests.append((dict(self.headers), body))
+        if FakeNano.mode == "429":
+            code, out = 429, {"error": {"message": "slow down"}}
+        elif FakeNano.mode == "error":
+            code, out = 400, {"error": {"message": "bad prompt"}}
+        else:
+            code, out = 200, {"data": [{"b64_json": base64.b64encode(tiny_png()).decode()}
+                                       for _ in range(body["n"])], "requestId": "req-1"}
+        raw = json.dumps(out).encode()
+        self.send_response(code)
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def log_message(self, *a):
+        pass
+
 
 class T(unittest.TestCase):
     def setUp(self):
@@ -72,6 +108,15 @@ class T(unittest.TestCase):
         subprocess.run(["git", "-C", str(self.wt), "commit", "-q", "--allow-empty", "-m", "a"], check=True)
         self.brief = self.d / "brief.md"
         self.brief.write_text("do the thing\n")
+
+    def nano(self):
+        srv = http.server.HTTPServer(("127.0.0.1", 0), FakeNano)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        FakeNano.mode, FakeNano.requests = "ok", []
+        os.environ["CX_NANO_URL"] = "http://127.0.0.1:%d/v1/images/generations" % srv.server_port
+        os.environ["NANOGPT_API_KEY"] = "test-key"
 
     def _restore(self):
         os.environ.clear()
@@ -265,6 +310,84 @@ class T(unittest.TestCase):
                                  "--manual", "--out", str(self.d / "o"))
         self.assertEqual(rc, 1)
         self.assertIn("Prompt for manual generation", err)
+
+    # ---- NanoGPT ----
+    def test_image_writes_files_and_counts(self):
+        self.nano()
+        rc, out, err = self.run_cx("image", str(self.manual_brief()), "--model", "chroma", "--size", "512x512",
+                                   "--n", "2", "--out", str(self.d / "o"))
+        self.assertEqual(rc, 0, err)
+        self.assertIn("chroma-2.png\t4x2", out)
+        self.assertTrue((self.d / "o" / "generated" / "chroma-1.png").is_file())
+        meta = json.loads((self.d / "o" / "meta.json").read_text())
+        self.assertEqual((meta["model"], meta["size"], meta["n"], meta["requestId"]),
+                         ("chroma", "512x512", 2, "req-1"))
+        self.assertEqual(meta["prompt"], "Draw a red fox, #ff0000.")
+        hdr, body = FakeNano.requests[0]
+        self.assertEqual(hdr["Authorization"], "Bearer test-key")
+        self.assertEqual(body["prompt"], "Draw a red fox, #ff0000.")
+        self.assertEqual(body["response_format"], "b64_json")
+        rc, out, _ = self.run_cx("limits")
+        self.assertIn("nanogpt images today: 2/100", out)
+
+    def test_image_default_model_and_size_fallback(self):
+        self.nano()
+        rc, out, _ = self.run_cx("image", str(self.manual_brief()), "--size", "2000x1000", "--out", str(self.d / "o"))
+        self.assertEqual(rc, 0)
+        self.assertIn("not supported by qwen-image; using 1024x576", out)
+        self.assertEqual(FakeNano.requests[0][1]["model"], "qwen-image")
+        self.assertEqual(FakeNano.requests[0][1]["size"], "1024x576")
+
+    def test_image_pick_size(self):
+        self.assertEqual(cx.nano_pick_size("hidream", "1000x1000")[0], (1024, 1024))
+        self.assertEqual(cx.nano_pick_size("chroma", "1024x1024"), ((1024, 1024), ""))
+
+    def test_image_429_and_http_error(self):
+        self.nano()
+        FakeNano.mode = "429"
+        rc, _, err = self.run_cx("image", str(self.manual_brief()), "--out", str(self.d / "o"))
+        self.assertEqual(rc, 76)
+        self.assertIn("nanogpt daily limit", err)
+        FakeNano.mode = "error"
+        rc, _, err = self.run_cx("image", str(self.manual_brief()), "--out", str(self.d / "o"))
+        self.assertEqual(rc, 1)
+        self.assertIn("bad prompt", err)
+        self.assertEqual(cx.nano_used(), 0)
+
+    def test_image_daily_budget(self):
+        self.nano()
+        f = cx.nano_state_file()
+        f.parent.mkdir(parents=True)
+        f.write_text('{"count": 99}')
+        rc, _, err = self.run_cx("image", str(self.manual_brief()), "--n", "2", "--out", str(self.d / "o"))
+        self.assertEqual(rc, 76)
+        self.assertIn("1 left", err)
+        self.assertEqual(FakeNano.requests, [])
+
+    def test_image_needs_section(self):
+        self.nano()
+        rc, _, err = self.run_cx("image", str(self.manual_brief(False)), "--out", str(self.d / "o"))
+        self.assertEqual(rc, 1)
+        self.assertIn("Prompt for manual generation", err)
+
+    def test_asset_on_codex_limit_generates_via_nano(self):
+        self.nano()
+        self.session(10, 99)
+        rc, out, _ = self.run_cx("asset", str(self.wt), str(self.manual_brief()), "--base", "HEAD",
+                                 "--out", str(self.d / "o"))
+        self.assertEqual(rc, 75)
+        self.assertEqual(len(list((self.d / "o" / "generated").glob("*.png"))), 2)
+        self.assertIn("generated via NanoGPT", out)
+        self.assertTrue((self.d / "o" / "QUEUED").is_file())
+
+    def test_asset_no_nano(self):
+        self.nano()
+        self.session(10, 99)
+        rc, _, _ = self.run_cx("asset", str(self.wt), str(self.manual_brief()), "--base", "HEAD",
+                               "--no-nano", "--out", str(self.d / "o"))
+        self.assertEqual(rc, 75)
+        self.assertEqual(FakeNano.requests, [])
+        self.assertFalse((self.d / "o" / "generated").exists())
 
     def fake_remote(self):
         for name, body in (("fakessh", FAKE_SSH), ("fakeadb", FAKE_ADB)):

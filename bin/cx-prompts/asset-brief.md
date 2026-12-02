@@ -20,6 +20,10 @@ self-contained paragraph, no reference to this repo or session: the subject; the
 the exact hex colours; the background (plain, transparent-look, colour); aspect ratio and pixel
 size; and "no text, letters or logos in the image" unless text is asked for. Delete this section
 for Codex runs.
+It is also what `cx image` sends to NanoGPT (free, 100 images a day, and used automatically when
+Codex is out). Pick the model by job and say it here: `qwen-image` (default: icons, glyphs, anything
+with readable text), `hidream` (detailed, photorealistic scenes), `chroma` (vibrant, stylized
+artwork), `z-image-turbo` (fast photorealistic results).
 
 ## Method
 - Raster art: generate the image, then resize to each size with PIL or `magick`.
