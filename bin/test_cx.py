@@ -81,6 +81,8 @@ class FakeNano(http.server.BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
+        elif FakeNano.mode == "shape":
+            code, out = 200, {"data": ["x"]}
         elif FakeNano.mode == "junk":
             code, out = 200, {"data": [{"b64_json": base64.b64encode(b"not an image").decode()},
                                        {"b64_json": base64.b64encode(tiny_png()).decode()}], "requestId": "r"}
@@ -135,7 +137,9 @@ class T(unittest.TestCase):
         self.addCleanup(srv.server_close)
         self.addCleanup(srv.shutdown)
         FakeNano.mode, FakeNano.requests = "ok", []
-        os.environ["CX_NANO_URL"] = "http://127.0.0.1:%d/v1/images/generations" % srv.server_port
+        orig_url = cx.NANO_URL
+        cx.NANO_URL = "http://127.0.0.1:%d/v1/images/generations" % srv.server_port
+        self.addCleanup(lambda: setattr(cx, "NANO_URL", orig_url))
         os.environ["NANOGPT_API_KEY"] = "test-key"
 
     def _restore(self):
@@ -454,6 +458,45 @@ class T(unittest.TestCase):
         self.assertEqual(rc, 75)
         self.assertTrue((self.d / "o2" / "QUEUED").is_file())
         self.assertIn("skipped (ZeroDivisionError)", out)
+
+    def test_image_malformed_key(self):
+        self.nano()
+        os.environ["NANOGPT_API_KEY"] = "bad key\x01"
+        rc, out, err = self.run_cx("image", str(self.manual_brief()), "--out", str(self.d / "o"))
+        self.assertEqual(rc, 1)
+        self.assertIn("malformed", err)
+        self.assertNotIn("bad key", out + err)
+        self.assertEqual(FakeNano.requests, [])
+
+    def test_image_request_exception_is_local_message(self):
+        self.nano()
+        os.environ["NANOGPT_API_KEY"] = "k\u00e9y"  # not latin-1 safe in a header on some paths
+        orig = urllib.request.OpenerDirector.open
+
+        def boom(*a, **k):
+            raise ValueError("bad header test-key")
+        urllib.request.OpenerDirector.open = boom
+        self.addCleanup(lambda: setattr(urllib.request.OpenerDirector, "open", orig))
+        rc, out, err = self.run_cx("image", str(self.manual_brief()), "--out", str(self.d / "o"))
+        self.assertEqual(rc, 1)
+        self.assertIn("request failed (ValueError)", err)
+        self.assertNotIn("Traceback", err)
+        self.assertEqual(cx.nano_used(), 0)
+
+    def test_image_invalid_response_shape(self):
+        self.nano()
+        FakeNano.mode = "shape"
+        rc, _, err = self.run_cx("image", str(self.manual_brief()), "--out", str(self.d / "o"))
+        self.assertEqual(rc, 1)
+        self.assertIn("invalid response", err)
+        self.assertEqual(cx.nano_used(), 0)
+
+    def test_decode_rejects_truncated_and_keeps_format(self):
+        enc = lambda b: {"b64_json": base64.b64encode(b).decode()}
+        self.assertEqual(cx.nano_decode(enc(tiny_png()))[0], "png")
+        self.assertEqual(cx.nano_decode(enc(tiny_png()[:20])), ("", b""))
+        self.assertEqual(cx.nano_decode(enc(b"\xff\xd8\xff\xe0\x00\x02"))[0], "")
+        self.assertEqual(cx.nano_decode("x"), ("", b""))
 
     def test_image_refuses_redirect(self):
         self.nano()

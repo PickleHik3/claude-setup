@@ -13,12 +13,14 @@
 Each job prints the report path on success. Exit 0 ok, 75 Codex usage limit, 1 other failure.
 `cx image` exits 76 on the NanoGPT daily limit (100 images a day).
 CX_CODEX overrides the codex binary, CX_STATE the state root (~/.local/state/cx).
-CX_NANO_URL overrides the NanoGPT endpoint; the key is NANOGPT_API_KEY or ~/.config/nanogpt/key.
+The NanoGPT endpoint is fixed (NANO_URL); the key is NANOGPT_API_KEY or ~/.config/nanogpt/key.
 CX_SSH / CX_ADB override ssh / adb; CX_IMAGE_SOURCES (JSON) replaces the image source table.
 """
 import argparse
 import base64
 import fcntl
+import http.client
+import io
 import calendar
 import json
 import math
@@ -196,7 +198,7 @@ def limit_exit(kind, five, seven, force, out=None, brief=None, nano=True):
                 text = Path(brief).read_text()
                 if manual_prompt(text):
                     if nano_generate(text, Path(brief).name, Path(out), None, None, 2) == 0:
-                        print("candidates generated via NanoGPT in %s/generated; they still need the "
+                        print("candidates generated via NanoGPT in %s/generated (<model>-<n>.<png|jpg|webp>); they still need the "
                               "Codex/manual post-processing (resize per density, commit)" % out)
                     else:
                         print("NanoGPT fallback failed; see the message above")
@@ -502,7 +504,7 @@ def nano_request(model, prompt, size, n, key):
     files and no paths beyond what the prompt itself says. Returns (status, parsed-or-text)."""
     body = json.dumps({"model": model, "prompt": prompt, "n": n, "size": "%dx%d" % size,
                        "response_format": "b64_json"}).encode()
-    req = urllib.request.Request(os.environ.get("CX_NANO_URL") or NANO_URL, data=body, method="POST", headers={
+    req = urllib.request.Request(NANO_URL, data=body, method="POST", headers={
         "Authorization": "Bearer " + key, "Content-Type": "application/json",
         "User-Agent": "cx"})
     try:
@@ -512,6 +514,8 @@ def nano_request(model, prompt, size, n, key):
         status, raw = e.code, e.read()
     except (urllib.error.URLError, OSError) as e:
         return 0, str(getattr(e, "reason", e))
+    except (ValueError, http.client.HTTPException) as e:
+        return 0, "request failed (%s)" % type(e).__name__  # never the text: it could echo the key
     try:
         return status, json.loads(raw)
     except ValueError:
@@ -537,22 +541,33 @@ NANO_LIMIT_RE = re.compile(
 
 
 def nano_decode(item):
-    """(extension, bytes) of a b64_json item when it decodes to a PNG, JPEG or WebP, else ("", b"")."""
+    """(extension, bytes) of a b64_json item when it decodes to a PNG, JPEG or WebP whose header gives
+    positive dimensions, else ("", b""). The format is kept: the stdlib cannot convert between them."""
     try:
+        if not isinstance(item, dict):
+            return "", b""
         raw = base64.b64decode(item["b64_json"], validate=True)
     except (KeyError, TypeError, ValueError):
         return "", b""
     if raw[:8] == b"\x89PNG\r\n\x1a\n":
-        return "png", raw
-    if raw[:3] == b"\xff\xd8\xff":
-        return "jpg", raw
-    if raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
-        return "webp", raw
-    return "", b""
+        ext = "png"
+    elif raw[:3] == b"\xff\xd8\xff":
+        ext = "jpg"
+    elif raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        ext = "webp"
+    else:
+        return "", b""
+    try:
+        dim = image_size(io.BytesIO(raw))  # a truncated file has no readable header
+    except (OSError, ValueError):
+        dim = None
+    if not dim or dim[0] <= 0 or dim[1] <= 0:
+        return "", b""
+    return ext, raw
 
 
 def nano_generate(brief_text, brief_name, out, model=None, size=None, n=1):
-    """Generate n images from the brief's manual prompt into <out>/generated/. 0 ok, 1 error or a
+    """Generate n images from the brief's manual prompt into <out>/generated/<model>-<n>.<png|jpg|webp>. 0 ok, 1 error or a
     short batch, 76 limit. Only the prompt text leaves the machine: no repo files, no paths."""
     model = model or NANO_DEFAULT
     prompt = manual_prompt(brief_text)
@@ -563,14 +578,26 @@ def nano_generate(brief_text, brief_name, out, model=None, size=None, n=1):
     if not key:
         print("cx image: no NanoGPT key (NANOGPT_API_KEY or %s)" % NANO_KEY_FILE, file=sys.stderr)
         return 1
-    gen = out / "generated"
-    if (out / "meta.json").exists() or (gen.is_dir() and any(gen.iterdir())):
-        print("cx image: %s already holds generated images or meta.json; use an empty --out" % out,
-              file=sys.stderr)
+    if re.search(r"[\s\x00-\x1f\x7f]", key):
+        print("cx image: NanoGPT key is malformed", file=sys.stderr)
         return 1
+    gen = out / "generated"
     sz, note = nano_pick_size(model, size)
     if note:
         print(note)
+    # Claim the output before sending: mkdir fails if another call got there first.
+    try:
+        if (out / "meta.json").exists():
+            raise FileExistsError
+        try:
+            gen.mkdir(parents=True)
+        except FileExistsError:
+            if any(gen.iterdir()):
+                raise
+    except FileExistsError:
+        print("cx image: %s already holds generated images or meta.json; use an empty --out" % out,
+              file=sys.stderr)
+        return 1
     day = nano_state_file()  # resolved once: a call spanning midnight keeps charging its own day
     ok, used = nano_adjust(day, n, NANO_DAILY)
     if not ok:
@@ -581,6 +608,10 @@ def nano_generate(brief_text, brief_name, out, model=None, size=None, n=1):
     try:
         status, data = nano_request(model, prompt, sz, n, key)
         items = data.get("data") if isinstance(data, dict) else None
+        if status == 200 and items is not None and (
+                not isinstance(items, list) or not all(isinstance(x, dict) for x in items)):
+            print("cx image: invalid response", file=sys.stderr)
+            return 1
         if status != 200 or not items:
             msg = nano_error_text(data, key)
             if status == 429 or (status and NANO_LIMIT_RE.search(msg)):
@@ -590,7 +621,6 @@ def nano_generate(brief_text, brief_name, out, model=None, size=None, n=1):
             return 1
         items = items[:n]
         kept = len(items)  # the provider generated these: charged even if a local write fails
-        gen.mkdir(parents=True, exist_ok=True)
         files = []
         for i, item in enumerate(items, 1):
             ext, png = nano_decode(item)
@@ -645,7 +675,7 @@ def cmd_asset_manual(a):
 
 def image_size(path):
     """(width, height) from a PNG, JPEG or WebP header, or None."""
-    with open(path, "rb") as f:
+    with (path if hasattr(path, "read") else open(path, "rb")) as f:
         head = f.read(32)
         if head[:8] == b"\x89PNG\r\n\x1a\n" and len(head) >= 24:
             return int.from_bytes(head[16:20], "big"), int.from_bytes(head[20:24], "big")

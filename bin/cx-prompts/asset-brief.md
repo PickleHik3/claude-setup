@@ -15,15 +15,16 @@ Existing files in the repo to match (paths), and the exact colours as hex values
 (stroke weight, corner radius, palette) and what must differ.
 
 ## Prompt for manual generation
-Only for `cx asset --manual` (the user pastes it into chatgpt.com and downloads the result). One
-self-contained paragraph, no reference to this repo or session: the subject; the style in words and
-the exact hex colours; the background (plain, transparent-look, colour); aspect ratio and pixel
-size; and "no text, letters or logos in the image" unless text is asked for. Always keep this
-section, also for Codex runs: it is the fallback prompt when Codex is out.
-It is also what `cx image` sends to NanoGPT (free, 100 images a day, and used automatically when
-Codex is out). Pick the model by job and say it here: `qwen-image` (default: icons, glyphs, anything
-with readable text), `hidream` (detailed, photorealistic scenes), `chroma` (vibrant, stylized
-artwork), `z-image-turbo` (fast photorealistic results).
+Always keep this section, also for Codex runs: it is the fallback prompt when Codex is out, and it
+is only the prompt. One self-contained paragraph, no reference to this repo or session: the
+subject; the style in words and the exact hex colours; the background (plain, transparent-look,
+colour); aspect ratio and pixel size; and "no text, letters or logos in the image" unless text is
+asked for. `cx asset --manual` prints it for chatgpt.com; `cx image` and the automatic fallback of
+`cx asset` send it to NanoGPT (free, 100 images a day) and write `generated/<model>-<n>.<png|jpg|webp>`.
+The model is chosen with `cx image --model`; the automatic fallback uses the default, `qwen-image`.
+Models: `qwen-image` (icons, glyphs, anything with readable text), `hidream` (detailed,
+photorealistic scenes), `chroma` (vibrant, stylized artwork), `z-image-turbo` (fast photorealistic
+results).
 
 ## Method
 - Raster art: generate the image, then resize to each size with PIL or `magick`.
