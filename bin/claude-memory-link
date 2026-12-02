@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+"""Share Claude Code auto-memory across every ~/.claude* home on this machine.
+
+Each project's memory lives once in ~/.claude-memory/<project-key>/, and every
+home's projects/<project-key>/memory is a symlink to it. Re-run any time: real
+memory dirs that appeared since (a new project, a new home) are merged in and
+linked. Conflicting files keep the newer copy; the older one goes to
+~/.claude-memory/.conflicts/. MEMORY.md indexes are merged line by line.
+Pass --dry-run to only print what would happen, --quiet to print nothing (the SessionStart hook).
+
+Left out: a home whose settings.json points ANTHROPIC_BASE_URL elsewhere (its models are not
+Anthropic's, so memory must not reach them), and empty memory dirs (a scratch project that never
+wrote one should not become a shared entry in every home). Runs under a lock, since sessions in
+several homes can start at once.
+"""
+import fcntl, filecmp, json, os, shutil, sys, time
+from pathlib import Path
+
+HOME = Path.home()
+SHARED = HOME / ".claude-memory"
+DRY = "--dry-run" in sys.argv
+QUIET = "--quiet" in sys.argv
+
+
+def third_party(home):
+    try:
+        env = json.load(open(home / "settings.json")).get("env") or {}
+    except (OSError, ValueError):
+        return False
+    return bool(env.get("ANTHROPIC_BASE_URL"))
+
+
+def homes():
+    return sorted(p for p in HOME.glob(".claude*") if p.is_dir() and not p.is_symlink()
+                  and (p / "projects").is_dir() and not third_party(p))
+
+
+def act(msg, fn=None):
+    if not QUIET:
+        print(("would: " if DRY else "") + msg)
+    if not DRY and fn:
+        fn()
+
+
+def merge_index(dst: Path, src: Path):
+    have = dst.read_text().splitlines()
+    seen = {l.strip() for l in have if l.strip()}
+    extra = [l for l in src.read_text().splitlines() if l.strip() and l.strip() not in seen]
+    if extra:
+        act(f"merge {len(extra)} index line(s) {src} -> {dst}",
+            lambda: dst.write_text("\n".join(have + extra) + "\n"))
+
+
+def merge_dir(src: Path, dst: Path, home: str):
+    for f in sorted(p for p in src.rglob("*") if p.is_file()):
+        rel = f.relative_to(src)
+        t = dst / rel
+        if not t.exists():
+            act(f"copy {f} -> {t}", lambda f=f, t=t: (t.parent.mkdir(parents=True, exist_ok=True), shutil.copy2(f, t)))
+        elif filecmp.cmp(f, t, shallow=False):
+            continue
+        elif rel.name == "MEMORY.md":
+            merge_index(t, f)
+        else:
+            newer, older = (f, t) if f.stat().st_mtime > t.stat().st_mtime else (t, f)
+            stash = SHARED / ".conflicts" / dst.name / f"{rel}.{home}.{int(time.time())}"
+            def resolve(newer=newer, older=older, t=t, stash=stash):
+                stash.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(older, stash)
+                if newer != t:
+                    shutil.copy2(newer, t)
+            act(f"conflict {rel}: keep newer {newer}, stash older at {stash}", resolve)
+
+
+def main():
+    if not DRY:
+        SHARED.mkdir(exist_ok=True)
+    hs = homes()
+    # 1. Fold every real (non-symlink) memory dir into the shared store.
+    for h in hs:
+        for mem in sorted((h / "projects").glob("*/memory")):
+            key = mem.parent.name
+            if mem.is_symlink() or key.startswith("-tmp") or not any(mem.iterdir()):
+                continue
+            dst = SHARED / key
+            if not DRY:
+                dst.mkdir(exist_ok=True)
+            merge_dir(mem, dst, h.name)
+            act(f"replace {mem} with link", lambda mem=mem: shutil.rmtree(mem))
+    # 2. Link every shared project into every home.
+    keys = sorted(p.name for p in SHARED.iterdir() if p.is_dir() and not p.name.startswith(".")) if SHARED.exists() else []
+    for h in hs:
+        for key in keys:
+            link = h / "projects" / key / "memory"
+            if link.is_symlink() and link.resolve() == (SHARED / key).resolve():
+                continue
+            if link.exists() and not link.is_symlink():
+                continue  # appeared mid-run; next run folds it in
+            act(f"link {link} -> {SHARED / key}",
+                lambda link=link, key=key: (link.parent.mkdir(parents=True, exist_ok=True),
+                                            link.unlink(missing_ok=True), link.symlink_to(SHARED / key)))
+
+
+if __name__ == "__main__":
+    SHARED.mkdir(exist_ok=True)
+    with open(SHARED / ".link.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        main()

@@ -38,6 +38,7 @@ link skills/wrap-up "$CLAUDE/skills/wrap-up"
 link skills/delegating "$CLAUDE/skills/delegating"
 link bin/agent-tidy "$HOME/.local/bin/agent-tidy"
 link bin/cc-usage "$HOME/.local/bin/cc-usage"
+link bin/claude-memory-link "$HOME/.local/bin/claude-memory-link"
 link hooks/usage-collect.py "$CLAUDE/hooks/usage-collect.py"
 link hooks/resume-gate.py "$CLAUDE/hooks/resume-gate.py"
 link hooks/pkill-gate.py "$CLAUDE/hooks/pkill-gate.py"
@@ -108,6 +109,14 @@ for event in ("SessionEnd", "SubagentStop"):
         entries.append({"hooks": [{"type": "command",
                                    "command": 'python3 "%s/hooks/usage-collect.py"' % config_dir,
                                    "timeout": 60}]})
+# Share auto-memory across every Anthropic-backed ~/.claude* home (bin/claude-memory-link): each
+# session start folds in memory dirs that appeared since and links them. Silent and always exits
+# 0, so its output never reaches the session's context. An existing entry is kept as it is.
+starts = data["hooks"].setdefault("SessionStart", [])
+if not any("claude-memory-link" in h.get("command", "") for entry in starts for h in entry.get("hooks", [])):
+    starts.append({"hooks": [{"type": "command",
+                              "command": '"$HOME/.local/bin/claude-memory-link" --quiet >/dev/null 2>&1 || true',
+                              "timeout": 30}]})
 # diagnosing-bugs (mattpocock-skills) matches every bug report and refuses to fix without a
 # scripted reproduction; keep it for "diagnose" by hand. An existing choice is kept.
 data.setdefault("skillOverrides", {}).setdefault(

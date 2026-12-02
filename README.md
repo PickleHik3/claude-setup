@@ -24,6 +24,7 @@ Start with [docs/orchestration.md](docs/orchestration.md).
 | `docs/orchestration.md` | How the pieces fit together |
 | `bin/cc-usage`, `usage/` | Tokens, list-price cost, time and outcome per agent across sessions and every `~/.claude*` profile (`CC_USAGE_CONFIG_DIRS` restricts): `collect`, `outcome`, `report [--profile] [--html]` |
 | `hooks/usage-collect.py` | SessionEnd / SubagentStop hook that runs `cc-usage collect`; linked and enabled by the installer |
+| `bin/claude-memory-link` | Shares auto-memory across every `~/.claude*` home whose models are Anthropic's: one copy per project in `~/.claude-memory/`, symlinked into each home; run by a SessionStart hook the installer adds |
 | `docs/usage-tracking.md` | What is measured, how cost is computed, its limits |
 | `skills/delegating/` | Loaded before a brief or a merge: the parts of a brief, worktree rules, the merge review |
 | `skills/wrap-up/` | `/wrap-up`: land or park a session's branches and remove its worktrees |
