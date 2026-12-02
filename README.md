@@ -37,13 +37,15 @@ Start with [docs/orchestration.md](docs/orchestration.md).
 ```
 
 It installs into `$CLAUDE_CONFIG_DIR` when that is set and into `~/.claude` otherwise; for
-several profiles, run it once per profile, or link each profile's `agents`, `skills`, `rules` and
+several profiles, run it once per profile (`CLAUDE_CONFIG_DIR=~/.claude_x ./install.sh`; from inside a
+Claude session that variable is already set to the session's own profile, so name `~/.claude`
+explicitly too), or link each profile's `agents`, `skills`, `rules` and
 `CLAUDE.md` to one of them and merge the settings below by hand. It is safe to re-run and touches
 only the config directory, `~/.local/bin`, `~/.config/systemd/user` and `~/.config/ad`. Files are symlinked into place; a real file already at a target is moved aside to
 `<name>.bak`. It also merges these into `~/.claude/settings.json` (the old file is kept as
 `settings.json.bak`, every other key is preserved): `CLAUDE_CODE_SUBAGENT_MODEL=sonnet`,
 `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=2` (main, fixer, Explore), the model-gate hook with `onFailure: block`,
-and `skillOverrides` setting `mattpocock-skills:diagnosing-bugs` to `user-invocable-only` (its
+the resume-gate and usage-collect hooks, and `skillOverrides` setting `mattpocock-skills:diagnosing-bugs` to `user-invocable-only` (its
 description matches every bug report and it stops for a scripted reproduction; `/diagnosing-bugs`
 still runs it).
 

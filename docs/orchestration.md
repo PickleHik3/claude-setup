@@ -181,6 +181,10 @@ Decided 2026-11-23, from the transcripts of 2026-10-24 to 2026-11-23 and the Cla
   message, or it will edit the main session's tree.
 - One worker per seam: one file, one view hierarchy, one hook. Parallel workers only on disjoint
   modules.
+- An isolated worker's worktree is cut in the repository of the main session's cwd at spawn
+  time, and git outside that worktree is refused. A brief for another repository goes out after a
+  `cd` into that repository, and names only the base hash; a worktree path made beforehand by
+  the main session is unreachable to it.
 
 ## Keeping the ledger
 
