@@ -194,8 +194,10 @@ def limit_exit(kind, five, seven, force, out=None, brief=None, nano=True):
     if kind == "asset" and out is not None:
         reset = max((w[1] for w in (five, seven) if w and w[1]), default=None)
         Path(out).mkdir(parents=True, exist_ok=True)
-        if nano and brief:
-            # Any failure here must still leave the QUEUED marker and exit 75.
+        try:
+            if not (nano and brief):
+                raise LookupError
+            # Any failure here, Ctrl-C included, must still leave the QUEUED marker.
             try:
                 text = Path(brief).read_text()
                 if manual_prompt(text):
@@ -206,9 +208,12 @@ def limit_exit(kind, five, seven, force, out=None, brief=None, nano=True):
                         print("NanoGPT fallback failed; see the message above")
             except Exception as e:
                 print("NanoGPT fallback skipped (%s)" % type(e).__name__)
-        (Path(out) / "QUEUED").write_text("brief: %s\nresets: %s\n%s\n" % (
-            brief, local_time(reset), line))
-        print("queued: %s/QUEUED (assets are never handed to another model)" % out)
+        except LookupError:
+            pass
+        finally:
+            (Path(out) / "QUEUED").write_text("brief: %s\nresets: %s\n%s\n" % (
+                brief, local_time(reset), line))
+            print("queued: %s/QUEUED (assets are never handed to another model)" % out)
     return EX_LIMIT
 
 
@@ -501,6 +506,19 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+class NonJson(str):
+    """A response body that was not JSON, already redacted; only its length is ever shown."""
+
+    def __new__(cls, text, length):
+        o = super().__new__(cls, text)
+        o.length = length
+        return o
+
+
+def nano_redact(text, key):
+    return text.replace("Bearer " + key, "<redacted>").replace(key, "<redacted>") if key else text
+
+
 def nano_request(model, prompt, size, n, key):
     """POST to NanoGPT. Only the prompt text, model, size and count leave this machine: no repo
     files and no paths beyond what the prompt itself says. Returns (status, parsed-or-text, outcome_unknown)."""
@@ -513,7 +531,11 @@ def nano_request(model, prompt, size, n, key):
         with urllib.request.build_opener(NoRedirect).open(req, timeout=300) as r:
             status, raw = r.status, r.read()
     except urllib.error.HTTPError as e:
-        status, raw = e.code, e.read()
+        status = e.code  # the status first: the body is best effort
+        try:
+            raw = e.read()
+        except Exception:
+            raw = b""
     except (urllib.error.URLError, OSError) as e:
         why = getattr(e, "reason", e)
         # Only a refused connection or a failed lookup is known not to have reached the server.
@@ -525,21 +547,21 @@ def nano_request(model, prompt, size, n, key):
     try:
         return status, json.loads(raw), False
     except ValueError:
-        return status, raw.decode("utf-8", "replace")[:500], status == 200
+        # Redact the whole body before anything else looks at it; it is never printed.
+        return status, NonJson(nano_redact(raw.decode("utf-8", "replace"), key), len(raw)), status == 200
 
 
 def nano_error_text(data, key=""):
-    """A short remote error message with the key removed."""
+    """A short remote error message: the key is removed from the whole text, then it is cut."""
+    if isinstance(data, NonJson):
+        return "non-JSON body (%d bytes)" % data.length
     if isinstance(data, dict):
         e = data.get("error", data.get("message", data))
         if isinstance(e, dict):
             e = e.get("message") or json.dumps(e)
     else:
         e = data
-    e = str(e)
-    if key:
-        e = e.replace("Bearer " + key, "<redacted>").replace(key, "<redacted>")
-    return e[:300]
+    return nano_redact(str(e), key)[:300]
 
 
 NANO_LIMIT_RE = re.compile(
@@ -577,9 +599,8 @@ def nano_decode(item):
 
 def nano_save(gen, model, num, ext, raw, magick):
     """Write one image as generated/<model>-<num>.png, converting JPEG and WebP with ImageMagick.
-    Without magick the native extension is kept (warned once by the caller). None when the
-    conversion fails; else the path."""
-    if ext == "png" or not magick:
+    None when the conversion fails; else the path."""
+    if ext == "png":
         f = gen / ("%s-%d.%s" % (model, num, ext))
         f.write_bytes(raw)
         return f
@@ -600,7 +621,7 @@ def nano_save(gen, model, num, ext, raw, magick):
 
 
 def nano_generate(brief_text, brief_name, out, model=None, size=None, n=1):
-    """Generate n images from the brief's manual prompt into <out>/generated/<model>-<n>.png (jpg/webp kept only if ImageMagick is missing). 0 ok, 1 error or a
+    """Generate n images from the brief's manual prompt into <out>/generated/<model>-<n>.png; JPEG/WebP responses are converted with ImageMagick. 0 ok, 1 error or a
     short batch, 76 limit. Only the prompt text leaves the machine: no repo files, no paths."""
     model = model or NANO_DEFAULT
     prompt = manual_prompt(brief_text)
@@ -646,15 +667,28 @@ def nano_locked(prompt, key, model, sz, n, out, gen):
         return EX_NANO_LIMIT
     kept = 0  # what stays charged; the rest of the reservation is given back
     try:
-        status, data, unknown = nano_request(model, prompt, sz, n, key)
+        kept = n  # from here an interrupt leaves the outcome unknown: the charge stays
+        try:
+            status, data, unknown = nano_request(model, prompt, sz, n, key)
+        except BaseException:
+            print("cx image: interrupted after sending; outcome unknown; counted %d against today's "
+                  "budget" % n, file=sys.stderr)
+            raise
+        kept = 0
         items = data.get("data") if isinstance(data, dict) else None
         good = isinstance(items, list) and items and all(isinstance(x, dict) for x in items)
         if status == 200 and not good and not (isinstance(data, dict) and "error" in data):
             unknown = True  # an unreadable or invalid body: the images may have been generated
+        if status == 200 and unknown:
+            text = data if isinstance(data, NonJson) else nano_redact(json.dumps(data), key)
+            if NANO_LIMIT_RE.search(text):  # the provider rejected the request: refund
+                print("cx image: nanogpt daily limit (%s)" % nano_error_text(data, key), file=sys.stderr)
+                return EX_NANO_LIMIT
         if unknown:
             kept = n
             print("cx image: %s; outcome unknown; counted %d against today's budget" % (
-                "invalid response" if status == 200 else nano_error_text(data, key), n), file=sys.stderr)
+                "invalid response" if status == 200 and not isinstance(data, NonJson)
+                else nano_error_text(data, key), n), file=sys.stderr)
             return 1
         if status != 200 or not good:
             msg = nano_error_text(data, key)
@@ -673,9 +707,11 @@ def nano_locked(prompt, key, model, sz, n, out, gen):
             if not raw:
                 print("cx image: response item %d is not a usable image" % i, file=sys.stderr)
                 continue
-            if ext != "png" and not magick and not warned:
-                print("cx image: ImageMagick not found; keeping jpg/webp files as they are", file=sys.stderr)
-                warned = True
+            if ext != "png" and not magick:
+                if not warned:
+                    print("cx image: ImageMagick needed to convert %s to PNG" % ext, file=sys.stderr)
+                    warned = True
+                continue
             f = nano_save(gen, model, len(files) + 1, ext, raw, magick)
             if f is None:
                 print("cx image: response item %d could not be converted to png" % i, file=sys.stderr)

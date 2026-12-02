@@ -20,7 +20,7 @@ is only the prompt. One self-contained paragraph, no reference to this repo or s
 subject; the style in words and the exact hex colours; the background (plain, transparent-look,
 colour); aspect ratio and pixel size; and "no text, letters or logos in the image" unless text is
 asked for. `cx asset --manual` prints it for chatgpt.com; `cx image` and the automatic fallback of
-`cx asset` send it to NanoGPT (free, 100 images a day) and write `generated/<model>-<n>.png` (jpg/webp kept only if ImageMagick is missing).
+`cx asset` send it to NanoGPT (free, 100 images a day) and write `generated/<model>-<n>.png`; JPEG/WebP responses are converted with ImageMagick.
 The model is chosen with `cx image --model`; the automatic fallback uses the default, `qwen-image`.
 Models: `qwen-image` (icons, glyphs, anything with readable text), `hidream` (detailed,
 photorealistic scenes), `chroma` (vibrant, stylized artwork), `z-image-turbo` (fast photorealistic

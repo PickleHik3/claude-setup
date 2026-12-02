@@ -89,6 +89,17 @@ class FakeNano(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(raw)
             return
+        elif FakeNano.mode == "jpeg":
+            code, out = 200, {"data": [{"b64_json": base64.b64encode(FakeNano.jpg).decode()}], "requestId": "r"}
+        elif FakeNano.mode == "longleak":
+            code, out = 400, {"error": {"message": "x" * 290 + "Bearer test-key tail"}}
+        elif FakeNano.mode == "quotatext":
+            raw = b"Daily quota exceeded"
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+            return
         elif FakeNano.mode == "shape":
             code, out = 200, {"data": ["x"]}
         elif FakeNano.mode == "junk":
@@ -554,9 +565,81 @@ class T(unittest.TestCase):
         f = cx.nano_save(gen, "m", 1, ext, raw, magick)
         self.assertEqual((f.name, cx.image_size(f)), ("m-1.png", (8, 4)))
         self.assertEqual(sorted(p.name for p in gen.iterdir()), ["m-1.png"])
-        f = cx.nano_save(gen, "m", 2, ext, raw, None)
-        self.assertEqual(f.name, "m-2.jpg")
         self.assertIsNone(cx.nano_save(gen, "m", 3, ext, b"junk", magick))
+
+    def test_image_no_magick_makes_jpeg_unusable(self):
+        import shutil as sh
+        magick = sh.which("magick")
+        if not magick:
+            self.skipTest("no magick")
+        self.nano()
+        src = self.d / "s.png"
+        src.write_bytes(tiny_png(8, 4))
+        FakeNano.jpg = subprocess.run([magick, str(src), "jpg:-"], capture_output=True).stdout
+        FakeNano.mode = "jpeg"
+        orig = cx.shutil.which
+        cx.shutil.which = lambda n: None
+        self.addCleanup(lambda: setattr(cx.shutil, "which", orig))
+        rc, out, err = self.run_cx("image", str(self.manual_brief()), "--out", str(self.d / "o"))
+        self.assertEqual(rc, 1)
+        self.assertIn("ImageMagick needed to convert jpg to PNG", err)
+        self.assertEqual(out.strip(), "")
+        self.assertEqual(cx.nano_used(), 1)
+
+    def test_image_redacts_before_truncating_and_hides_nonjson(self):
+        self.nano()
+        FakeNano.mode = "longleak"
+        rc, out, err = self.run_cx("image", str(self.manual_brief()), "--out", str(self.d / "o"))
+        self.assertEqual(rc, 1)
+        self.assertNotIn("test-ke", out + err)
+        FakeNano.mode = "garbage"
+        rc, out, err = self.run_cx("image", str(self.manual_brief()), "--out", str(self.d / "o2"))
+        self.assertIn("non-JSON body (17 bytes)", err)
+        self.assertNotIn("oops", err)
+
+    def test_http_429_without_readable_body_and_quota_on_nonjson_200(self):
+        self.nano()
+        FakeNano.mode = "429"
+        class Bad(urllib.error.HTTPError):
+            def read(self, *a):
+                raise OSError("reset")
+        orig = urllib.request.OpenerDirector.open
+
+        def boom(*a, **k):
+            raise Bad("u", 429, "x", {}, io.BytesIO(b""))
+        urllib.request.OpenerDirector.open = boom
+        rc, _, _ = self.run_cx("image", str(self.manual_brief()), "--out", str(self.d / "o"))
+        self.assertEqual(rc, 76)
+        self.assertEqual(cx.nano_used(), 0)
+        urllib.request.OpenerDirector.open = orig
+        FakeNano.mode = "quotatext"
+        rc, _, _ = self.run_cx("image", str(self.manual_brief()), "--out", str(self.d / "o2"))
+        self.assertEqual(rc, 76)
+        self.assertEqual(cx.nano_used(), 0)
+
+    def test_interrupt_after_send_keeps_charge(self):
+        self.nano()
+        orig = urllib.request.OpenerDirector.open
+
+        def ctrlc(*a, **k):
+            raise KeyboardInterrupt
+        urllib.request.OpenerDirector.open = ctrlc
+        self.addCleanup(lambda: setattr(urllib.request.OpenerDirector, "open", orig))
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_cx("image", str(self.manual_brief()), "--n", "2", "--out", str(self.d / "o"))
+        self.assertEqual(cx.nano_used(), 2)
+
+    def test_asset_interrupt_in_fallback_still_queues(self):
+        self.session(10, 99)
+        orig = cx.nano_generate
+
+        def ctrlc(*a, **k):
+            raise KeyboardInterrupt
+        cx.nano_generate = ctrlc
+        self.addCleanup(lambda: setattr(cx, "nano_generate", orig))
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_cx("asset", str(self.wt), str(self.manual_brief()), "--base", "HEAD", "--out", str(self.d / "o"))
+        self.assertTrue((self.d / "o" / "QUEUED").is_file())
 
     def test_asset_bad_base_sends_nothing(self):
         self.nano()
