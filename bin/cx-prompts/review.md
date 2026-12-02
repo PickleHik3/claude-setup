@@ -21,3 +21,6 @@ Output format, nothing before or after it:
 2. Then one finding per line, most severe first:
    `[blocker|major|minor] path:line - what is wrong - the scenario where it fails`
 3. Last line: one line saying what you could not check.
+
+Codex's built-in review has its own shape (a summary, then `- [P0..P3] title` bullets); `cx` maps it
+to a verdict: any P0/P1 bullet is fix-first, otherwise merge, unless a `VERDICT:` line is in the first 5 lines.

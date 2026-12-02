@@ -58,7 +58,7 @@ report).
 - **Review**: `cx review <worktree> --base <current branch> [--brief FILE]`, in the background.
   It reads the diff for what a compile and the tests miss, and never builds (the gradle daemon is
   shared and you build after the merge). The first line of `review.md` is
-  `VERDICT: merge|fix-first|reject`. `hooks/review-gate.py` denies merging a worker branch with no
+  `VERDICT: merge|fix-first|reject` (when a `VERDICT:` line is missing, as with Codex's built-in review, any `[P0]`/`[P1]` bullet means fix-first and anything else non-empty means merge). `hooks/review-gate.py` denies merging a worker branch with no
   stamp for its head commit; `cx review` writes one, and new commits need a new review. On exit
   75, run the built-in `code-review` skill at medium on the branch, save its findings to a file,
   and `cx stamp <worktree> --report FILE --verdict merge|fix-first|reject`. The gate lets a

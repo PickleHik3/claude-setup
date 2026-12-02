@@ -36,15 +36,16 @@ STOP_AT_PERCENT = 98
 EX_LIMIT = 75
 PROMPTS = Path(__file__).resolve().parent / "cx-prompts"
 IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp")
-COLLECT_SLACK_S = 60
+AD_BIN = Path.home() / ".claude/skills/android-control/ad"
 # Where a hand-downloaded image can land. kind ssh: `host` is an ssh alias (login shell fish, so
-# every remote command is wrapped in sh -c); kind adb: `serial` is the adb device. `dirs` holds
+# every remote command is wrapped in sh -c); kind adb: `target` is an `ad` target name, resolved
+# (and connected) with `ad -s NAME serial`; a literal `serial` is used as is. `dirs` holds
 # [directory, find depth] pairs. Override the whole table with env CX_IMAGE_SOURCES (JSON).
 IMAGE_SOURCES = {
     "laptop": {"kind": "ssh", "host": "laptop",
                    "dirs": [["$HOME/Downloads", 1]]},
     "desktop": {"kind": "ssh", "host": "desktop", "dirs": [["$HOME/Downloads", 1]]},
-    "pong": {"kind": "adb", "serial": "phone:5555",
+    "pong": {"kind": "adb", "target": "pong",
              "dirs": [["/sdcard/Pictures", 2], ["/sdcard/Download", 1]]},
 }
 
@@ -268,12 +269,21 @@ def precheck(kind, out=None, brief=None):
 
 
 def verdict_of(path):
+    """VERDICT line in the first 5 lines; else any [P0]/[P1] bullet -> fix-first; else a
+    non-empty review (summary, only [P2]/[P3] bullets or none) -> merge; empty -> ""."""
     try:
-        first = Path(path).read_text().strip().splitlines()[0]
-    except (OSError, IndexError):
+        text = Path(path).read_text().strip()
+    except OSError:
         return ""
-    m = re.match(r"\s*VERDICT:\s*(merge|fix-first|reject)\b", first, re.I)
-    return m.group(1).lower() if m else ""
+    if not text:
+        return ""
+    for line in text.splitlines()[:5]:
+        m = re.match(r"\s*VERDICT:\s*(merge|fix-first|reject)\b", line, re.I)
+        if m:
+            return m.group(1).lower()
+    if re.search(r"^\s*[-*]\s*\[P[01]\]", text, re.M):
+        return "fix-first"
+    return "merge"
 
 
 def finish(kind, out, rc, final, on_ok=None, brief=None):
@@ -366,7 +376,7 @@ def cmd_asset_manual(a):
     print(prompt)
     print()
     print("Paste this into chatgpt.com, then download the image on laptop, desktop or pong.")
-    print("Then run: cx collect %s" % out)
+    print("Then run: cx collect %s" % shlex.quote(str(out)))
     return 0
 
 
@@ -410,17 +420,29 @@ def image_size(path):
     return None
 
 
-def find_cmd(d, depth, since, mmin):
-    """A POSIX sh find that lists `mtime size path` of images changed after `since`, skipping
-    hidden entries and saved-page directories (*_files)."""
+def find_cmd(d, depth, since):
+    """A POSIX sh script that prints `mtime size path` only for images changed after `since`
+    (the cutoff is applied on the host, so older names never leave it), skipping hidden entries
+    and saved-page directories (*_files). Exits non-zero when the directory cannot be scanned."""
     names = " -o ".join("-iname '*%s'" % e for e in IMAGE_EXTS)
-    cut = ("-mmin -%d" % mmin) if mmin else ("-newermt @%d" % since)
     dq = ('"$HOME"' + shlex.quote(d[5:]) if d[5:] else '"$HOME"') if d.startswith("$HOME") else shlex.quote(d)
-    return ("find %s -maxdepth %d \\( -name '.*' -o -name '*_files' \\) -prune -o -type f %s "
-            "\\( %s \\) -exec stat -c '%%Y %%s %%n' {} +" % (dq, depth, cut, names))
+    return ("r=$(find %s -maxdepth %d \\( -name '.*' -o -name '*_files' \\) -prune -o -type f "
+            "\\( %s \\) -exec stat -c '%%Y %%s %%n' {} +) || exit 1; "
+            "printf '%%s\\n' \"$r\" | while read -r t z p; do "
+            "[ -n \"$t\" ] && [ \"$t\" -gt %d ] && echo \"$t $z $p\"; done; exit 0" % (dq, depth, names, since))
 
 
 def source_run(src, argv_tail, timeout=60):
+    if src["kind"] == "adb" and "serial" not in src:
+        ad = os.environ.get("CX_AD", str(AD_BIN))
+        try:
+            r = subprocess.run([ad, "-s", src["target"], "serial"], capture_output=True, timeout=60)
+        except subprocess.TimeoutExpired:
+            raise OSError("ad -s %s serial timed out" % src["target"])
+        ser = r.stdout.decode(errors="replace").strip().splitlines()
+        if r.returncode != 0 or not ser:
+            raise OSError((r.stderr.decode(errors="replace").strip().splitlines() or ["ad could not reach " + src["target"]])[-1])
+        src["serial"] = ser[-1]
     if src["kind"] == "ssh":
         cmd = [os.environ.get("CX_SSH", "ssh"), "-o", "BatchMode=yes", "-o", "ConnectTimeout=6",
                src["host"]] + argv_tail
@@ -430,34 +452,36 @@ def source_run(src, argv_tail, timeout=60):
 
 
 def list_source(src, since):
-    """[(mtime, size, path)] newer than `since`, or raises OSError when unreachable."""
-    found = []
-    mmin = None
-    if src["kind"] == "adb":
-        mmin = max(1, int((time.time() - since) // 60) + 2)
+    """([(mtime, size, path)] newer than `since`, [error per failed directory])."""
+    found, errors = [], []
     for d, depth in src["dirs"]:
-        cmd = find_cmd(d, depth, since, mmin)
+        cmd = find_cmd(d, depth, since)
         tail = ["shell", cmd] if src["kind"] == "adb" else ["sh -c " + shlex.quote(cmd)]
         try:
             r = source_run(src, tail)
-        except (subprocess.TimeoutExpired, OSError) as e:
-            raise OSError("%s" % e)
+        except subprocess.TimeoutExpired:
+            errors.append("%s: timed out" % d)
+            continue
         if r.returncode != 0:
-            raise OSError((r.stderr.decode(errors="replace").strip().splitlines() or ["exit %d" % r.returncode])[-1])
+            errors.append("%s: %s" % (d, (r.stderr.decode(errors="replace").strip().splitlines() or ["exit %d" % r.returncode])[-1]))
+            continue
         for line in r.stdout.decode(errors="replace").splitlines():
             parts = line.rstrip("\r").split(" ", 2)
             if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit() and int(parts[0]) > since:
                 found.append((int(parts[0]), int(parts[1]), parts[2]))
-    return found
+    return found, errors
 
 
 def fetch(src, path, dest):
-    if src["kind"] == "adb":
-        r = source_run(src, ["pull", path, str(dest)], 120)
-    else:
-        r = source_run(src, ["sh -c " + shlex.quote("cat " + shlex.quote(path))], 120)
-        if r.returncode == 0:
-            Path(dest).write_bytes(r.stdout)
+    try:
+        if src["kind"] == "adb":
+            r = source_run(src, ["pull", path, str(dest)], 120)
+        else:
+            r = source_run(src, ["sh -c " + shlex.quote("cat " + shlex.quote(path))], 120)
+            if r.returncode == 0:
+                Path(dest).write_bytes(r.stdout)
+    except subprocess.TimeoutExpired:
+        raise OSError("copy of %s timed out" % path)
     if r.returncode != 0:
         raise OSError("copy of %s failed" % path)
 
@@ -468,7 +492,7 @@ def cmd_collect(a):
         since = a.since
     else:
         try:
-            since = int(json.loads((out / "meta.json").read_text())["requested_at"]) - COLLECT_SLACK_S
+            since = int(json.loads((out / "meta.json").read_text())["requested_at"])
         except (OSError, ValueError, KeyError):
             print("cx collect: no meta.json with requested_at in %s; pass --since EPOCH" % out, file=sys.stderr)
             return 1
@@ -480,9 +504,13 @@ def cmd_collect(a):
     hits = []
     for n in names:
         try:
-            hits += [(m, sz, p, n) for m, sz, p in list_source(table[n], since)]
+            found, errors = list_source(table[n], since)
         except OSError as e:
             print("source %s unreachable: %s" % (n, e))
+            continue
+        for er in errors:
+            print("source %s: could not scan %s" % (n, er))
+        hits += [(m, sz, p, n) for m, sz, p in found]
     hits.sort(key=lambda h: -h[0])
     hits = hits[:max(a.count, 0)]
     if not hits:
@@ -490,16 +518,25 @@ def cmd_collect(a):
         return 1
     dest = out / "collected"
     dest.mkdir(parents=True, exist_ok=True)
+    taken, copied = set(), 0
     for m, sz, p, n in hits:
-        local = dest / ("%s-%s" % (n, os.path.basename(p)))
+        base = "%s-%s" % (n, os.path.basename(p))
+        stem, ext = os.path.splitext(base)
+        i = 1
+        while base in taken:
+            i += 1
+            base = "%s-%d%s" % (stem, i, ext)
+        taken.add(base)
+        local = dest / base
         try:
             fetch(table[n], p, local)
         except OSError as e:
             print("source %s: %s" % (n, e))
             continue
+        copied += 1
         dim = image_size(local)
         print("%s\t%s\t%d bytes\t%s\t%s" % (n, p, sz, "%dx%d" % dim if dim else "?x?", local))
-    return 0
+    return 0 if copied else 1
 
 
 def cmd_asset(a):

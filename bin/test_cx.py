@@ -306,7 +306,7 @@ class T(unittest.TestCase):
         lines = [l for l in so.splitlines() if "\t" in l]
         self.assertEqual([l.split("\t")[0] for l in lines], ["pong", "laptop"])
         self.assertIn("3x2", lines[0])
-        self.assertIn("source desktop unreachable", so)
+        self.assertIn("source desktop: could not scan", so)
         self.assertEqual(sorted(p.name for p in (out / "collected").iterdir()),
                          ["laptop-new1.png", "pong-newest.png"])
         rc, so, _ = self.run_cx("collect", str(out), "--since", since)  # count 1
@@ -319,14 +319,76 @@ class T(unittest.TestCase):
                                "--manual", "--out", str(out))
         self.assertEqual(rc, 0)
         self.put(roots["a"] / "before.png", 3600)
+        self.put(roots["a"] / "justbefore.png", 30)
         rc, so, _ = self.run_cx("collect", str(out), "--from", "laptop")
         self.assertEqual(rc, 1)
         self.assertIn("no new image yet on laptop", so)
-        self.put(roots["a"] / "after.png", 0)
+        self.put(roots["a"] / "after.png", -2)
         rc, so, _ = self.run_cx("collect", str(out), "--from", "laptop")
         self.assertEqual(rc, 0)
         self.assertIn("after.png", so)
         self.assertNotIn("before.png", so)
+        self.assertNotIn("justbefore.png", so)
+
+    def test_verdict_of_codex_builtin_review(self):
+        self.assertEqual(cx.verdict_of(HERE / "fixtures" / "codex-review-p1.md"), "fix-first")
+        low = self.d / "low.md"
+        low.write_text("Looks fine.\n\nFull review comments:\n\n- [P2] nit - a.py:1-1\n  x\n- [P3] nit - b.py:2-2\n")
+        self.assertEqual(cx.verdict_of(low), "merge")
+        low.write_text("Looks fine, no findings.\n")
+        self.assertEqual(cx.verdict_of(low), "merge")
+        low.write_text("intro\nVERDICT: reject\n- [P2] x\n")
+        self.assertEqual(cx.verdict_of(low), "reject")
+        low.write_text("")
+        self.assertEqual(cx.verdict_of(low), "")
+        self.assertEqual(cx.verdict_of(self.d / "missing.md"), "")
+
+    def test_collect_cutoff_exact_dirs_and_names(self):
+        roots = self.fake_remote()
+        os.environ["CX_IMAGE_SOURCES"] = json.dumps({
+            "pong": {"kind": "adb", "serial": "s", "dirs": [
+                [str(roots["c"] / "nodir"), 2], [str(roots["c"] / "P"), 2]]}})
+        self.put(roots["c"] / "P" / "x" / "i.png", 30)
+        self.put(roots["c"] / "P" / "y" / "i.png", 20)
+        self.put(roots["c"] / "P" / "old.png", 130)
+        out = self.d / "o"
+        out.mkdir()
+        rc, so, _ = self.run_cx("collect", str(out), "--since", str(int(time.time()) - 100), "--count", "5")
+        self.assertEqual(rc, 0)
+        self.assertIn("could not scan", so)
+        self.assertNotIn("old.png", so)
+        self.assertEqual(sorted(p.name for p in (out / "collected").iterdir()), ["pong-i-2.png", "pong-i.png"])
+
+    def test_collect_resolves_pong_with_ad(self):
+        roots = self.fake_remote()
+        ad = self.d / "fakead"
+        ad.write_text("#!/bin/sh\n[ \"$1 $2 $3\" = '-s pong serial' ] && echo 10.0.0.5:5555\n")
+        ad.chmod(0o755)
+        os.environ["CX_AD"] = str(ad)
+        os.environ["CX_IMAGE_SOURCES"] = json.dumps({
+            "pong": {"kind": "adb", "target": "pong", "dirs": [[str(roots["c"]), 1]]}})
+        self.put(roots["c"] / "a.png", 5)
+        out = self.d / "o"
+        out.mkdir()
+        rc, so, _ = self.run_cx("collect", str(out), "--since", str(int(time.time()) - 100))
+        self.assertEqual(rc, 0, so)
+        self.assertIn("pong\t", so)
+
+    def test_collect_copy_failure_exits_1(self):
+        roots = self.fake_remote()
+        os.environ["CX_IMAGE_SOURCES"] = json.dumps({
+            "pong": {"kind": "adb", "serial": "s", "dirs": [[str(roots["c"]), 1]]}})
+        self.put(roots["c"] / "a.png", 5)
+        (self.d / "fakeadb").write_text(FAKE_ADB.replace('cp "$2" "$3"', "exit 1"))
+        out = self.d / "o"
+        out.mkdir()
+        rc, so, _ = self.run_cx("collect", str(out), "--since", str(int(time.time()) - 100))
+        self.assertEqual(rc, 1)
+
+    def test_manual_prints_quoted_out(self):
+        rc, out, _ = self.run_cx("asset", str(self.wt), str(self.manual_brief()), "--base", "HEAD",
+                                 "--manual", "--out", str(self.d / "o p"))
+        self.assertIn("cx collect '%s'" % (self.d / "o p"), out)
 
     def test_image_size(self):
         png = self.d / "t.png"
