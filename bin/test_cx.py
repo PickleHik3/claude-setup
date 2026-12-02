@@ -12,6 +12,8 @@ import subprocess
 import sys
 import tempfile
 import threading
+import urllib.error
+import urllib.request
 import zlib
 import time
 import unittest
@@ -73,6 +75,15 @@ class FakeNano(http.server.BaseHTTPRequestHandler):
         FakeNano.requests.append((dict(self.headers), body))
         if FakeNano.mode == "429":
             code, out = 429, {"error": {"message": "slow down"}}
+        elif FakeNano.mode == "redirect":
+            self.send_response(302)
+            self.send_header("Location", "/elsewhere")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        elif FakeNano.mode == "junk":
+            code, out = 200, {"data": [{"b64_json": base64.b64encode(b"not an image").decode()},
+                                       {"b64_json": base64.b64encode(tiny_png()).decode()}], "requestId": "r"}
         elif FakeNano.mode == "envelope":
             code, out = 200, {"error": {"message": "Daily quota exceeded"}}
         elif FakeNano.mode == "leak":
@@ -106,6 +117,9 @@ class T(unittest.TestCase):
                "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
                "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
         self.saved = dict(os.environ)
+        for k in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"):
+            os.environ.pop(k, None)
+        os.environ["NO_PROXY"] = os.environ["no_proxy"] = "127.0.0.1"
         os.environ.update(env)
         os.environ.pop("FAKE_MODE", None)
         self.addCleanup(self._restore)
@@ -423,7 +437,12 @@ class T(unittest.TestCase):
         self.session(10, 99)
         b = self.manual_brief()
         os.environ["NANOGPT_API_KEY"] = "k"
-        os.environ["CX_NANO_URL"] = "http://127.0.0.1:1/x"
+        orig_open = urllib.request.OpenerDirector.open
+
+        def boom(*a, **k):
+            raise urllib.error.URLError("connection refused")
+        urllib.request.OpenerDirector.open = boom
+        self.addCleanup(lambda: setattr(urllib.request.OpenerDirector, "open", orig_open))
         rc, out, _ = self.run_cx("asset", str(self.wt), str(b), "--base", "HEAD", "--out", str(self.d / "o"))
         self.assertEqual(rc, 75)
         self.assertTrue((self.d / "o" / "QUEUED").is_file())
@@ -435,6 +454,39 @@ class T(unittest.TestCase):
         self.assertEqual(rc, 75)
         self.assertTrue((self.d / "o2" / "QUEUED").is_file())
         self.assertIn("skipped (ZeroDivisionError)", out)
+
+    def test_image_refuses_redirect(self):
+        self.nano()
+        FakeNano.mode = "redirect"
+        rc, _, err = self.run_cx("image", str(self.manual_brief()), "--out", str(self.d / "o"))
+        self.assertEqual(rc, 1)
+        self.assertIn("HTTP 302", err)
+        self.assertEqual(len(FakeNano.requests), 1)
+        self.assertEqual(cx.nano_used(), 0)
+
+    def test_image_unusable_payload_is_charged_not_listed(self):
+        self.nano()
+        FakeNano.mode = "junk"
+        rc, out, err = self.run_cx("image", str(self.manual_brief()), "--n", "2", "--out", str(self.d / "o"))
+        self.assertEqual(rc, 1)
+        self.assertIn("not a usable image", err)
+        self.assertIn("qwen-image-1.png", out)
+        self.assertEqual(len(list((self.d / "o" / "generated").iterdir())), 1)
+        self.assertEqual(cx.nano_used(), 2)
+
+    def test_image_refuses_populated_out(self):
+        self.nano()
+        out = self.d / "o"
+        self.assertEqual(self.run_cx("image", str(self.manual_brief()), "--out", str(out))[0], 0)
+        rc, _, err = self.run_cx("image", str(self.manual_brief()), "--out", str(out))
+        self.assertEqual(rc, 1)
+        self.assertIn("empty --out", err)
+        self.assertEqual(len(FakeNano.requests), 1)
+
+    def test_make_out_default_is_unique(self):
+        a = cx.make_out("image", "b", None)
+        b = cx.make_out("image", "b", None)
+        self.assertNotEqual(a, b)
 
     def test_image_needs_section(self):
         self.nano()

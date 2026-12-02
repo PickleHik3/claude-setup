@@ -23,6 +23,7 @@ import calendar
 import json
 import math
 import os
+import random
 import re
 import shlex
 import signal
@@ -244,10 +245,19 @@ def hit_limit(out, final):
 
 
 def make_out(kind, name, out):
-    d = Path(out).expanduser() if out else state_root() / kind / (
-        "%s-%s" % (time.strftime("%Y%m%d-%H%M%S"), re.sub(r"[^A-Za-z0-9_.-]", "_", name)))
-    d.mkdir(parents=True, exist_ok=True)
-    return d
+    if out:
+        d = Path(out).expanduser()
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+    base = "%s-%s" % (time.strftime("%Y%m%d-%H%M%S"), re.sub(r"[^A-Za-z0-9_.-]", "_", name))
+    (state_root() / kind).mkdir(parents=True, exist_ok=True)
+    while True:  # a fresh directory per call, even for two calls in the same second
+        d = state_root() / kind / ("%s-%04x" % (base, random.randrange(0x10000)))
+        try:
+            d.mkdir()
+            return d
+        except FileExistsError:
+            continue
 
 
 def run_codex(cmd, stdin_text, out, cwd, cap_min, env=None):
@@ -480,16 +490,23 @@ def nano_pick_size(model, want):
         w, h, model, best[0], best[1])
 
 
-def nano_request(model, prompt, size, n):
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Never follow a redirect: urllib would copy the Authorization header to the new location."""
+
+    def redirect_request(self, *a, **k):
+        return None
+
+
+def nano_request(model, prompt, size, n, key):
     """POST to NanoGPT. Only the prompt text, model, size and count leave this machine: no repo
     files and no paths beyond what the prompt itself says. Returns (status, parsed-or-text)."""
     body = json.dumps({"model": model, "prompt": prompt, "n": n, "size": "%dx%d" % size,
                        "response_format": "b64_json"}).encode()
     req = urllib.request.Request(os.environ.get("CX_NANO_URL") or NANO_URL, data=body, method="POST", headers={
-        "Authorization": "Bearer " + nano_key(), "Content-Type": "application/json",
+        "Authorization": "Bearer " + key, "Content-Type": "application/json",
         "User-Agent": "cx"})
     try:
-        with urllib.request.urlopen(req, timeout=300) as r:
+        with urllib.request.build_opener(NoRedirect).open(req, timeout=300) as r:
             status, raw = r.status, r.read()
     except urllib.error.HTTPError as e:
         status, raw = e.code, e.read()
@@ -519,6 +536,21 @@ NANO_LIMIT_RE = re.compile(
     r"quota|daily limit|rate.?limit|limit (reached|exceeded)|too many requests|insufficient", re.I)
 
 
+def nano_decode(item):
+    """(extension, bytes) of a b64_json item when it decodes to a PNG, JPEG or WebP, else ("", b"")."""
+    try:
+        raw = base64.b64decode(item["b64_json"], validate=True)
+    except (KeyError, TypeError, ValueError):
+        return "", b""
+    if raw[:8] == b"\x89PNG\r\n\x1a\n":
+        return "png", raw
+    if raw[:3] == b"\xff\xd8\xff":
+        return "jpg", raw
+    if raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        return "webp", raw
+    return "", b""
+
+
 def nano_generate(brief_text, brief_name, out, model=None, size=None, n=1):
     """Generate n images from the brief's manual prompt into <out>/generated/. 0 ok, 1 error or a
     short batch, 76 limit. Only the prompt text leaves the machine: no repo files, no paths."""
@@ -531,6 +563,11 @@ def nano_generate(brief_text, brief_name, out, model=None, size=None, n=1):
     if not key:
         print("cx image: no NanoGPT key (NANOGPT_API_KEY or %s)" % NANO_KEY_FILE, file=sys.stderr)
         return 1
+    gen = out / "generated"
+    if (out / "meta.json").exists() or (gen.is_dir() and any(gen.iterdir())):
+        print("cx image: %s already holds generated images or meta.json; use an empty --out" % out,
+              file=sys.stderr)
+        return 1
     sz, note = nano_pick_size(model, size)
     if note:
         print(note)
@@ -542,7 +579,7 @@ def nano_generate(brief_text, brief_name, out, model=None, size=None, n=1):
         return EX_NANO_LIMIT
     kept = 0  # images that really arrived; the rest of the reservation is given back
     try:
-        status, data = nano_request(model, prompt, sz, n)
+        status, data = nano_request(model, prompt, sz, n, key)
         items = data.get("data") if isinstance(data, dict) else None
         if status != 200 or not items:
             msg = nano_error_text(data, key)
@@ -551,21 +588,20 @@ def nano_generate(brief_text, brief_name, out, model=None, size=None, n=1):
                 return EX_NANO_LIMIT
             print("cx image: HTTP %s: %s" % (status or "no response", msg), file=sys.stderr)
             return 1
-        gen = out / "generated"
+        items = items[:n]
+        kept = len(items)  # the provider generated these: charged even if a local write fails
         gen.mkdir(parents=True, exist_ok=True)
         files = []
         for i, item in enumerate(items, 1):
-            try:
-                png = base64.b64decode(item["b64_json"])
-            except (KeyError, TypeError, ValueError):
-                print("cx image: response item %d has no image" % i, file=sys.stderr)
+            ext, png = nano_decode(item)
+            if not png:
+                print("cx image: response item %d is not a usable image" % i, file=sys.stderr)
                 continue
-            f = gen / ("%s-%d.png" % (model, len(files) + 1))
+            f = gen / ("%s-%d.%s" % (model, len(files) + 1, ext))
             f.write_bytes(png)
             files.append(f)
-        kept = len(files)
         if not files:
-            print("cx image: the response held no image", file=sys.stderr)
+            print("cx image: the response held no usable image", file=sys.stderr)
             return 1
         (out / "meta.json").write_text(json.dumps({
             "model": model, "size": "%dx%d" % sz, "n": len(files), "prompt": prompt,
