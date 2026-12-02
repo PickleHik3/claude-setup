@@ -24,6 +24,27 @@ LONG_VALUE = {"--delimiter", "--euid", "--uid", "--pgroup", "--group", "--parent
               "--terminal", "--ns", "--nslist", "--pidfile", "--signal"}
 
 
+HEREDOC = re.compile(r"(?<!<)<<(?!<)(-?)\s*(?:'([^']*)'|\"([^\"]*)\"|([A-Za-z_][A-Za-z0-9_]*))")
+
+
+def strip_heredocs(command):
+    """Drop heredoc bodies (and their terminator lines): they are data, not commands."""
+    out, pending = [], []  # pending: (terminator, tabs allowed) of heredocs opened on a line
+    for line in command.split("\n"):
+        if pending:
+            word, dash = pending[0]
+            if (line.lstrip("\t") if dash else line) == word:
+                pending.pop(0)
+            continue
+        out.append(line)
+        for m in HEREDOC.finditer(line):
+            before = line[:m.start()]
+            if before.count("'") % 2 or before.count('"') % 2:
+                continue  # inside quotes
+            pending.append((m.group(2) or m.group(3) or m.group(4), m.group(1) == "-"))
+    return "\n".join(out)
+
+
 def strip_comments(command):
     """Drop shell comments: a `#` that starts a word outside quotes runs to the end of its line."""
     out, quote, prev, i = [], None, "\n", 0
@@ -54,7 +75,7 @@ def strip_comments(command):
 
 def tokenize(command):
     """Raw tokens: quotes are kept, so a quoted `;` is not mistaken for a separator."""
-    lex = shlex.shlex(strip_comments(command).replace("\n", " ; "), posix=False, punctuation_chars=";&|()")
+    lex = shlex.shlex(strip_comments(strip_heredocs(command)).replace("\n", " ; "), posix=False, punctuation_chars=";&|()")
     lex.whitespace_split = True
     lex.commenters = ""
     return list(lex)

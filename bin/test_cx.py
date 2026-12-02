@@ -863,6 +863,13 @@ class T(unittest.TestCase):
         f.write_text("```\n- [P1] x\n```\n- [P2] nit - b.py:2-2\n")
         self.assertEqual(cx.verdict_of(f), "merge")
 
+    def test_verdict_of_mixed_fence_markers(self):
+        f = self.d / "mixed.md"
+        f.write_text("Summary.\n````\n~~~\n- [P2] example\n```\n- [P2] still inside\n````\n- [P1] real - a.py:1-1\n")
+        self.assertEqual(cx.verdict_of(f), "fix-first")
+        f.write_text("Summary.\n```\n~~~\n- [P1] example\n~~~\n```\n- [P2] real - a.py:1-1\n")
+        self.assertEqual(cx.verdict_of(f), "merge")
+
     def test_verdict_of_low_priority_markdown_without_heading(self):
         low = self.d / "nohead.md"
         low.write_text("Fix before merging: x\n\n- [P2] nit - a.py:1-1\n  x\n- [P3] nit - b.py:2-2\n")

@@ -36,6 +36,8 @@ out=$(printf '%s' "$json" | python3 pkill-gate.py)
 if [[ $out == *"pgrep -f '[w]orker'"* && $out != *pkill* ]]; then echo "ok   pgrep denial guidance"; else echo "FAIL pgrep denial guidance: $out"; fail=1; fi
 check "comment before pgrep -f" deny $'# it\'s a comment\npgrep -f worker'
 check "pgrep -f only in a comment" allow $'echo hi # pgrep -f worker\nls'
+check "pgrep -f example in a heredoc" allow $'cat <<\'EOF\'\npgrep -f worker\nEOF'
+check "pgrep -f after a heredoc" deny $'cat <<\'EOF\'\nx\nEOF\npgrep -f worker'
 check "no pkill at all" allow 'ls -la'
 check "other tool is ignored" allow ''
 out=$(printf '%s' '{"tool_name":"Read","tool_input":{"file_path":"/x"}}' | python3 pkill-gate.py)
