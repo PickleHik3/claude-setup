@@ -43,6 +43,7 @@ link bin/claude-memory-link "$HOME/.local/bin/claude-memory-link"
 link hooks/usage-collect.py "$CLAUDE/hooks/usage-collect.py"
 link hooks/resume-gate.py "$CLAUDE/hooks/resume-gate.py"
 link hooks/pkill-gate.py "$CLAUDE/hooks/pkill-gate.py"
+link hooks/wait-loop-gate.py "$CLAUDE/hooks/wait-loop-gate.py"
 link hooks/review-gate.py "$CLAUDE/hooks/review-gate.py"
 link systemd/agent-tidy.service "$UNITS/agent-tidy.service"
 link systemd/agent-tidy.timer "$UNITS/agent-tidy.timer"
@@ -100,6 +101,13 @@ if not any("pkill-gate.py" in h.get("command", "") for entry in pre for h in ent
     pre.append({"matcher": "^Bash$",
                 "hooks": [{"type": "command",
                            "command": 'python3 "%s/hooks/pkill-gate.py"' % config_dir,
+                           "timeout": 10}]})
+# A polling loop on a process or a log (until/while with pgrep, or grep -q with sleep) never ends
+# or outlives its job (hooks/wait-loop-gate.py). Fails open. An existing entry is kept as it is.
+if not any("wait-loop-gate.py" in h.get("command", "") for entry in pre for h in entry.get("hooks", [])):
+    pre.append({"matcher": "^Bash$",
+                "hooks": [{"type": "command",
+                           "command": 'python3 "%s/hooks/wait-loop-gate.py"' % config_dir,
                            "timeout": 10}]})
 # Merging a worker branch needs a review stamp (hooks/review-gate.py, bin/cx). Fails open.
 if not any("review-gate.py" in h.get("command", "") for entry in pre for h in entry.get("hooks", [])):

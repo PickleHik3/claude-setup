@@ -817,6 +817,68 @@ class T(unittest.TestCase):
         self.assertNotIn("before.png", so)
         self.assertNotIn("justbefore.png", so)
 
+    def test_verdict_of_codex_json_review(self):
+        self.assertEqual(cx.verdict_of(HERE / "fixtures" / "codex-review-p2.json"), "merge")
+        j = self.d / "r.json"
+
+        def put(findings, overall=None):
+            data = {"findings": findings}
+            if overall:
+                data["overall_correctness"] = overall
+            j.write_text(json.dumps(data))
+            return cx.verdict_of(j)
+        self.assertEqual(put([{"title": "[P2] x", "priority": 2}, {"title": "[P1] y", "priority": 1}],
+                             "patch is correct"), "fix-first")
+        self.assertEqual(put([{"title": "[P0] x", "priority": 0}]), "fix-first")
+        self.assertEqual(put([{"title": "x"}]), "fix-first")
+        self.assertEqual(put([{"title": "x", "priority": "2"}]), "fix-first")
+        self.assertEqual(put([{"priority": 3}], "patch is incorrect"), "merge")
+        self.assertEqual(put([], "patch is correct"), "merge")
+        self.assertEqual(put([], "patch is incorrect"), "fix-first")
+        self.assertEqual(put([], "unsure"), "")
+        j.write_text("VERDICT: merge\n" + json.dumps({"findings": [{"priority": 1}]}))
+        self.assertEqual(cx.verdict_of(j), "merge")
+
+    def test_verdict_of_malformed_json_review(self):
+        j = self.d / "m.json"
+
+        def put(data):
+            j.write_text(json.dumps(data))
+            return cx.verdict_of(j)
+        self.assertEqual(put({"findings": [{"priority": 4}]}), "fix-first")
+        self.assertEqual(put({"findings": [{"priority": -1}]}), "fix-first")
+        self.assertEqual(put({"findings": [{"priority": True}]}), "fix-first")
+        self.assertEqual(put({"findings": [{"priority": 2.0, "title": "x"}]}), "fix-first")
+        self.assertEqual(put({"findings": [{"priority": "3"}]}), "fix-first")
+        self.assertEqual(put({"findings": "none", "overall_correctness": "patch is correct"}), "")
+        self.assertEqual(put({"findings": None, "overall_correctness": "patch is correct"}), "")
+        self.assertEqual(put({"findings": {}, "overall_correctness": "patch is correct"}), "")
+
+    def test_verdict_of_ignores_fenced_priority_examples(self):
+        f = self.d / "fenced.md"
+        f.write_text("Fix before merging: x\n\nExample format:\n```\n- [P2] nit - a.py:1-1\n```\n")
+        self.assertEqual(cx.verdict_of(f), "fix-first")
+        f.write_text("Summary.\n~~~\nNo issues found.\n- [P1] x\n~~~\n- [P3] nit - b.py:2-2\n")
+        self.assertEqual(cx.verdict_of(f), "merge")
+        f.write_text("```\n- [P1] x\n```\n- [P2] nit - b.py:2-2\n")
+        self.assertEqual(cx.verdict_of(f), "merge")
+
+    def test_verdict_of_mixed_fence_markers(self):
+        f = self.d / "mixed.md"
+        f.write_text("Summary.\n````\n~~~\n- [P2] example\n```\n- [P2] still inside\n````\n- [P1] real - a.py:1-1\n")
+        self.assertEqual(cx.verdict_of(f), "fix-first")
+        f.write_text("Summary.\n```\n~~~\n- [P1] example\n~~~\n```\n- [P2] real - a.py:1-1\n")
+        self.assertEqual(cx.verdict_of(f), "merge")
+
+    def test_verdict_of_low_priority_markdown_without_heading(self):
+        low = self.d / "nohead.md"
+        low.write_text("Fix before merging: x\n\n- [P2] nit - a.py:1-1\n  x\n- [P3] nit - b.py:2-2\n")
+        self.assertEqual(cx.verdict_of(low), "merge")
+        low.write_text("Notes\n\n* [P3] nit - b.py:2-2\n")
+        self.assertEqual(cx.verdict_of(low), "merge")
+        low.write_text("- [P1] bad - a.py:1-1\n- [P2] nit - b.py:2-2\n")
+        self.assertEqual(cx.verdict_of(low), "fix-first")
+
     def test_verdict_of_codex_builtin_review(self):
         self.assertEqual(cx.verdict_of(HERE / "fixtures" / "codex-review-p1.md"), "fix-first")
         low = self.d / "low.md"
@@ -828,6 +890,9 @@ class T(unittest.TestCase):
         self.assertEqual(cx.verdict_of(low), "merge")
         low.write_text("Fix before merging: x\n")
         self.assertEqual(cx.verdict_of(low), "fix-first")
+        # P2/P3-only findings mean merge even under a "Fix before merging" summary.
+        low.write_text("Fix before merging: x\n\nFull review comments:\n\n- [P2] nit - a.py:1-1\n  x\n")
+        self.assertEqual(cx.verdict_of(low), "merge")
         low.write_text("intro\nVERDICT: reject\n- [P2] x\n")
         self.assertEqual(cx.verdict_of(low), "reject")
         low.write_text("")
