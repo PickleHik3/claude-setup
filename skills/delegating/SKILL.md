@@ -72,6 +72,12 @@ report).
   stamped as an asset commit only when the branch was already reviewed (or held no commits
   beyond the base) before the run, otherwise it still needs `cx review`. On a limit nothing is generated: `QUEUED` is written beside the
   report with the brief path and reset time, and you tell the user. No other model stands in.
+  To use ChatGPT's own image generation, or when Codex is out: put a "Prompt for manual
+  generation" section in the brief and run `cx asset <worktree> <brief.md> --base <ref> --manual`.
+  It prints the paste-ready prompt; the user generates the image on chatgpt.com and downloads it on
+  laptop, desktop or pong. Then `cx collect <out>` copies the newest new image(s) (only files
+  newer than the request; `--from`, `--count`, `--since`) into `<out>/collected/` and prints source,
+  size and pixel dimensions. No stamp: you look at the image, resize and commit it, or brief a worker.
 
 # Resuming a worker
 
