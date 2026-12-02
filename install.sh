@@ -40,6 +40,7 @@ link bin/agent-tidy "$HOME/.local/bin/agent-tidy"
 link bin/cc-usage "$HOME/.local/bin/cc-usage"
 link hooks/usage-collect.py "$CLAUDE/hooks/usage-collect.py"
 link hooks/resume-gate.py "$CLAUDE/hooks/resume-gate.py"
+link hooks/pkill-gate.py "$CLAUDE/hooks/pkill-gate.py"
 link systemd/agent-tidy.service "$UNITS/agent-tidy.service"
 link systemd/agent-tidy.timer "$UNITS/agent-tidy.timer"
 
@@ -89,6 +90,13 @@ if not any("resume-gate.py" in h.get("command", "") for entry in pre for h in en
     pre.append({"matcher": "^SendMessage$",
                 "hooks": [{"type": "command",
                            "command": 'python3 "%s/hooks/resume-gate.py"' % config_dir,
+                           "timeout": 10}]})
+# `pkill -f` from the Bash tool matches its own shell and kills it (hooks/pkill-gate.py). It
+# fails open: a command it cannot read runs. An existing entry is kept as it is.
+if not any("pkill-gate.py" in h.get("command", "") for entry in pre for h in entry.get("hooks", [])):
+    pre.append({"matcher": "^Bash$",
+                "hooks": [{"type": "command",
+                           "command": 'python3 "%s/hooks/pkill-gate.py"' % config_dir,
                            "timeout": 10}]})
 # Collect usage after every session and subagent (docs/usage-tracking.md). The hook always exits 0
 # and collects every profile, so it is the same whichever profile's session ends. An entry whose

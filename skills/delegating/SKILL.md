@@ -5,7 +5,8 @@ description: Briefing a worker and merging its branch - the parts of a brief, th
 
 # Briefs
 
-Goal · files in scope with the method names and line numbers to edit (verified at the base
+Goal · why: what the user reported or wants, in their words, so the worker can judge cases the
+brief does not cover · files in scope with the method names and line numbers to edit (verified at the base
 commit) · constraints · what is known, including the cause for a fix · verify commands to run (or
 "per AGENTS.md") · report format · handoff path: `<scratchpad>/handoffs/<branch>.md` (the
 session's scratchpad directory, written out in full; fixers write a handoff there before every
@@ -26,8 +27,9 @@ report).
 1. Commit before delegating. With the default base, a worker's worktree can be cut from origin
    rather than this session's local HEAD, and the session's cwd can silently reset to the main
    checkout after a background command. Every brief names the expected base hash and tells the
-   worker to stop if `git merge-base --is-ancestor <hash> HEAD` fails (or to fast-forward with
-   `git merge --ff-only <hash>` when the brief allows it). When it matters, create the worktree
+   worker to stop if `git merge-base --is-ancestor <hash> HEAD` fails. A fixer with no commits
+   yet moves its worktree onto the base first (`git reset --hard <hash>`), since the worktree is
+   cut from wherever the shared branch is at spawn time. When it matters, create the worktree
    yourself (`git worktree add -b <branch> <path> <base>`) and tell the worker to work in that
    path and create no other.
 2. A worker that stops with no commits loses its worktree; continue it with a fresh spawn, not

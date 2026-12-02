@@ -20,6 +20,7 @@ Start with [docs/orchestration.md](docs/orchestration.md).
 | `agents/fixer.head.md`, `fixer-opus.head.md`, `fixer.body.md` | Parts of the two builder agents; the installer joins head and body into `fixer.md` and `fixer-opus.md` |
 | `hooks/model-gate.py` | PreToolUse gate on `Agent` and `Workflow` calls |
 | `hooks/resume-gate.py` | PreToolUse hook on `SendMessage`: before a cold worker is resumed, gives the rewrite cost and its handoff, and denies once when a fresh spawn may be cheaper |
+| `hooks/pkill-gate.py` | PreToolUse hook on `Bash`: denies `pkill -f PATTERN`, which matches the shell running it and kills it; a bracket in the pattern (`'[l]ogcat'`) or a saved PID is the way round |
 | `docs/orchestration.md` | How the pieces fit together |
 | `bin/cc-usage`, `usage/` | Tokens, list-price cost, time and outcome per agent across sessions and every `~/.claude*` profile (`CC_USAGE_CONFIG_DIRS` restricts): `collect`, `outcome`, `report [--profile] [--html]` |
 | `hooks/usage-collect.py` | SessionEnd / SubagentStop hook that runs `cc-usage collect`; linked and enabled by the installer |
@@ -45,7 +46,7 @@ only the config directory, `~/.local/bin`, `~/.config/systemd/user` and `~/.conf
 `<name>.bak`. It also merges these into `~/.claude/settings.json` (the old file is kept as
 `settings.json.bak`, every other key is preserved): `CLAUDE_CODE_SUBAGENT_MODEL=sonnet`,
 `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=2` (main, fixer, Explore), the model-gate hook with `onFailure: block`,
-the resume-gate and usage-collect hooks, and `skillOverrides` setting `mattpocock-skills:diagnosing-bugs` to `user-invocable-only` (its
+the resume-gate, pkill-gate and usage-collect hooks, and `skillOverrides` setting `mattpocock-skills:diagnosing-bugs` to `user-invocable-only` (its
 description matches every bug report and it stops for a scripted reproduction; `/diagnosing-bugs`
 still runs it).
 

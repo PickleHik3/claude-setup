@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# pkill-gate cases: empty stdout = allow, "deny" in stdout = deny.
+cd "$(dirname "$0")" || exit 1
+fail=0
+check() {  # name expected command
+  json=$(python3 -c 'import json,sys; print(json.dumps({"tool_name":"Bash","tool_input":{"command":sys.argv[1]}}))' "$3")
+  out=$(printf '%s' "$json" | python3 pkill-gate.py)
+  got=allow; [[ $out == *deny* ]] && got=deny
+  if [[ $got == "$2" ]]; then echo "ok   $1 -> $got"; else echo "FAIL $1: wanted $2, got $got"; fail=1; fi
+}
+check "pkill -f quoted pattern" deny 'pkill -f "ad -s pong logcat"'
+check "pkill -f in a chain" deny 'cd /tmp && pkill -f logcat; echo done'
+check "pkill -9 -f" deny 'pkill -9 -f full-suite.sh'
+check "combined flags -fx" deny 'pkill -fx tail'
+check "--full" deny 'pkill --full scripts/perf-linux-windows.sh'
+check "absolute path" deny '/usr/bin/pkill -f logcat'
+check "bracket pattern" allow "pkill -f '[l]ogcat'"
+check "pkill by name, no -f" allow 'pkill gtk3-demo'
+check "pkill -P parent" allow 'pkill -TERM -P 1234'
+check "kill by pid" allow 'kill $(cat /tmp/pid)'
+check "pkill only in a string" allow 'echo "never use pkill -f here"'
+check "pkill -f inside ssh to another host" deny "ssh termux 'pkill -f gtk3-demo'"
+check "no pkill at all" allow 'ls -la'
+check "other tool is ignored" allow ''
+out=$(printf '%s' '{"tool_name":"Read","tool_input":{"file_path":"/x"}}' | python3 pkill-gate.py)
+[[ -z $out ]] && echo "ok   non-Bash tool -> allow" || { echo "FAIL non-Bash tool"; fail=1; }
+out=$(printf 'not json' | python3 pkill-gate.py)
+[[ -z $out ]] && echo "ok   malformed input fails open -> allow" || { echo "FAIL malformed input"; fail=1; }
+exit $fail

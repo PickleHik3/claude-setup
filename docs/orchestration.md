@@ -90,7 +90,9 @@ longer write-up for 152k tokens against 131k).
 - A worker that checks your premise against the evidence is doing its job. Do not re-brief it with
   a new guess; give it a reproduction.
 - A tool-call cap is worth stating: one run went to 69 calls on a six-file sandboxed change and
-  still needed two review fixes.
+  still needed two review fixes. Set too low it costs more than it saves: by 2026-12-02, 29% of
+  medium fixer-opus runs had reached a 100-call stop, and a stopped worker's resume is usually a
+  cold one. The cap is now a note at 100 and a stop at 140, inside the 150-turn limit.
 
 ## The model gate
 
