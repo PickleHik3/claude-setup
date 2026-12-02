@@ -270,7 +270,8 @@ TARGET="${ANDROID_SERIAL:-}"
 if [ "${1:-}" = "-s" ]; then TARGET="${2:?ad: -s needs a name, serial, model or emu|emu2}"; shift 2; fi
 cmd="${1:-help}"; shift || true
 
-# Every call appends one JSON line (start time, duration, target, command, arguments, exit code)
+# Every call appends one JSON line (start time, duration, target, command, arguments, exit code;
+# `type` logs only the length of its text)
 # to $AD_LOG, by default a file per day under ~/.local/state/ad/log. AD_LOG=off turns it off;
 # AD_RUN tags the lines of one run so a round's commands can be picked out and timed.
 ad_log_start() {
@@ -278,6 +279,8 @@ ad_log_start() {
   [ "$AD_LOG_FILE" = off ] && return 0
   mkdir -p "$(dirname "$AD_LOG_FILE")" 2>/dev/null || { AD_LOG_FILE=off; return 0; }
   AD_LOG_T0="$(date +%s%3N)"; AD_LOG_CMD="$cmd"; AD_LOG_ARGS="$*"
+  # What `type` types may be a password: log only its length.
+  [ "$cmd" = type ] && AD_LOG_ARGS="<${#AD_LOG_ARGS} chars>"
   trap ad_log_end EXIT
 }
 ad_log_end() {
