@@ -98,5 +98,18 @@ kill -TERM "$pq"; sleep 1.5
 check "TERM while queued removes the wait note" '[ ! -e "$T/locks/wait-$pq" ]'
 wait "$pq" 2>/dev/null; wait "$ph"
 
+# A raised slot count in the config file reaches a build that is already waiting.
+unset GRADLE_SLOTS
+mkdir -p "$HOME/.config/gradle-slots"; echo 1 > "$HOME/.config/gradle-slots/slots"
+rm -rf "$T/locks"; : > "$FAKE_LOG"
+FAKE_SLEEP=5 "$GS" --label holder hold & ph=$!
+waitfor "$T/locks/slot-1.owner" holder
+"$GS" --label late late 2> "$T/late.err" & pl=$!
+waitfor "$T/late.err" "waiting for a Gradle slot"
+echo 2 > "$HOME/.config/gradle-slots/slots"
+waitfor "$FAKE_LOG" "|late"
+check "raised count reaches a waiting build" 'grep -q "|late" "$FAKE_LOG" && kill -0 $ph 2>/dev/null'
+wait $pl; kill $ph 2>/dev/null; wait $ph 2>/dev/null
+
 [ $fail = 0 ] && echo "all passed"
 exit $fail

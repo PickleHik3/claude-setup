@@ -14,9 +14,12 @@ usage() { sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; }
 die() { echo "gradle-slot: $*" >&2; exit 2; }
 
 DIR="${GRADLE_SLOTS_DIR:-$HOME/.cache/gradle-slots}"
-N="${GRADLE_SLOTS:-}"
-[ -z "$N" ] && [ -r "$HOME/.config/gradle-slots/slots" ] && N="$(tr -dc '0-9' < "$HOME/.config/gradle-slots/slots")"
-case "$N" in ''|*[!0-9]*|0) N=3 ;; esac
+read_n() { # re-read while waiting, so a changed slot count reaches builds already queued
+  N="${GRADLE_SLOTS:-}"
+  [ -z "$N" ] && [ -r "$HOME/.config/gradle-slots/slots" ] && N="$(tr -dc '0-9' < "$HOME/.config/gradle-slots/slots")"
+  case "$N" in ''|*[!0-9]*|0) N=3 ;; esac
+}
+read_n
 POLL="${GRADLE_SLOT_POLL:-2}"
 
 K=1 LABEL="${GRADLE_SLOT_LABEL:-}" RUN=0 STATUS=0
@@ -132,6 +135,7 @@ if ! flock -n 8; then
   until flock -w 1 8; do :; done
 fi
 while [ "${#HELD[@]}" -lt "$K" ]; do
+  read_n
   for i in $(seq 1 "$N"); do
     [ "${#HELD[@]}" -ge "$K" ] && break
     case " ${HELD[*]:-} " in *" $i "*) continue ;; esac
@@ -152,7 +156,7 @@ flock -u 8; exec 8>&-
 
 # The child gets no lock fd, so a daemon it spawns cannot inherit a slot.
 closers="0<&7 7<&- 8>&-"
-for i in $(seq 1 "$N"); do closers="$closers $((9 + i))>&-"; done
+for i in "${HELD[@]}"; do closers="$closers $((9 + i))>&-"; done
 export GRADLE_SLOT_HELD=1
 trap fwd INT TERM HUP   # only now: from here a signal is passed to the child
 eval '"${CMD[@]}" '"$closers"' &'
