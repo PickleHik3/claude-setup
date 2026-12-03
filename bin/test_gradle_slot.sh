@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+# gradle-slot tests with a fake gradlew; no real Gradle runs.
+cd "$(dirname "$0")" || exit 1
+GS="$PWD/gradle-slot"
+T="$(mktemp -d)"
+trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$T"' EXIT
+export GRADLE_SLOTS_DIR="$T/locks" GRADLE_SLOT_POLL=0.3 HOME="$T/home"
+unset GRADLE_SLOT_HELD GRADLE_SLOTS GRADLE_SLOT_LABEL
+mkdir -p "$T/proj/sub" "$T/home"
+cat > "$T/proj/gradlew" <<'EOS'
+#!/bin/sh
+echo "$PWD|$*" >> "$FAKE_LOG"
+[ -n "$FAKE_SLEEP" ] && sleep "$FAKE_SLEEP"
+exit "${FAKE_RC:-0}"
+EOS
+chmod +x "$T/proj/gradlew"
+export FAKE_LOG="$T/log"
+fail=0
+ok() { echo "ok   $1"; }
+bad() { echo "FAIL $1"; fail=1; }
+check() { if eval "$2"; then ok "$1"; else bad "$1"; fi; }
+waitfor() { # <file> <text>: up to ~10 s
+  local i; for i in $(seq 1 100); do grep -q "$2" "$1" 2>/dev/null && return 0; sleep 0.1; done; return 1
+}
+
+export GRADLE_SLOTS=1
+cd "$T/proj" || exit 1
+FAKE_RC=7 "$GS" :app:build --info; rc=$?
+check "args, cwd and exit status pass through" '[ $rc = 7 ] && [ "$(cat $FAKE_LOG)" = "$T/proj|:app:build --info" ]'
+: > "$FAKE_LOG"
+(cd sub && "$GS" test)
+check "gradlew found from a subdir, cwd kept" '[ "$(cat $FAKE_LOG)" = "$T/proj/sub|test" ]'
+(cd / && "$GS" x 2>/dev/null); check "no gradlew exits 2" '[ $? = 2 ]'
+
+# N=1: second call waits behind the first.
+: > "$FAKE_LOG"
+FAKE_SLEEP=2 "$GS" --label first slow1 & p1=$!
+waitfor "$T/locks/slot-1.owner" first
+"$GS" --status > "$T/st"
+check "status shows the holder" 'grep -q "slot 1: held by first, pid $p1" "$T/st"'
+"$GS" fast 2> "$T/err2"
+check "second call prints waiting line" 'grep -q "waiting for a Gradle slot (held by: first .* slow1" "$T/err2"'
+check "second call reports the slot it got" 'grep -q "got Gradle slot 1 after" "$T/err2"'
+check "second ran after first" '[ "$(sed -n 2p $FAKE_LOG | cut -d"|" -f2)" = fast ]'
+wait "$p1"
+check "owner note removed on exit" '[ ! -e "$T/locks/slot-1.owner" ]'
+
+# N=2.
+export GRADLE_SLOTS=2
+FAKE_SLEEP=1 "$GS" --label a one & pa=$!
+waitfor "$T/locks/slot-1.owner" a
+"$GS" --status > "$T/st"
+check "status: one held, one free" 'grep -q "slot 1: held by a" "$T/st" && grep -q "slot 2: free" "$T/st"'
+FAKE_SLEEP=1 "$GS" --label b two & pb=$!
+waitfor "$T/locks/slot-2.owner" b
+"$GS" --slots 2 both 2> "$T/err3"
+check "--slots 2 waits for both" 'grep -q "waiting for a Gradle slot" "$T/err3" && grep -q "got Gradle slot 1 2 after" "$T/err3"'
+wait "$pa" "$pb"
+
+# SIGKILL frees the slot.
+export GRADLE_SLOTS=1
+FAKE_SLEEP=30 "$GS" --label doomed hang & pk=$!
+waitfor "$T/locks/slot-1.owner" doomed
+kill -9 "$pk"; wait "$pk" 2>/dev/null
+"$GS" --status > "$T/st"
+check "SIGKILL frees the slot" 'grep -q "slot 1: free" "$T/st"'
+"$GS" afterkill 2> "$T/err4"
+check "next call runs without waiting" '! grep -q waiting "$T/err4"'
+
+# Nested call takes no slot.
+FAKE_SLEEP=1 "$GS" --label outer o & po=$!
+waitfor "$T/locks/slot-1.owner" outer
+GRADLE_SLOT_HELD=1 "$GS" nested 2> "$T/err5"
+check "nested call does not wait" '! grep -q waiting "$T/err5" && grep -q "|nested" "$FAKE_LOG"'
+wait "$po"
+
+# --run holds a slot while the command runs.
+"$GS" --run --label runner -- sleep 2 & pr=$!
+waitfor "$T/locks/slot-1.owner" runner
+"$GS" --status > "$T/st"
+check "--run holds a slot" 'grep -q "slot 1: held by runner" "$T/st"'
+wait "$pr"
+"$GS" --run -- sh -c 'echo "$GRADLE_SLOT_HELD" > "$0"' "$T/held"
+check "--run sets GRADLE_SLOT_HELD for the child" '[ "$(cat $T/held)" = 1 ]'
+
+[ $fail = 0 ] && echo "all passed"
+exit $fail

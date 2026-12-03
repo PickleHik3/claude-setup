@@ -22,7 +22,9 @@ Start with [docs/orchestration.md](docs/orchestration.md).
 | `hooks/resume-gate.py` | PreToolUse hook on `SendMessage`: before a cold worker, or a warm one of 200k tokens or more, is resumed, gives the cost and its handoff, and denies once when a fresh spawn may be cheaper |
 | `hooks/pkill-gate.py` | PreToolUse hook on `Bash`: denies `pkill -f PATTERN` and `pgrep -f PATTERN`, which match the shell running them (pkill kills it, pgrep always finds it); a bracket in the pattern (`'[l]ogcat'`) or a saved PID is the way round |
 | `hooks/wait-loop-gate.py` | PreToolUse hook on `Bash`: denies an `until`/`while` polling loop on `pgrep` or on `grep -q` with `sleep`, which never ends or outlives its job; use `run_in_background` or `timeout: 600000` |
+| `hooks/gradle-gate.py` | PreToolUse hook on `Bash`: denies a bare `./gradlew ...` (use `gradle-slot`) and any `--stop`, which would kill every session's daemons; `--version`/`--help` and `gradle-slot` itself pass |
 | `hooks/review-gate.py` | PreToolUse hook on `Bash`: denies merging a worker branch (`worktree-agent-*` or a `.claude/worktrees/` branch) until `cx review`, `cx asset` or `cx stamp` has recorded a review for its head commit |
+| `bin/gradle-slot` | Caps concurrent Gradle builds across all sessions and worktrees (3 slots by default; `$GRADLE_SLOTS`, `~/.config/gradle-slots/slots`): `gradle-slot <args>` runs the nearest `gradlew` once a slot is free, `--run -- CMD` runs a suite script in one, `--slots K` takes several, `--status` shows who holds them; flock-based, so a crash frees the slot, and daemons are never touched |
 | `bin/cx`, `bin/cx-prompts/` | Codex jobs with a standard brief: `review` (before merge), `device` (goal-level device checks), `asset` (images, icons, glyphs; `--manual` plus `collect` for images the user generates by hand), `image` (NanoGPT image models from a brief's prompt, also used by `asset` when Codex is out; exit 76 at the 100 a day limit), `limits`, `stamp`; exit 75 on a Codex usage limit |
 | `docs/orchestration.md` | How the pieces fit together |
 | `bin/cc-usage`, `usage/` | Tokens, list-price cost, time and outcome per agent across sessions and every `~/.claude*` profile (`CC_USAGE_CONFIG_DIRS` restricts): `collect`, `outcome`, `report [--profile] [--html]` |
@@ -50,7 +52,7 @@ only the config directory, `~/.local/bin`, `~/.config/systemd/user` and `~/.conf
 `<name>.bak`. It also merges these into `~/.claude/settings.json` (the old file is kept as
 `settings.json.bak`, every other key is preserved): `CLAUDE_CODE_SUBAGENT_MODEL=sonnet`,
 `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=2` (main, fixer, Explore), the model-gate hook with `onFailure: block`,
-the resume-gate, pkill-gate, wait-loop-gate and usage-collect hooks, and `skillOverrides` setting `mattpocock-skills:diagnosing-bugs` to `user-invocable-only` (its
+the resume-gate, pkill-gate, wait-loop-gate, gradle-gate and usage-collect hooks, and `skillOverrides` setting `mattpocock-skills:diagnosing-bugs` to `user-invocable-only` (its
 description matches every bug report and it stops for a scripted reproduction; `/diagnosing-bugs`
 still runs it).
 
