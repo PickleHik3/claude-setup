@@ -51,8 +51,9 @@ slot_busy() { # <n>: true when some process holds slot n (probe, released at onc
 }
 holder_text() { # <n>: "label cwd args elapsed" from the owner note
   local o="$DIR/slot-$1.owner" t s
-  [ -f "$o" ] || { echo "unknown"; return; }
-  t=$(( $(now) - $(note_get "$o" start) ))
+  t="$(note_get "$o" start)"
+  [ -n "$t" ] || { echo "unknown (just taken)"; return; }
+  t=$(( $(now) - t ))
   s="$(note_get "$o" label) $(note_get "$o" cwd) $(note_get "$o" args) $(fmt_age "$t")"
   [ "$t" -gt 1800 ] && s="$s [over 30 min]"
   echo "$s"
@@ -69,7 +70,8 @@ if [ "$STATUS" = 1 ]; then
   for i in $(seq 1 "$N"); do
     if slot_busy "$i"; then
       o="$DIR/slot-$i.owner"
-      echo "slot $i: held by $(note_get "$o" label), pid $(note_get "$o" pid), $(note_get "$o" cwd), $(note_get "$o" args), $(fmt_age $(( $(now) - $(note_get "$o" start) )))"
+      st="$(note_get "$o" start)"; age="just taken"; [ -n "$st" ] && age="$(fmt_age $(( $(now) - st )))"
+      echo "slot $i: held by $(note_get "$o" label), pid $(note_get "$o" pid), $(note_get "$o" cwd), $(note_get "$o" args), $age"
     else echo "slot $i: free"; fi
   done
   q=0
