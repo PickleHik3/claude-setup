@@ -44,6 +44,8 @@ link hooks/usage-collect.py "$CLAUDE/hooks/usage-collect.py"
 link hooks/resume-gate.py "$CLAUDE/hooks/resume-gate.py"
 link hooks/pkill-gate.py "$CLAUDE/hooks/pkill-gate.py"
 link hooks/wait-loop-gate.py "$CLAUDE/hooks/wait-loop-gate.py"
+link hooks/gradle-gate.py "$CLAUDE/hooks/gradle-gate.py"
+link bin/gradle-slot "$HOME/.local/bin/gradle-slot"
 link hooks/review-gate.py "$CLAUDE/hooks/review-gate.py"
 link systemd/agent-tidy.service "$UNITS/agent-tidy.service"
 link systemd/agent-tidy.timer "$UNITS/agent-tidy.timer"
@@ -108,6 +110,13 @@ if not any("wait-loop-gate.py" in h.get("command", "") for entry in pre for h in
     pre.append({"matcher": "^Bash$",
                 "hooks": [{"type": "command",
                            "command": 'python3 "%s/hooks/wait-loop-gate.py"' % config_dir,
+                           "timeout": 10}]})
+# A bare ./gradlew goes through bin/gradle-slot, and --stop is denied (hooks/gradle-gate.py). Fails
+# open. An existing entry is kept as it is.
+if not any("gradle-gate.py" in h.get("command", "") for entry in pre for h in entry.get("hooks", [])):
+    pre.append({"matcher": "^Bash$",
+                "hooks": [{"type": "command",
+                           "command": 'python3 "%s/hooks/gradle-gate.py"' % config_dir,
                            "timeout": 10}]})
 # Merging a worker branch needs a review stamp (hooks/review-gate.py, bin/cx). Fails open.
 if not any("review-gate.py" in h.get("command", "") for entry in pre for h in entry.get("hooks", [])):

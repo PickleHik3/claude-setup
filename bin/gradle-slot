@@ -1,0 +1,165 @@
+#!/usr/bin/env bash
+# gradle-slot: cap how many Gradle builds run at once on this machine, across every session,
+# worktree and subagent. Usage:
+#   gradle-slot [--slots K] [--label TEXT] [--] <gradle args>   run the nearest gradlew
+#   gradle-slot --run [--slots K] [--label TEXT] -- <command...> run a command in a slot instead
+#   gradle-slot --status                                         who holds the slots
+# N slots: $GRADLE_SLOTS, else the number in ~/.config/gradle-slots/slots, else 3. Locks live in
+# $GRADLE_SLOTS_DIR (default ~/.cache/gradle-slots): slot-1.lock .. slot-N.lock and queue.lock.
+# The kernel drops a flock when its process dies, so a crash leaves no stale slot. Limits builds,
+# never daemons: no --stop, no --no-daemon, no --max-workers.
+set -u
+
+usage() { sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; }
+die() { echo "gradle-slot: $*" >&2; exit 2; }
+
+DIR="${GRADLE_SLOTS_DIR:-$HOME/.cache/gradle-slots}"
+N="${GRADLE_SLOTS:-}"
+[ -z "$N" ] && [ -r "$HOME/.config/gradle-slots/slots" ] && N="$(tr -dc '0-9' < "$HOME/.config/gradle-slots/slots")"
+case "$N" in ''|*[!0-9]*|0) N=3 ;; esac
+POLL="${GRADLE_SLOT_POLL:-2}"
+
+K=1 LABEL="${GRADLE_SLOT_LABEL:-}" RUN=0 STATUS=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -h|--help) usage; exit 0 ;;
+    --slots) [ $# -ge 2 ] || die "--slots needs a number"; K="$2"; shift 2 ;;
+    --slots=*) K="${1#*=}"; shift ;;
+    --label) [ $# -ge 2 ] || die "--label needs text"; LABEL="$2"; shift 2 ;;
+    --label=*) LABEL="${1#*=}"; shift ;;
+    --run) RUN=1; shift ;;
+    --status) STATUS=1; shift ;;
+    --) shift; break ;;
+    *) break ;;
+  esac
+done
+case "$K" in ''|*[!0-9]*|0) die "--slots must be a positive number" ;; esac
+[ "$K" -gt "$N" ] && K="$N"
+
+now() { date +%s; }
+fmt_age() { # seconds -> 45s / 3m / 1h05m
+  local s=$1
+  if [ "$s" -lt 60 ]; then echo "${s}s"; elif [ "$s" -lt 3600 ]; then echo "$((s / 60))m"
+  else printf '%dh%02dm' $((s / 3600)) $((s % 3600 / 60)); fi
+}
+note_get() { sed -n "s/^$2=//p" "$1" 2>/dev/null | head -1; }
+slot_busy() { # <n>: true when some process holds slot n (probe, released at once)
+  local f="$DIR/slot-$1.lock"
+  [ -e "$f" ] || return 1
+  ( exec 7>>"$f"; flock -n 7 ) && return 1
+  return 0
+}
+holder_text() { # <n>: "label cwd args elapsed" from the owner note
+  local o="$DIR/slot-$1.owner" t s
+  t="$(note_get "$o" start)"
+  [ -n "$t" ] || { echo "unknown (just taken)"; return; }
+  t=$(( $(now) - t ))
+  s="$(note_get "$o" label) $(note_get "$o" cwd) $(note_get "$o" args) $(fmt_age "$t")"
+  [ "$t" -gt 1800 ] && s="$s [over 30 min]"
+  echo "$s"
+}
+holders() { # comma list of busy slots' holders
+  local i out=""
+  for i in $(seq 1 "$N"); do
+    slot_busy "$i" && out="${out:+$out, }$(holder_text "$i")"
+  done
+  echo "${out:-another waiting job}"
+}
+
+if [ "$STATUS" = 1 ]; then
+  for i in $(seq 1 "$N"); do
+    if slot_busy "$i"; then
+      o="$DIR/slot-$i.owner"
+      st="$(note_get "$o" start)"; age="just taken"; [ -n "$st" ] && age="$(fmt_age $(( $(now) - st )))"
+      echo "slot $i: held by $(note_get "$o" label), pid $(note_get "$o" pid), $(note_get "$o" cwd), $(note_get "$o" args), $age"
+    else echo "slot $i: free"; fi
+  done
+  q=0
+  for w in "$DIR"/wait-*; do
+    [ -f "$w" ] || continue
+    p="$(note_get "$w" pid)"
+    if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then q=$((q + 1)); else rm -f "$w"; fi
+  done
+  echo "queued: $q"
+  exit 0
+fi
+
+# What to run.
+if [ "$RUN" = 1 ]; then
+  [ $# -gt 0 ] || die "--run needs a command after --"
+  CMD=("$@")
+else
+  d="$PWD"
+  while [ ! -f "$d/gradlew" ] && [ "$d" != "/" ]; do d="$(dirname "$d")"; done
+  [ -f "$d/gradlew" ] || die "no gradlew in $PWD or a parent directory"
+  CMD=("$d/gradlew" "$@")
+fi
+
+# Nested under a build that already holds a slot: run directly.
+[ "${GRADLE_SLOT_HELD:-}" = 1 ] && exec "${CMD[@]}"
+
+mkdir -p "$DIR" || die "cannot create $DIR"
+top="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+[ -z "$LABEL" ] && LABEL="$(basename "${top:-$PWD}")"
+if [ "$RUN" = 1 ]; then ARGS="${CMD[*]}"; else ARGS="${CMD[*]:1}"; fi
+
+# Fixed fds: 8 = queue.lock, 10.. = slot locks.
+HELD=()  # slot numbers held
+WAITNOTE="$DIR/wait-$$"
+cleanup() {
+  local i
+  for i in "${HELD[@]:-}"; do [ -n "$i" ] && rm -f "$DIR/slot-$i.owner"; done
+  rm -f "$WAITNOTE"
+}
+trap cleanup EXIT
+CHILD=""
+fwd() { [ -n "$CHILD" ] && kill -TERM "$CHILD" 2>/dev/null; }  # INT is passed on as TERM: an async child ignores INT
+
+trap 'exit 130' INT       # while queued: run the EXIT cleanup, then leave
+trap 'exit 143' TERM HUP
+exec 7<&0                 # the child gets our stdin back (a background child would get /dev/null)
+exec 8>>"$DIR/queue.lock"
+START="$(now)"; waited=0
+announce() { # once, on the first wait
+  [ "$waited" = 1 ] && return
+  waited=1
+  printf 'pid=%s\nlabel=%s\ncwd=%s\n' "$$" "$LABEL" "$PWD" > "$WAITNOTE"
+  echo "waiting for a Gradle slot (held by: $(holders))" >&2
+}
+if ! flock -n 8; then
+  announce
+  # Wait in 1 s slices: bash runs a trap only between commands, so a signal ends the wait within 1 s.
+  until flock -w 1 8; do :; done
+fi
+while [ "${#HELD[@]}" -lt "$K" ]; do
+  for i in $(seq 1 "$N"); do
+    [ "${#HELD[@]}" -ge "$K" ] && break
+    case " ${HELD[*]:-} " in *" $i "*) continue ;; esac
+    eval "exec $((9 + i))>>\"\$DIR/slot-$i.lock\""
+    if flock -n $((9 + i)); then HELD+=("$i"); else eval "exec $((9 + i))>&-"; fi
+  done
+  [ "${#HELD[@]}" -ge "$K" ] && break
+  announce
+  sleep "$POLL"
+done
+for i in "${HELD[@]}"; do
+  printf 'pid=%s\nlabel=%s\ncwd=%s\ntop=%s\nargs=%s\nstart=%s\n' \
+    "$$" "$LABEL" "$PWD" "${top:-$(basename "$PWD")}" "$ARGS" "$(now)" > "$DIR/slot-$i.owner"
+done
+rm -f "$WAITNOTE"
+flock -u 8; exec 8>&-
+[ "$waited" = 1 ] && echo "got Gradle slot ${HELD[*]} after $(( $(now) - START ))s" >&2
+
+# The child gets no lock fd, so a daemon it spawns cannot inherit a slot.
+closers="0<&7 7<&- 8>&-"
+for i in $(seq 1 "$N"); do closers="$closers $((9 + i))>&-"; done
+export GRADLE_SLOT_HELD=1
+trap fwd INT TERM HUP   # only now: from here a signal is passed to the child
+eval '"${CMD[@]}" '"$closers"' &'
+CHILD=$!
+rc=0
+while :; do
+  wait "$CHILD"; rc=$?
+  kill -0 "$CHILD" 2>/dev/null || break
+done
+exit "$rc"
