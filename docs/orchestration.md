@@ -119,6 +119,16 @@ with `pgrep` or with `grep -q` plus `sleep` (`pgrep -f` matches the loop's own c
 ends); `hooks/pkill-gate.py` denies `pkill -f` and `pgrep -f` patterns that match their own shell. Wait with
 `run_in_background` or a foreground `timeout: 600000` instead.
 
+`hooks/gradle-gate.py` is a PreToolUse hook on `Bash` for every session, main and subagents alike:
+it denies a bare `./gradlew` build and sends it to `bin/gradle-slot`, a flock ledger of a few
+machine-wide build slots (3 by default). It exists because on 2026-12-03 about six builds from
+parallel sessions' worktrees ran at once on the 32-core build host (load 42 to 53, swap full,
+each asking for 12 workers and 6 GB of heap), a small compile took about 10 minutes, and a worker
+killed its own "stuck" compile. The main session's post-merge builds compete as much as workers'
+do, so it is gated too. `--version`, `--help` and `--status` pass; `--stop` is denied everywhere,
+because it kills every session's daemons mid-build. A waiter queues with no time limit: builds
+are short, unlike device leases, so there is no BLOCKED rule.
+
 ## Why there is no lead
 
 From 2026-11-10 to 2026-11-23 an Opus `lead` agent sat between the main session and the fixers:

@@ -46,11 +46,29 @@ report).
    Say in the merge what you read.
    When the base branch has moved since the worker's base, merge it into the worker's branch in
    its worktree (`git -C <worktree> merge <current branch>`) before the project's merge gate.
-5. After merging, run the project's build and its full unit suite once per round into a log
+5. After merging, run the project's build and its full unit suite once per round into a log,
+   through the Gradle slot ledger with `run_in_background` (a suite script as `gradle-slot --run
+   --slots 2 -- <script>`; see "Gradle slots")
    (workers run only the test classes they touched; the review names missing tests); have Explore
    report only the failures. Then remove the worktree and branch (`/wrap-up` does this at session end).
 - Stay on the branch a shared main checkout is on, and address other worktrees with `git -C
   <path>` in background chains.
+
+# Gradle slots
+
+`gradle-slot <gradle args>` stands in for `./gradlew`: it holds one of a few machine-wide slots
+(3 by default; `$GRADLE_SLOTS` or `~/.config/gradle-slots/slots`) while the build runs, so
+parallel sessions and workers stop starving each other of cores and heap. `hooks/gradle-gate.py`
+sends a bare `./gradlew` back to it. Daemons stay warm; the ledger counts builds, not daemons.
+- Queued time counts toward the Bash tool's 10-minute limit: builds and suites that may queue run
+  with `run_in_background`.
+- A worker reporting a stuck build is answered from `gradle-slot --status` (holders, their
+  worktrees, how long they have held), not by killing anything.
+- Scripts that call `./gradlew` themselves bypass the hook: run them under `gradle-slot --run`,
+  or have the project script call `gradle-slot`. Builds started by hand outside it are not
+  counted.
+- `workers.max` and `-Xmx` stay in each project's `gradle.properties`; with N slots, keep
+  N x `workers.max` near the core count.
 
 # Codex jobs
 

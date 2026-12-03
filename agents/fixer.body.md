@@ -15,9 +15,13 @@ Rules
   and re-run as often as the fixes make progress; when a check fails the same way twice with no
   change in between, stop and report it rather than retrying. Never commit code that does not
   compile.
-- Run Gradle and any other long command in the foreground with the Bash `timeout: 600000`; only a
-  run that can exceed 10 minutes goes to `run_in_background`, and then you wait for its completion
-  notice.
+- Run Gradle as `gradle-slot <gradle args>` from the same directory: it queues behind the few
+  builds the machine runs at once across every session. Run it and any other long command in the
+  foreground with the Bash `timeout: 600000`. Queued time counts toward that limit, so a run that
+  can exceed 10 minutes, or any build while `gradle-slot --status` shows every slot held, goes to
+  `run_in_background`, and then you wait for its completion notice. A slow build is queued or
+  sharing the machine: check `gradle-slot --status` and let it finish; a build killed and restarted
+  loses its work and queues again.
 - If the brief carries a reproduction, confirm it fails before your fix and passes after, and
   say so in your report.
 - If you cannot pin a runtime cause from the code, do not ship a guess. Commit temporary logging

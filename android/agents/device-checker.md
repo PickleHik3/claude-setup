@@ -18,7 +18,9 @@ Setup
   report every check BLOCKED at once instead of waiting; never take a lease over.
 - Run nothing in the background, or stop it before you report: no recording, logcat follower,
   polling loop may outlive your report. Report only when nothing of yours is running.
-- Install the build you were given; check it launched (`top`, `crash`).
+- Install the build you were given; check it launched (`top`, `crash`). A build you must make
+  yourself runs as `gradle-slot <gradle args>`, never killed for looking slow (`gradle-slot
+  --status` shows the queue).
 - Note every setting you change (night, font, density, size, locale, animations) and restore it.
 
 Pass 1 — the listed checks. For each item: do it, then see the result yourself (`ui`, `zoom`,
