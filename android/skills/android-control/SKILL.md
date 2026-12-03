@@ -51,7 +51,7 @@ next to the emulator panicked the host kernel twice. Use an emulator instead.
 Every agent shares one adb server on port 5037. `ad` clears `ANDROID_ADB_SERVER_PORT`; keep
 it unset when calling `adb` or Gradle yourself, so all agents see the same
 devices. Raw adb goes through `$A -s X adb ...`. To put a build on an emulator, Gradle can
-install it directly (`ANDROID_SERIAL=$($A -s X serial) ./gradlew installDebug`). For a named
+install it directly (`ANDROID_SERIAL=$($A -s X serial) gradle-slot installDebug`). For a named
 target, build the APK and hand it to `$A -s X install`, which uses the device-drops route
 (section 5); Gradle's install pushes over the Tailscale link.
 
