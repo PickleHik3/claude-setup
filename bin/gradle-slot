@@ -115,6 +115,9 @@ trap cleanup EXIT
 CHILD=""
 fwd() { [ -n "$CHILD" ] && kill -TERM "$CHILD" 2>/dev/null; }  # INT is passed on as TERM: an async child ignores INT
 
+trap 'exit 130' INT       # while queued: run the EXIT cleanup, then leave
+trap 'exit 143' TERM HUP
+exec 7<&0                 # the child gets our stdin back (a background child would get /dev/null)
 exec 8>>"$DIR/queue.lock"
 START="$(now)"; waited=0
 announce() { # once, on the first wait
@@ -123,7 +126,11 @@ announce() { # once, on the first wait
   printf 'pid=%s\nlabel=%s\ncwd=%s\n' "$$" "$LABEL" "$PWD" > "$WAITNOTE"
   echo "waiting for a Gradle slot (held by: $(holders))" >&2
 }
-if ! flock -n 8; then announce; flock 8; fi
+if ! flock -n 8; then
+  announce
+  # Wait in 1 s slices: bash runs a trap only between commands, so a signal ends the wait within 1 s.
+  until flock -w 1 8; do :; done
+fi
 while [ "${#HELD[@]}" -lt "$K" ]; do
   for i in $(seq 1 "$N"); do
     [ "${#HELD[@]}" -ge "$K" ] && break
@@ -144,10 +151,10 @@ flock -u 8; exec 8>&-
 [ "$waited" = 1 ] && echo "got Gradle slot ${HELD[*]} after $(( $(now) - START ))s" >&2
 
 # The child gets no lock fd, so a daemon it spawns cannot inherit a slot.
-closers="8>&-"
+closers="0<&7 7<&- 8>&-"
 for i in $(seq 1 "$N"); do closers="$closers $((9 + i))>&-"; done
 export GRADLE_SLOT_HELD=1
-trap fwd INT TERM HUP   # only now: while queued, a signal ends the wrapper at once
+trap fwd INT TERM HUP   # only now: from here a signal is passed to the child
 eval '"${CMD[@]}" '"$closers"' &'
 CHILD=$!
 rc=0

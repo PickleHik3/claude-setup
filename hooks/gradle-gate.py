@@ -76,12 +76,50 @@ def strip_comments(command):
     return "".join(out)
 
 
+MASK = {" ": "\x01", "\t": "\x02", ";": "\x03", "&": "\x04", "|": "\x05", "(": "\x06", ")": "\x07",
+        "\n": "\x08", ">": "\x0b", "<": "\x0c"}
+UNMASK = {v: k for k, v in MASK.items()}
+# Redirections (`2>&1`, `> f`, `>>f`, `&>f`, `< f`, `<<EOF`): not arguments of the command.
+REDIRS = [re.compile(r"(?<![^\s;&|()])\d*[<>]+&\d+-?"),
+          re.compile(r"(?<![^\s;&|()])&>>?\s*[^\s;&|()]+"),
+          re.compile(r"(?<![^\s;&|()])\d*>>?\|?\s*[^\s;&|()]+"),
+          re.compile(r"(?<![^\s;&|()])\d*<+\s*[^\s;&|()]+")]
+
+
+def mask_quotes(command):
+    """Hide spaces and operators inside quotes, so a quoted value stays one word."""
+    out, quote, i = [], None, 0
+    while i < len(command):
+        c = command[i]
+        if quote:
+            if c == "\\" and quote == '"' and i + 1 < len(command):
+                out.append(c)
+                i += 1
+                c = command[i]
+            elif c == quote:
+                quote = None
+            out.append(MASK.get(c, c) if c != quote and quote else c)
+        else:
+            if c == "\\" and i + 1 < len(command):
+                out.append(c)
+                i += 1
+                c = command[i]
+            elif c in "'\"":
+                quote = c
+            out.append(c)
+        i += 1
+    return "".join(out)
+
+
 def tokenize(command):
-    """Raw tokens: quotes are kept, so a quoted `;` is not mistaken for a separator."""
-    lex = shlex.shlex(strip_comments(strip_heredocs(command)).replace("\n", " ; "), posix=False, punctuation_chars=";&|()")
+    """Tokens with quotes kept; a quoted word with spaces or operators stays one token."""
+    text = mask_quotes(strip_comments(strip_heredocs(command)))
+    for r in REDIRS:
+        text = r.sub(" ", text)
+    lex = shlex.shlex(text.replace("\n", " ; "), posix=False, punctuation_chars=";&|()")
     lex.whitespace_split = True
     lex.commenters = ""
-    return list(lex)
+    return ["".join(UNMASK.get(ch, ch) for ch in t) for t in lex]
 
 
 def unquote(t):
@@ -122,6 +160,10 @@ def scan(command, found):
         if base in LEADERS:
             i += 1
             continue
+        if base == "command" and i + 1 < len(tokens) and unquote(tokens[i + 1]) in ("-v", "-V"):
+            starts = False  # a lookup, not a run
+            i += 1
+            continue
         if base in WRAPPERS:
             wrapping = True
             i += 1
@@ -139,7 +181,7 @@ def scan(command, found):
                 judge(args[args.index(plain[0]) + 1:], found)
         elif base == "gradlew":
             judge(args, found)
-        elif base == "gradle-slot" and "--stop" in args:
+        elif base in ("gradle-slot", "gradle") and "--stop" in args:
             found.add("stop")
         i += 1
 

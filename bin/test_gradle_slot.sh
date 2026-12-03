@@ -10,6 +10,7 @@ mkdir -p "$T/proj/sub" "$T/home"
 cat > "$T/proj/gradlew" <<'EOS'
 #!/bin/sh
 echo "$PWD|$*" >> "$FAKE_LOG"
+[ -n "$FAKE_PIDFILE" ] && echo $$ > "$FAKE_PIDFILE"
 [ -n "$FAKE_SLEEP" ] && sleep "$FAKE_SLEEP"
 exit "${FAKE_RC:-0}"
 EOS
@@ -59,9 +60,10 @@ wait "$pa" "$pb"
 
 # SIGKILL frees the slot.
 export GRADLE_SLOTS=1
-FAKE_SLEEP=30 "$GS" --label doomed hang & pk=$!
+FAKE_PIDFILE="$T/fakepid" FAKE_SLEEP=30 "$GS" --label doomed hang & pk=$!
 waitfor "$T/locks/slot-1.owner" doomed
 kill -9 "$pk"; wait "$pk" 2>/dev/null
+kill "$(cat "$T/fakepid")" 2>/dev/null
 "$GS" --status > "$T/st"
 check "SIGKILL frees the slot" 'grep -q "slot 1: free" "$T/st"'
 "$GS" afterkill 2> "$T/err4"
@@ -82,6 +84,19 @@ check "--run holds a slot" 'grep -q "slot 1: held by runner" "$T/st"'
 wait "$pr"
 "$GS" --run -- sh -c 'echo "$GRADLE_SLOT_HELD" > "$0"' "$T/held"
 check "--run sets GRADLE_SLOT_HELD for the child" '[ "$(cat $T/held)" = 1 ]'
+
+# stdin reaches the child.
+out=$(printf 'y\n' | "$GS" --run -- bash -c 'read x; echo got=$x')
+check "stdin reaches the child" '[ "$out" = got=y ]'
+
+# A signal while queued cleans up promptly.
+FAKE_SLEEP=3 "$GS" --label holder h & ph=$!
+waitfor "$T/locks/slot-1.owner" holder
+"$GS" queued-one 2>/dev/null & pq=$!
+waitfor "$T/locks/wait-$pq" pid
+kill -TERM "$pq"; sleep 1.5
+check "TERM while queued removes the wait note" '[ ! -e "$T/locks/wait-$pq" ]'
+wait "$pq" 2>/dev/null; wait "$ph"
 
 [ $fail = 0 ] && echo "all passed"
 exit $fail
