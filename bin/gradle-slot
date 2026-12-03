@@ -140,7 +140,12 @@ while [ "${#HELD[@]}" -lt "$K" ]; do
     [ "${#HELD[@]}" -ge "$K" ] && break
     case " ${HELD[*]:-} " in *" $i "*) continue ;; esac
     eval "exec $((9 + i))>>\"\$DIR/slot-$i.lock\""
-    if flock -n $((9 + i)); then HELD+=("$i"); else eval "exec $((9 + i))>&-"; fi
+    if flock -n $((9 + i)); then
+      HELD+=("$i")
+      # A job that needs more slots says so while it waits for the rest.
+      [ "${#HELD[@]}" -lt "$K" ] && printf 'pid=%s\nlabel=%s\ncwd=%s\nargs=%s\nstart=%s\n' \
+        "$$" "$LABEL" "$PWD" "(reserved, waiting for $K slots) $ARGS" "$(now)" > "$DIR/slot-$i.owner"
+    else eval "exec $((9 + i))>&-"; fi
   done
   [ "${#HELD[@]}" -ge "$K" ] && break
   announce
