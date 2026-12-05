@@ -2,7 +2,7 @@
 // The skill calls `show` once per round with that round's visuals and `close` when the grilling
 // ends; a grill prompt opens the pane, which places it at any width because the person asked.
 import { atom, read, update } from 'claude-code'
-import type { Register } from 'claude-code'
+import type { EngineInterface as Api, Register } from 'claude-code'
 
 import type { Visual } from '../types'
 
@@ -15,6 +15,66 @@ const GRILL_PROMPT = /(^|\s)\/?grill/i
 
 type ShowInput = {
   visuals?: { question?: string; title?: string; text?: string; png?: string }[]
+}
+
+// Claude Code refuses a PNG sent as bytes past 2 MiB, and the whole render with it.
+const BYTES_MAX = 2_000_000
+const SHRINK_WIDTHS = [1600, 1200, 900, 600, 400]
+
+/** The picture as base64, shrunk with ImageMagick into the temp folder when it is over BYTES_MAX. */
+async function pictureBytes($: Api, path: string): Promise<{ base64: string } | { problem: string }> {
+  try {
+    const st = await $.fs.stat(path)
+    let src = path
+    if (st.size > BYTES_MAX) {
+      const tmp = (await $.env.get('TMPDIR')) ?? '/tmp'
+      const tag = `${hash(path)}-${st.size}-${Math.round(st.mtimeMs)}`
+      src = ''
+      for (const w of SHRINK_WIDTHS) {
+        // Copies are named by the source's path, size and time, so a picture shown again reuses
+        // its copy, and one saved again at the same path gets a new one.
+        const out = `${tmp}/grill-view-${tag}-w${w}.png`
+        const made = await sizeOf($, out)
+        if (made === undefined) {
+          const run = await $.process.run(['magick', path, '-resize', `${w}x${w}>`, out])
+          if (run.exitCode !== 0) break
+        }
+        if ((made ?? (await sizeOf($, out)) ?? Infinity) <= BYTES_MAX) {
+          src = out
+          break
+        }
+        await $.process.run(['rm', '-f', '--', out])
+      }
+      if (!src) return { problem: 'over 2 MB and ImageMagick could not shrink it' }
+    }
+
+    return { base64: (await $.fs.read(src, { as: 'bytes' })).base64 }
+  } catch (err) {
+    return { problem: `unreadable (${String(err)})` }
+  }
+}
+
+async function sizeOf($: Api, path: string): Promise<number | undefined> {
+  try {
+    return (await $.fs.stat(path)).size
+  } catch {
+    return undefined
+  }
+}
+
+function hash(text: string): string {
+  let h = 5381
+  for (let i = 0; i < text.length; i++) h = ((h << 5) + h + text.charCodeAt(i)) >>> 0
+  return h.toString(36)
+}
+
+/** Inside herdr-core, Claude Code's startup image check fails: say how to turn pictures on. */
+async function hcHint($: Api): Promise<string> {
+  const inHc = (await $.env.get('HC_TERMINAL_SOCKET')) ?? (await $.env.get('HC_TERMINAL_ID'))
+  const forced = await $.env.get('CLAUDE_CODE_FORCE_TERMINAL_IMAGES')
+  return inHc && !forced
+    ? ' This session runs inside herdr-core without CLAUDE_CODE_FORCE_TERMINAL_IMAGES=1; a Claude Code started from a new hc shell has it.'
+    : ''
 }
 
 export const register: Register = on => {
@@ -82,30 +142,32 @@ export const register: Register = on => {
   on('tool.run', { tool: 'mcp__grill-view__show' }, async ($, e) => {
     const input = e as unknown as ShowInput
     const visuals: Visual[] = []
-    const unread: string[] = []
+    const problems: string[] = []
     for (const v of input.visuals ?? []) {
       let png: string | undefined
       if (v.png) {
-        try {
-          png = (await $.fs.read(v.png, { as: 'bytes' })).base64
-        } catch {
-          unread.push(v.png)
-        }
+        const got = await pictureBytes($, v.png)
+        if ('base64' in got) png = got.base64
+        else problems.push(`${v.png}: ${got.problem}`)
       }
       visuals.push({ question: v.question ?? '?', title: v.title ?? '', text: v.text ?? '', png })
     }
     await update($, view, () => ({ visuals }))
     const opened = await $.ui.open({ id: PANE, title: TITLE })
-    const lines = [opened.isPlaced ? 'Shown in the pane.' : 'Stored; the pane is not placed yet (/grill-view opens it).']
-    if (unread.length) lines.push(`Could not read: ${unread.join(', ')}.`)
+    if (!opened.isPlaced) return { result: 'Not shown: the pane is not placed yet (/grill-view opens it).' }
+    const lines = ['Shown in the pane.']
+    if (problems.length) lines.push(`Pictures left out: ${problems.join('; ')}.`)
 
     // Whether pictures draw: re-blitting a mounted Image is denied where it draws its alt.
+    // (A byte source is sent again whenever its box changes, so a resize needs nothing here.)
     const first = visuals.findIndex(v => v.png)
     const firstPng = visuals[first]?.png
-    if (opened.isPlaced && firstPng) {
+    if (firstPng) {
       await $.clock.sleep(300)
       const res = await $.ui.blit({ requestId: PANE, key: `pic-${first}`, source: { png: firstPng } })
-      lines.push(res.deny ? `Pictures do not draw here (${res.deny}); send text only.` : 'Pictures draw here.')
+      if (!res.deny) lines.push('Pictures draw here.')
+      else if (/alt/i.test(res.deny)) lines.push(`Pictures not shown: they do not draw here, so don't say a picture was shown; send text only.${await hcHint($)}`)
+      else lines.push(`Picture state unknown (${res.deny}).`)
     }
 
     return { result: lines.join(' ') }

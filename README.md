@@ -35,6 +35,7 @@ Start with [docs/orchestration.md](docs/orchestration.md).
 | `skills/wrap-up/` | `/wrap-up`: land or park a session's branches and remove its worktrees |
 | `skills/grilling/`, `grill-me/`, `grill-with-docs/` | Fork of mattpocock's grilling: AskUserQuestion rounds, with a visual beside each question that needs one |
 | `mods/grill-view/` | The pane those visuals draw in (a Claude Code mod), installed from this repo as a local marketplace |
+| `fish/claude-images.fish` | Sets `CLAUDE_CODE_FORCE_TERMINAL_IMAGES=1` in herdr-core shells, where Claude Code's image check fails though the clients draw pictures |
 | `bin/agent-tidy`, `systemd/agent-tidy.*` | Daily cleanup of merged agent worktrees (dry run unless `--apply`; timer off by default) |
 | `android/` | Optional module, see below |
 
@@ -50,7 +51,7 @@ several profiles, run it once per profile (`CLAUDE_CONFIG_DIR=~/.claude_x ./inst
 Claude session that variable is already set to the session's own profile, so name `~/.claude`
 explicitly too), or link each profile's `agents`, `skills`, `rules` and
 `CLAUDE.md` to one of them and merge the settings below by hand. It is safe to re-run and touches
-only the config directory, `~/.local/bin`, `~/.config/systemd/user` and `~/.config/ad`. Files are symlinked into place; a real file already at a target is moved aside to
+only the config directory, `~/.local/bin`, `~/.config/systemd/user`, `~/.config/fish/conf.d` and `~/.config/ad`. Files are symlinked into place; a real file already at a target is moved aside to
 `<name>.bak`. It also merges these into `~/.claude/settings.json` (the old file is kept as
 `settings.json.bak`, every other key is preserved): `CLAUDE_CODE_SUBAGENT_MODEL=sonnet`,
 `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=2` (main, fixer, Explore), the model-gate hook with `onFailure: block`,

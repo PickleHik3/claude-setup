@@ -3,7 +3,8 @@
 #   ./install.sh [--android]
 # The config directory is $CLAUDE_CONFIG_DIR when set, else ~/.claude. Run it once per profile:
 #   CLAUDE_CONFIG_DIR=~/.claude_work ./install.sh
-# Touches only that directory, ~/.local/bin, ~/.config/systemd/user and ~/.config/ad.
+# Touches only that directory, ~/.local/bin, ~/.config/systemd/user, ~/.config/fish/conf.d and
+# ~/.config/ad.
 # Existing real files are moved aside to <name>.bak before a link replaces them.
 # CLAUDE_SETUP_NO_SYSTEM=1 skips the plugin install and systemctl (for testing).
 set -euo pipefail
@@ -49,6 +50,8 @@ link hooks/pkill-gate.py "$CLAUDE/hooks/pkill-gate.py"
 link hooks/wait-loop-gate.py "$CLAUDE/hooks/wait-loop-gate.py"
 link hooks/gradle-gate.py "$CLAUDE/hooks/gradle-gate.py"
 link bin/gradle-slot "$HOME/.local/bin/gradle-slot"
+# Pictures on for Claude Code inside herdr-core terminals (fish/claude-images.fish).
+link fish/claude-images.fish "$HOME/.config/fish/conf.d/50-claude-images.fish"
 link hooks/review-gate.py "$CLAUDE/hooks/review-gate.py"
 link systemd/agent-tidy.service "$UNITS/agent-tidy.service"
 link systemd/agent-tidy.timer "$UNITS/agent-tidy.timer"
