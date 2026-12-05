@@ -36,6 +36,9 @@ link agents/Explore.md "$CLAUDE/agents/Explore.md"
 link hooks/model-gate.py "$CLAUDE/hooks/model-gate.py"
 link skills/wrap-up "$CLAUDE/skills/wrap-up"
 link skills/delegating "$CLAUDE/skills/delegating"
+link skills/grilling "$CLAUDE/skills/grilling"
+link skills/grill-me "$CLAUDE/skills/grill-me"
+link skills/grill-with-docs "$CLAUDE/skills/grill-with-docs"
 link bin/agent-tidy "$HOME/.local/bin/agent-tidy"
 link bin/cc-usage "$HOME/.local/bin/cc-usage"
 link bin/cx "$HOME/.local/bin/cx"
@@ -146,6 +149,10 @@ if not any("claude-memory-link" in h.get("command", "") for entry in starts for 
 # scripted reproduction; keep it for "diagnose" by hand. An existing choice is kept.
 data.setdefault("skillOverrides", {}).setdefault(
     "mattpocock-skills:diagnosing-bugs", "user-invocable-only")
+# skills/grilling, grill-me and grill-with-docs fork mattpocock's three; his stay off so the two
+# sets never compete to trigger.
+for name in ("grilling", "grill-me", "grill-with-docs"):
+    data["skillOverrides"]["mattpocock-skills:" + name] = "off"
 with open(path, "w") as f:
     json.dump(data, f, indent=2)
     f.write("\n")
@@ -173,6 +180,16 @@ if [ "${CLAUDE_SETUP_NO_SYSTEM:-}" != 1 ]; then
       echo "plugin mattpocock-skills already installed"
     else
       claude plugin install "$PLUGIN" || echo "plugin install failed: run  claude plugin install $PLUGIN"
+    fi
+    # grill-view (mods/grill-view), the grilling skills' pane. This repo is a folder marketplace,
+    # so the plugin is read from mods/grill-view itself, not from an installed copy.
+    if ! claude plugin marketplace list 2>/dev/null | grep -q "claude-setup"; then
+      claude plugin marketplace add "$R" || echo "marketplace add failed: run  claude plugin marketplace add $R"
+    fi
+    if claude plugin list 2>/dev/null | grep -q "grill-view"; then
+      echo "plugin grill-view already installed"
+    else
+      claude plugin install grill-view@claude-setup || echo "plugin install failed: run  claude plugin install grill-view@claude-setup"
     fi
   else
     echo "claude not on PATH: later run  claude plugin install $PLUGIN"

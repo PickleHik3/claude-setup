@@ -1,0 +1,7 @@
+{
+  "name": "grill-view",
+  "version": "0.2.0",
+  "description": "A pane beside the chat that shows the visuals of the current grilling round",
+  "license": "MIT",
+  "types": "./types/index.d.ts"
+}

@@ -54,8 +54,3 @@ rules hold even when it is not loaded:
 
 - For a visual change, look at the result yourself before calling it done; a checker's "passed" is
   a claim. Before/after comparisons are for changes whose look is the point, not every tweak.
-
-# Asking and showing
-
-- Grilling (`grilling`, `grill-me`, `grill-with-docs`) asks through AskUserQuestion: one question
-  per decision, the recommended option first marked "(Recommended)", a `preview` for mockups.
