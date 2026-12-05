@@ -17,6 +17,12 @@ type ShowInput = {
   visuals?: { question?: string; title?: string; text?: string; png?: string }[]
 }
 
+// Above the question dialog the terminal draws 12 rows, a line counting one more per 40 columns.
+const STRIP_ROWS = 12
+const rowsOf = (line: string) => 1 + Math.floor(Math.max(0, [...line].length - 1) / 40)
+// Where each surface seated the pane, from its last draw.
+const placement = new Map<string, string>()
+
 // Claude Code refuses a PNG sent as bytes past 2 MiB, and the whole render with it.
 const BYTES_MAX = 2_000_000
 const SHRINK_WIDTHS = [1600, 1200, 900, 600, 400]
@@ -182,6 +188,7 @@ export const register: Register = on => {
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Text, Image } = $.ui.resolve(e)
+    placement.set(e.surface, e.props.placement)
     const v = await read($, view)
     const cols = Math.max(20, Math.min(100, (e.viewport?.columns ?? 60) - 2))
     if (!v || v.visuals.length === 0) return <Text dimColor>Waiting for the first question…</Text>
@@ -206,6 +213,49 @@ export const register: Register = on => {
             {!vis.png && vis.text === '' && <Text dimColor>{vis.question}: no visual</Text>}
           </Box>
         ))}
+      </Box>
+    )
+  })
+
+  // A pane seated inline above the prompt is covered by the question dialog, so the visuals of
+  // the questions in the dialog are drawn above it too, in the rows the terminal allows there.
+  on('ui.render', { component: 'AskUserQuestion' }, async ($, e, next) => {
+    if (placement.get(e.surface) === 'dock') return next(e)
+    const v = await read($, view)
+    const asked = new Set(
+      (e.props.questions as { header?: string }[]).map(q => /^Q\d+/.exec(q.header ?? '')?.[0]).filter(Boolean),
+    )
+    const shown = (v?.visuals ?? []).filter(vis => asked.has(vis.question) && (vis.text !== '' || vis.png))
+    if (shown.length === 0) return next(e)
+
+    const lines: { text: string; bold?: boolean; dim?: boolean }[] = []
+    for (const vis of shown) {
+      lines.push({ text: `${vis.question} · ${vis.title}`, bold: true })
+      if (vis.png && vis.text === '') lines.push({ text: '(picture in the pane)', dim: true })
+      for (const line of vis.text.split('\n')) lines.push({ text: line })
+    }
+    const fitted: typeof lines = []
+    let rows = 0
+    for (const [i, line] of lines.entries()) {
+      const cost = rowsOf(line.text)
+      const reserve = i < lines.length - 1 ? 1 : 0
+      if (rows + cost + reserve > STRIP_ROWS) {
+        fitted.push({ text: `… ${lines.length - i} more lines in the pane`, dim: true })
+        break
+      }
+      fitted.push(line)
+      rows += cost
+    }
+    const { Box, Text } = $.ui.resolve(e)
+
+    return (
+      <Box flexDirection="column">
+        {fitted.map(line => (
+          <Text bold={line.bold} dimColor={line.dim}>
+            {line.text === '' ? ' ' : line.text}
+          </Text>
+        ))}
+        {await next(e)}
       </Box>
     )
   })

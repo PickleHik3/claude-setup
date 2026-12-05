@@ -28,7 +28,7 @@ A **visual** shows what words cannot: a layout, a flow, a structure, options sid
 
 Before each AskUserQuestion call, push that call's visuals with `mcp__grill-view__show`, one entry per question in the call:
 
-- `text`: monospace Unicode (box drawing, tables, ASCII mockups), at most 60 columns wide so it fits a phone.
+- `text`: monospace Unicode (box drawing, tables, ASCII mockups), at most 40 columns wide so it fits a phone and the strip drawn above the question dialog on narrow screens.
 - `png`: an absolute path, for what text cannot show (a screen, a mockup in colour, a photo, a chart), until a `show` result says pictures do not draw here; text only after that. Diagrams stay text. Render an SVG to the scratchpad with `rsvg-convert`.
 - A question without a visual still gets an entry, with only `question` and `title`: the pane then says "Q4: no visual" in place of the previous round's picture.
 
