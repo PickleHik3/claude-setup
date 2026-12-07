@@ -74,10 +74,10 @@ rcmd() { local n="$1"; shift; rrun "$(target_field "$n" via)" "$@"; }   # <targe
 rdevices() { RTIMEOUT=8 rcmd "$1" bash -c '"$0" connect "$1" >/dev/null 2>&1; "$0" devices' "$(rbin "$1")" "$(rserial "$1")" </dev/null; }   # never reads stdin: a piped script must reach the command
 rstate() { local out; out="$(rdevices "$1" 2>/dev/null)" || return 1; awk -v s="$(rserial "$1")" '$1==s {print $2; exit}' <<<"$out"; }   # adb state, empty when absent; fails when unreachable
 rslot_up() { [ "$(rstate "$1")" = device ]; }
-rslot_start() { # <target>: boot its emulator unless it is up; returns 10 when it already was, 0 after a real start
+rslot_start() { # <target>: boot its emulator unless it is up; 10 = it already was, 0 = started, 1 = the script failed
   rslot_up "$1" && { echo "$1 is already running" >&2; return 10; }
   echo "ad: starting $1 on $(target_field "$1" via)" >&2
-  rcmd "$1" bash "$(target_field "$1" start)" </dev/null || die "$1: its start script failed"
+  rcmd "$1" bash "$(target_field "$1" start)" </dev/null || return 1   # 1: the script failed, maybe after launching
 }
 rslot_boot_wait() { # <target>: wait up to 3 min for sys.boot_completed
   local b end=$((SECONDS + 180))   # wall clock, probes included
@@ -88,7 +88,7 @@ rslot_boot_wait() { # <target>: wait up to 3 min for sys.boot_completed
   done
   die "$1 did not finish booting within 3 minutes"
 }
-rslot_stop() { rcmd "$1" bash "$(target_field "$1" stop)" </dev/null; }   # callers die with "<target>: its stop script failed" when they must
+rslot_stop() { RTIMEOUT=180 rcmd "$1" bash "$(target_field "$1" stop)" </dev/null; }   # bounded: a hung stop cannot hold its slot forever   # callers die with "<target>: its stop script failed" when they must
 
 # Local emulator slots. `emu` is AVD tl16 (writable, keeps installs and settings between boots).
 # emu2 is a -read-only copy of AVD tl16b, so it can run beside emu; it loses installs
@@ -202,7 +202,8 @@ lease_write() { # <key> <expires> <purpose> <started_emu>   (call under lease_lo
   mkdir -p "$LEASES"
   printf 'owner=%s\npurpose=%s\nexpires=%s\nstarted_emu=%s\nsince=%s\n' \
     "$OWNER" "$3" "$2" "${4:-0}" "$since" > "$(lease_file "$1").tmp"
-  [ -z "${LEASE_TOKEN:-}" ] || echo "token=$LEASE_TOKEN" >> "$(lease_file "$1").tmp"
+  local tok="${LEASE_TOKEN:-$(lease_get "$1" token)}"   # a running reserved stop keeps its token through lease_touch
+  [ -z "$tok" ] || echo "token=$tok" >> "$(lease_file "$1").tmp"
   mv "$(lease_file "$1").tmp" "$(lease_file "$1")"
 }
 lease_try() { # <key> <minutes> <purpose>: take or extend; exit 3 when someone else holds it
@@ -543,9 +544,10 @@ case "$cmd" in
       start)
              if is_rslot "$SLOT"; then   # remote: no memory check or ANR loop here, that is local
                rc=0; rslot_start "$SLOT" || rc=$?
-               if [ $rc = 0 ]; then   # a real start: this lease owns stopping it, even if the boot wait fails
+               if [ $rc != 10 ]; then   # the script ran: this lease owns stopping it, even if it or the boot wait failed
                  lease_locked lease_write "$SLOT" "$(lease_get "$SLOT" expires)" "$(lease_get "$SLOT" purpose)" 1
                fi
+               [ $rc = 1 ] && die "$SLOT: its start script failed (release the lease to stop anything it launched)"
                rslot_boot_wait "$SLOT"   # also when it was already up: wait for sys.boot_completed
                exit 0
              fi
