@@ -73,7 +73,8 @@ sends a bare `./gradlew` back to it. Daemons stay warm; the ledger counts builds
 # Codex jobs
 
 `cx` hands a job to the Codex CLI with a standard brief. Each prints its report path; exit 0 ok,
-75 Codex usage limit (it prints the window, the reset time and the fallback), 1 other failure.
+75 usage limit (it prints the window, the reset time and the fallback; for `cx review`, every
+reviewer is out), 1 other failure.
 `cx limits` shows the 5-hour and 7-day use; a job does not start at 98% or more.
 - **Review**: `cx review <worktree> --base <current branch> [--brief FILE]`, in the background.
   It reads the diff for what a compile and the tests miss, and never builds (the gradle daemon is

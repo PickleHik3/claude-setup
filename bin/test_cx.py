@@ -318,6 +318,8 @@ class T(unittest.TestCase):
         argv = json.loads(argv)
         self.assertIn("--no-session-persistence", argv)
         self.assertNotIn("Bash(git:*)", argv)
+        self.assertIn("--restricted", argv)
+        self.assertEqual(argv[argv.index("--permission-mode") + 1], "dontAsk")
         allowed = argv[argv.index("--allowedTools") + 1:]
         for c in ("commit", "reset", "checkout", "push", "stash", "add", "rebase"):
             self.assertFalse([t for t in allowed if t.startswith("Bash(git %s" % c)], c)
@@ -401,6 +403,15 @@ class T(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(self.calls(), ["own"])
         self.assertIn("skipped", out)
+
+    def test_review_claude_missing_binary_is_all_out(self):
+        self.session(10, 10)
+        os.environ["FAKE_MODE"] = "limit"
+        os.environ["CX_CLAUDE"] = str(self.d / "no-such-claude")
+        rc, out, err = self.review()
+        self.assertEqual(rc, 75)
+        self.assertNotIn("Traceback", err)
+        self.assertIn("not found", out)
 
     def test_review_reused_out_after_claude(self):
         self.session(10, 10)

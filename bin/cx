@@ -10,7 +10,7 @@
   cx stamp <worktree> --report FILE --verdict merge|fix-first|reject
   cx stamp <worktree> --kind skip --reason TEXT
 
-Each job prints the report path on success. Exit 0 ok, 75 Codex usage limit, 1 other failure.
+Each job prints the report path on success. Exit 0 ok, 75 usage limit, 1 other failure.
 `cx review` falls back Codex > claude on ~/.claude_lib > claude on the own account (CX_CLAUDE,
 CX_REVIEW_MODEL, CX_REVIEW_EFFORT); 75 means all three are out.
 `cx image` exits 76 on the NanoGPT daily limit (100 images a day).
@@ -501,9 +501,17 @@ def review_claude(wt, out, prompt, name, lib):
     model, effort = REVIEW_CLAUDE_MODEL, REVIEW_CLAUDE_EFFORT
     cmd = [claude_bin(), "-p", "--model", model, "--effort", effort, "--output-format", "json",
            "--strict-mcp-config", "--no-session-persistence", "--tools", "Read,Grep,Glob,Bash",
+           # --restricted ignores the profile's settings files (the own account runs in auto mode
+           # and allows `codex exec ... danger-full-access`); dontAsk refuses whatever the allowlist
+           # does not cover instead of asking. Checked live: git log runs, touch and git commit are
+           # refused, OAuth still works.
+           "--restricted", "--permission-mode", "dontAsk",
            "--allowedTools"] + REVIEW_ALLOWED_TOOLS
-    code = run_codex(cmd, prompt, out, str(wt), REVIEW_CAP_MIN, claude_env(lib),
-                     events=name + ".json", errlog=name + ".stderr.log")
+    try:
+        code = run_codex(cmd, prompt, out, str(wt), REVIEW_CAP_MIN, claude_env(lib),
+                         events=name + ".json", errlog=name + ".stderr.log")
+    except FileNotFoundError:  # no claude on PATH (cron, a stripped environment)
+        return "unavailable", "%s unavailable: %s not found" % (name, cmd[0]), None
     res = claude_result(Path(out) / (name + ".json"))
     try:
         err = (Path(out) / (name + ".stderr.log")).read_text(errors="replace")
