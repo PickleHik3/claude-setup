@@ -233,6 +233,11 @@ lease_write() { # <key> <expires> <purpose> <started_emu>   (call under lease_lo
     "$OWNER" "$3" "$2" "${4:-0}" "$since" > "$(lease_file "$1").tmp"
   local tok="${LEASE_TOKEN:-$(lease_get "$1" token)}"   # a running reserved stop keeps its token through lease_touch
   [ -z "$tok" ] || echo "token=$tok" >> "$(lease_file "$1").tmp"
+  # The Herdr terminal (HC_TERMINAL_ID, e.g. t142) of the agent holding it, so a dock can sit beside that agent's
+  # pane. Kept when the same owner rewrites the lease from a shell without one.
+  local term="${HC_TERMINAL_ID:-}"
+  [ -n "$term" ] || [ "$(lease_get "$1" owner)" != "$OWNER" ] || term="$(lease_get "$1" terminal)"
+  [ -z "$term" ] || echo "terminal=$term" >> "$(lease_file "$1").tmp"
   mv "$(lease_file "$1").tmp" "$(lease_file "$1")"
 }
 lease_try() { # <key> <minutes> <purpose>: take or extend; exit 3 when someone else holds it
