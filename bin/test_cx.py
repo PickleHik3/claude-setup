@@ -53,7 +53,7 @@ open(os.path.join(d, "args-" + who), "w").write(json.dumps(sys.argv[1:]) + "\\n"
 mode = os.environ.get("FAKE_CLAUDE_" + who.upper(), "ok")
 if mode == "limit":
     print(json.dumps({"type": "result", "is_error": True,
-                      "result": "You've hit your 5-hour limit \\u00b7 resets 3:20pm (Asia/Kuwait)"}))
+                      "result": "You've hit your 5-hour limit \\u00b7 resets 3:20pm (UTC)"}))
     sys.exit(1)
 if mode == "fail":
     sys.stderr.write("boom\\n")
@@ -251,7 +251,7 @@ class T(unittest.TestCase):
 
     def test_limit_regex(self):
         for s in ["You've hit your usage limit", "usage limit reached", "5-hour limit reached",
-                  "limit reached | resets 3pm", "You've hit your 5-hour limit \u00b7 resets 3:20pm (Asia/Kuwait)", "API Error: 429", "429 Too Many Requests",
+                  "limit reached | resets 3pm", "You've hit your 5-hour limit \u00b7 resets 3:20pm (UTC)", "API Error: 429", "429 Too Many Requests",
                   "rate_limit_error", "quota exceeded"]:
             self.assertTrue(cx.LIMIT_RE.search(s), s)
         for s in ["fixes #429", "limit reached in the loop counter", "the limit is 5",
