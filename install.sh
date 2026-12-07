@@ -52,9 +52,12 @@ link hooks/gradle-gate.py "$CLAUDE/hooks/gradle-gate.py"
 link bin/gradle-slot "$HOME/.local/bin/gradle-slot"
 # Pictures on for Claude Code inside herdr-core terminals (fish/claude-images.fish).
 link fish/claude-images.fish "$HOME/.config/fish/conf.d/50-claude-images.fish"
+# terminal-browser beside agents in herdr-core terminals (fish/terminal-browser.fish, herdr-tb).
+link fish/terminal-browser.fish "$HOME/.config/fish/conf.d/50-terminal-browser.fish"
 link hooks/review-gate.py "$CLAUDE/hooks/review-gate.py"
 link systemd/agent-tidy.service "$UNITS/agent-tidy.service"
 link systemd/agent-tidy.timer "$UNITS/agent-tidy.timer"
+link systemd/herdr-tb.service "$UNITS/herdr-tb.service"
 
 # 2. Generated agents: head + shared body, written to a temp file then moved into place
 # (which also replaces any old symlink).
@@ -199,6 +202,10 @@ if [ "${CLAUDE_SETUP_NO_SYSTEM:-}" != 1 ]; then
   fi
   if command -v systemctl >/dev/null 2>&1; then
     systemctl --user daemon-reload || echo "systemctl --user daemon-reload failed (no user session?)"
+    # herdr-tb runs only where herdr-nightglass is checked out (the machine the agents run on).
+    if [ -f "$HOME/Projects/herdr-nightglass/tools/herdr-tb/herdr-tb.mjs" ]; then
+      systemctl --user enable --now herdr-tb.service || echo "herdr-tb: run  systemctl --user enable --now herdr-tb.service"
+    fi
   fi
   echo "The agent-tidy timer is off by default. Enable it with: systemctl --user enable --now agent-tidy.timer"
   if [ "$ANDROID" = 1 ]; then

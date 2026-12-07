@@ -1,0 +1,10 @@
+[Unit]
+Description=herdr-tb: terminal-browser panes for agents in herdr-core terminals
+
+[Service]
+ExecStart=/usr/bin/node %h/Projects/herdr-nightglass/tools/herdr-tb/herdr-tb.mjs
+Environment=PATH=%h/.local/bin:/usr/bin
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
