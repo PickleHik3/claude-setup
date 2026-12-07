@@ -225,8 +225,9 @@ merge, a goal-level device check, and creative assets. Decisions:
   head sha (`~/.local/state/cx/stamps/`). The review uses Codex's built-in review, told not to
   build, so it does not fight the main session for the gradle daemon; it looks for gaps a compile
   cannot see.
-- When Codex is out of its 5-hour or 7-day window (`cx` exits 75), a review falls back to the
-  main session running Claude Code's built-in `code-review` skill, then `cx stamp`; a device check
+- When Codex is out of its 5-hour or 7-day window (`cx` exits 75), a review falls back inside `cx review`
+  to headless Claude on `~/.claude_lib`, then on the own account; only when all three are out
+  (exit 75) the main session runs Claude Code's built-in `code-review` skill, then `cx stamp`; a device check
   falls back to the `device-checker` subagent.
 - A creative job that hits the limit is queued (`QUEUED`) and reported, never given to another
   model: the point of using Codex there is its image generation.

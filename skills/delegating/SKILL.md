@@ -79,9 +79,11 @@ sends a bare `./gradlew` back to it. Daemons stay warm; the ledger counts builds
   It reads the diff for what a compile and the tests miss, and never builds (the gradle daemon is
   shared and you build after the merge). The first line of `review.md` is
   `VERDICT: merge|fix-first|reject` (when a `VERDICT:` line is missing, as with Codex's built-in review in markdown or JSON, any P0/P1 finding means fix-first and P2/P3 only means merge). `hooks/review-gate.py` denies merging a worker branch with no
-  stamp for its head commit; `cx review` writes one, and new commits need a new review. On exit
-  75, run the built-in `code-review` skill at medium on the branch, save its findings to a file,
-  and `cx stamp <worktree> --report FILE --verdict merge|fix-first|reject`. The gate lets a
+  stamp for its head commit; `cx review` writes one, and new commits need a new review. When Codex
+  is out, `cx review` itself falls back to a read-only headless Claude on the `~/.claude_lib`
+  profile, then on the own account (`reviewer:` in its output and the stamp says who ran). Exit
+  75 now means all three are out: run the built-in `code-review` skill at medium on the branch,
+  save its findings to a file, and `cx stamp <worktree> --report FILE --verdict merge|fix-first|reject`. The gate lets a
   `merge` verdict through and denies `fix-first` and `reject`. A merge that needs no review (docs only, a revert):
   `cx stamp <worktree> --kind skip --reason TEXT`.
 - **Device check**: after the build, `cx device <brief.md>` (Codex drives the phone faster than
