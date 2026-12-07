@@ -38,7 +38,7 @@ report).
    modules.
 4. Before merging, read the worker's report and `git diff --stat`, and start `cx review` in the
    background at once (Codex reviews while you read; see "Codex jobs"). Real findings go to the
-   worker as one fix-up together with yours. A review takes several minutes, so the worker is
+   worker as one fix-up together with yours (which ones count: "Reading a review" below). A review takes several minutes, so the worker is
    often cold by then and `resume-gate` will offer the handoff route. Read the full hunks only where
    the report flags something ("outside the brief", "verify first", a failed or skipped check) or
    for geometry and layout work. For code that was moved, compare each moved method with its
@@ -80,13 +80,21 @@ reviewer is out), 1 other failure.
   It reads the diff for what a compile and the tests miss, and never builds (the gradle daemon is
   shared and you build after the merge). The first line of `review.md` is
   `VERDICT: merge|fix-first|reject` (when a `VERDICT:` line is missing, as with Codex's built-in review in markdown or JSON, any P0/P1 finding means fix-first and P2/P3 only means merge). `hooks/review-gate.py` denies merging a worker branch with no
-  stamp for its head commit; `cx review` writes one, and new commits need a new review. When Codex
-  is out, `cx review` itself falls back to a read-only headless Claude on the `~/.claude_lib`
-  profile, then on the own account (`reviewer:` in its output and the stamp says who ran). Exit
-  75 now means all three are out: run the built-in `code-review` skill at medium on the branch,
-  save its findings to a file, and `cx stamp <worktree> --report FILE --verdict merge|fix-first|reject`. The gate lets a
+  stamp for its head commit; `cx review` writes one, and new commits need a new review.
+  Reviewers, in order: Codex; when Codex is out, a read-only headless Claude (Opus, high effort;
+  `CX_REVIEW_MODEL`, `CX_REVIEW_EFFORT`) on a second Claude profile (`CX_CLAUDE_LIB_DIR`, skipped
+  when absent), then on the default profile. `reviewer:` in the output and in the stamp says who
+  ran. Exit 75 means every reviewer is out: run the built-in `code-review` skill at medium on the
+  branch, save its findings to a file, and `cx stamp <worktree> --report FILE --verdict merge|fix-first|reject`. The gate lets a
   `merge` verdict through and denies `fix-first` and `reject`. A merge that needs no review (docs only, a revert):
   `cx stamp <worktree> --kind skip --reason TEXT`.
+- **Reading a review**: check each P0/P1 (blocker/major) finding against the code, then send it
+  to the worker as must-fix; in a blind benchmark of past branches 85-90% of Codex's held up.
+  P2/P3 are judgement calls: fix them when cheap, note them otherwise. Allow one fix-up round per
+  review: when the re-review only raises new edge cases, stop and give the user the triage, since
+  stamping a merge over a `fix-first` verdict is the user's decision, not this session's. A cheaper
+  review model is no saving: Sonnet-class reviewers found half as much and half or more of their
+  findings were not real, so each one sends a worker after a non-issue (`bench/cx-review`).
 - **Device check**: after the build, `cx device <brief.md>` (Codex drives the phone faster than
   Claude; model and effort are constants at the top of `cx`). `cx` sends the brief as written, so
   the brief asks for a still of each check's precondition before any FAIL, and for whether the
