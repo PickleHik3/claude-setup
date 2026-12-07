@@ -226,9 +226,13 @@ merge, a goal-level device check, and creative assets. Decisions:
   build, so it does not fight the main session for the gradle daemon; it looks for gaps a compile
   cannot see.
 - When Codex is out of its 5-hour or 7-day window (`cx` exits 75), a review falls back inside `cx review`
-  to headless Claude on `~/.claude_lib`, then on the own account; only when all three are out
-  (exit 75) the main session runs Claude Code's built-in `code-review` skill, then `cx stamp`; a device check
-  falls back to the `device-checker` subagent.
+  to a read-only headless Claude on a second profile, then on the default one; only when all three
+  are out (exit 75) the main session runs Claude Code's built-in `code-review` skill, then `cx stamp`;
+  a device check falls back to the `device-checker` subagent.
+- The fallback reviewer is Opus at high effort, set from the benchmark in `bench/cx-review`: it came
+  closest to Codex (recall 33% against 37%, 88% of findings real against 89%), while Sonnet at high
+  and medium effort had 50% and 35% of their findings judged real. A second judge (Fable) agreed on
+  92% of findings, with no sign of the Opus judge favouring Opus.
 - A creative job that hits the limit is queued (`QUEUED`) and reported, never given to another
   model: the point of using Codex there is its image generation.
 - The device-checker model and effort are constants in `cx`, set from the benchmark in
