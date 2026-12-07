@@ -60,9 +60,11 @@ rrun() { # <ssh-host> cmd args...: run on the host under bash whatever its login
 }
 # A remote target may not reuse a local slot name (emu, emu2): the local slot wins everywhere.
 is_remote() { [ -n "${1:-}" ] && ! [[ " $SLOTS " == *" $1 "* ]] && [ -n "$(target_field "$1" via)" ]; }
-is_rslot() { is_remote "$1" && [ -n "$(target_field "$1" start)" ] && [ -n "$(target_field "$1" stop)" ]; }
+is_rslot() { is_remote "$1" && [[ "$1" != *[!A-Za-z0-9._-]* ]] && [ -n "$(target_field "$1" start)" ] && [ -n "$(target_field "$1" stop)" ]; }
 # Remote emulator slots: lines with via=, start= and stop=, minus names taken by local slots.
-rslots() { [ -f "$TARGETS" ] && awk -v taken=" $SLOTS " '!/^#/ && NF { v = s = t = 0; for (i = 3; i <= NF; i++) { if ($i ~ /^#/) break; if (index($i, "via=") == 1) v = 1; if (index($i, "start=") == 1) s = 1; if (index($i, "stop=") == 1) t = 1 } if (v && s && t && index(taken, " " $1 " ") == 0) print $1 }' "$TARGETS"; return 0; }
+rslots() { [ -f "$TARGETS" ] && awk -v taken=" $SLOTS " '!/^#/ && NF { v = s = t = 0; for (i = 3; i <= NF; i++) { if ($i ~ /^#/) break; if (index($i, "via=") == 1) v = 1; if (index($i, "start=") == 1) s = 1; if (index($i, "stop=") == 1) t = 1 } if (v && s && t && index(taken, " " $1 " ") == 0 && $1 !~ /[^A-Za-z0-9._-]/) print $1 }' "$TARGETS"; return 0; }
+# A remote slot name that lease_key would rewrite is skipped: --any, emu start and release must share one key.
+rbadname() { [ -f "$TARGETS" ] && awk '!/^#/ && NF && $1 ~ /[^A-Za-z0-9._-]/ { v = s = t = 0; for (i = 3; i <= NF; i++) { if ($i ~ /^#/) break; if (index($i, "via=") == 1) v = 1; if (index($i, "start=") == 1) s = 1; if (index($i, "stop=") == 1) t = 1 } if (v && s && t) print $1 }' "$TARGETS"; return 0; }
 rtaken() { [ -f "$TARGETS" ] && awk -v taken=" $SLOTS " '!/^#/ && NF && index(taken, " " $1 " ") { for (i = 3; i <= NF; i++) { if ($i ~ /^#/) break; if (index($i, "via=") == 1) { print $1; break } } }' "$TARGETS"; return 0; }
 rserial() { awk -v n="$1" '!/^#/ && $1==n {print $2; exit}' "$TARGETS"; }
 rbin() { local b; b="$(target_field "$1" adb)"; echo "${b:-adb}"; }
@@ -78,8 +80,8 @@ rslot_start() { # <target>: boot its emulator unless it is up; returns 10 when i
   rcmd "$1" bash "$(target_field "$1" start)" </dev/null || die "$1: its start script failed"
 }
 rslot_boot_wait() { # <target>: wait up to 3 min for sys.boot_completed
-  local i b
-  for i in $(seq 1 90); do
+  local b end=$((SECONDS + 180))   # wall clock, probes included
+  while [ $SECONDS -lt $end ]; do
     b="$(RTIMEOUT=8 rcmd "$1" bash -c '"$0" connect "$1" >/dev/null 2>&1; "$0" -s "$1" shell getprop sys.boot_completed' "$(rbin "$1")" "$(rserial "$1")" </dev/null 2>/dev/null | tr -d '\r' || true)"
     [ "$b" = 1 ] && return 0
     sleep 2
@@ -200,6 +202,7 @@ lease_write() { # <key> <expires> <purpose> <started_emu>   (call under lease_lo
   mkdir -p "$LEASES"
   printf 'owner=%s\npurpose=%s\nexpires=%s\nstarted_emu=%s\nsince=%s\n' \
     "$OWNER" "$3" "$2" "${4:-0}" "$since" > "$(lease_file "$1").tmp"
+  [ -z "${LEASE_TOKEN:-}" ] || echo "token=$LEASE_TOKEN" >> "$(lease_file "$1").tmp"
   mv "$(lease_file "$1").tmp" "$(lease_file "$1")"
 }
 lease_try() { # <key> <minutes> <purpose>: take or extend; exit 3 when someone else holds it
@@ -227,12 +230,32 @@ lease_try_any() { # <minutes> <purpose>: lease the first free slot, a running on
   return 1
 }
 lease_locked() { mkdir -p "$LEASES"; ( flock -w 10 9 || die "lease lock busy"; "$@" ) 9>"$LEASES/.lock"; }
-# Reaper steps for a remote slot (run under lease_locked): due = expired lease that started the
-# emulator; claim = swap in a short reaper lease so an acquirer sees the slot held while the (slow)
-# stop runs outside the lock; done = drop the record when it is still the reaper's (or any, if asked).
+# A remote stop is slow, so the stopper holds the slot with a short reservation (its own owner and a
+# unique token) and renews it every 60 s until the stop script exits; the lease file is deleted only
+# if it is still that same reservation. due = expired lease that started the emulator.
 reap_due() { [ -f "$(lease_file "$1")" ] && ! lease_live "$1" && [ "$(lease_get "$1" started_emu)" = 1 ]; }
-reap_claim() { reap_due "$1" && OWNER=reaper lease_write "$1" $(( $(date +%s) + 180 )) "stopping an unleased remote emulator" 1; }
-reap_done() { if [ "${2:-}" = any ]; then reap_due "$1" || return 0; else [ "$(lease_get "$1" owner)" = reaper ] || return 0; fi; rm -f "$(lease_file "$1")"; }
+res_write() { # <key> <owner> <purpose> <token> [renew]   (under lease_locked); renew only while the token is still ours
+  if [ "${5:-}" = renew ]; then [ "$(lease_get "$1" token)" = "$4" ] || return 0; fi
+  OWNER="$2" LEASE_TOKEN="$4" lease_write "$1" $(( $(date +%s) + 120 )) "$3" 1
+}
+res_claim() { # <key> <owner> <purpose> <token> [due]: a reaper claim first checks the lease is still due
+  if [ "${5:-}" = due ]; then reap_due "$1" || return 1; fi
+  res_write "$1" "$2" "$3" "$4"
+}
+res_drop() { [ "$(lease_get "$1" token)" = "$2" ] && rm -f "$(lease_file "$1")"; return 0; }   # <key> <token>
+rstop_reserved() { # <key> <owner> <purpose> [due]: stop a remote slot while holding it; 2 = not claimed, else the stop's status
+  local key="$1" owner="$2" purpose="$3" tok pid i=0 rc=0
+  tok="$(date +%s%N).$$"
+  lease_locked res_claim "$key" "$owner" "$purpose" "$tok" "${4:-}" || return 2
+  rslot_stop "$key" & pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    sleep 1; i=$((i + 1))
+    if [ $((i % 60)) = 0 ]; then lease_locked res_write "$key" "$owner" "$purpose" "$tok" renew || true; fi
+  done
+  wait "$pid" || rc=$?
+  if [ $rc = 0 ]; then lease_locked res_drop "$key" "$tok" || true; fi
+  return $rc
+}
 lease_holder() { # one line describing the holder of <key>
   local exp; exp="$(lease_get "$1" expires)"; local left=$(( ${exp:-0} - $(date +%s) ))
   echo "$1 is leased by $(lease_get "$1" owner) for \"$(lease_get "$1" purpose)\", $((left / 60)) min left"
@@ -310,10 +333,9 @@ lease_cmd() { # ad -s KEY lease acquire [--for MIN] [--wait] "purpose" | acquire
       if is_slot "$key" && [ "$(lease_get "$key" started_emu)" = 1 ]; then
         systemctl --user stop "$(slot_field "$key" unit)" && echo "$key stopped (this lease started it)"
       elif is_rslot "$key" && [ "$(lease_get "$key" started_emu)" = 1 ]; then
-        # Hold the slot for the whole stop, so nobody can lease it while it shuts down.
-        lease_locked lease_write "$key" $(( $(date +%s) + 300 )) "$(lease_get "$key" purpose)" 1
-        rslot_stop "$key" || die "$key: its stop script failed"
-        echo "$key stopped (this lease started it)"
+        # The slot stays reserved to this owner, renewed, for the whole stop.
+        rstop_reserved "$key" "$OWNER" "$(lease_get "$key" purpose)" || die "$key: its stop script failed"
+        echo "$key stopped (this lease started it)"; echo "released $key"; return
       fi
       rm -f "$(lease_file "$key")"; echo "released $key" ;;
     status) lease_status ;;
@@ -386,7 +408,9 @@ a() {
   local radb tmp last i n=$# args=("$@") rest=()
   radb="$(rbin "$TARGET")"
   case "${1:-}" in
-    exec-out) rrun "$VIA" bash -c 'f="$(mktemp)"; "$@" >"$f"; rc=$?; cat "$f"; rm -f "$f"; exit $rc' _ "$radb" -s "$S" "$@" ;;
+    exec-out) # only finite captures (screencap, cat) are buffered; any other exec-out streams
+      case "${2:-}" in screencap|cat) ;; *) rrun "$VIA" "$radb" -s "$S" "$@"; return ;; esac
+      rrun "$VIA" bash -c 'f="$(mktemp)"; "$@" >"$f"; rc=$?; cat "$f"; rm -f "$f"; exit $rc' _ "$radb" -s "$S" "$@" ;;
     install) # the APK is the last argument
       last="${args[$((n-1))]}"; tmp="/tmp/ad-$$-$RANDOM.apk"
       rscp "$last" "$VIA:$tmp" || die "could not copy $last to $VIA"
@@ -505,6 +529,7 @@ case "$cmd" in
       if lease_live "$k"; then st="$st, leased"; else st="$st, free"; fi
       line="$line$k ($st)  "
     done
+    for k in $(rbadname); do echo "ad: skipping remote slot '$k' in $TARGETS: its name must use only letters, digits, . _ -" >&2; done
     for k in $(rtaken); do echo "ad: ignoring remote target '$k' in $TARGETS: that name belongs to a local emulator slot" >&2; done
     for k in $(rslots); do   # remote emulator slots: up or stopped as its host says, leased or free
       if rdevices "$k" >/dev/null 2>&1; then if rslot_up "$k"; then st=up; else st=stopped; fi; else st=unreachable; fi
@@ -520,8 +545,8 @@ case "$cmd" in
                rc=0; rslot_start "$SLOT" || rc=$?
                if [ $rc = 0 ]; then   # a real start: this lease owns stopping it, even if the boot wait fails
                  lease_locked lease_write "$SLOT" "$(lease_get "$SLOT" expires)" "$(lease_get "$SLOT" purpose)" 1
-                 rslot_boot_wait "$SLOT"
                fi
+               rslot_boot_wait "$SLOT"   # also when it was already up: wait for sys.boot_completed
                exit 0
              fi
              running=0; slot_up "$SLOT" && running=1
@@ -551,13 +576,10 @@ case "$cmd" in
         done
         for k in $(rslots); do   # a remote emulator only when its expired lease says this tool started it
           lease_locked reap_due "$k" || continue
-          st=""; st="$(rstate "$k")" || continue   # unreachable: try again next run
-          if [ "$st" = device ]; then
-            lease_locked reap_claim "$k" || continue
-            echo "ad: no live lease on $k; stopping it"
-            if rslot_stop "$k" </dev/null; then lease_locked reap_done "$k"; else echo "ad: $k: its stop script failed" >&2; fi
-          elif [ -z "$st" ]; then lease_locked reap_done "$k" any   # gone from adb: truly stopped
-          fi   # offline or another state: keep the record, a later run stops it
+          RTIMEOUT=8 rcmd "$k" true </dev/null >/dev/null 2>&1 || continue   # host unreachable: try again next run
+          echo "ad: no live lease on $k; stopping it"   # whatever adb says: the stop script must work with adb dead
+          rc=0; rstop_reserved "$k" reaper "stopping an unleased remote emulator" due || rc=$?
+          if [ $rc != 0 ] && [ $rc != 2 ]; then echo "ad: $k: its stop script failed; the record stays for the next run" >&2; fi
         done ;;
       *)     die "usage: ad -s emu|emu2 emu start|stop   (ad emu reap: timer)\n       ad -s REMOTE emu start|stop   (a via=/start= target)" ;;
     esac ;;
