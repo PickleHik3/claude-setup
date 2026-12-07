@@ -52,7 +52,10 @@ DEVICE_CAP_MIN = 45
 REVIEW_CAP_MIN = 30
 # Claude reviewers, tried after Codex: the ~/.claude_lib profile, then the user's own account.
 # Read-only on purpose (no Write or Edit, Bash only for git).
-REVIEW_CLAUDE_MODEL = os.environ.get("CX_REVIEW_MODEL", "claude-sonnet-5-5")
+# Opus high from bench/cx-review (2026-12-07, 6 cases x 2 reps, blind Opus judge): recall 33% and
+# precision 88% against Codex's 37%/89%; Sonnet high and medium found half as much and had 50% and
+# 35% of their findings judged real, so they send workers after non-issues.
+REVIEW_CLAUDE_MODEL = os.environ.get("CX_REVIEW_MODEL", "claude-opus-5-5")
 REVIEW_CLAUDE_EFFORT = os.environ.get("CX_REVIEW_EFFORT", "high")
 CLAUDE_LIB_DIR = os.environ.get("CX_CLAUDE_LIB_DIR", "~/.claude_lib")
 # Read-only git only: a bare Bash(git:*) would pre-approve commit, reset, checkout, push, stash.
