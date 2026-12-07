@@ -130,7 +130,8 @@ def main():
                 continue
             deny("Worker branch %s (head %s) cannot be merged: %s. Review it first: "
                  "`cx review <worktree> --base %s` (run it in the background), then merge. "
-                 "After a Codex limit, run the `code-review` skill on the branch and record it "
+                 "cx review falls back to Claude by itself; only when it exits 75 (every "
+                 "reviewer out), run the `code-review` skill on the branch and record it "
                  "with `cx stamp <worktree> --report FILE --verdict merge|fix-first|reject`. "
                  "A docs-only change or a revert: `cx stamp <worktree> --kind skip --reason "
                  "TEXT`. New commits after a review need a new review. Stamp and merge in separate Bash "

@@ -42,6 +42,38 @@ out = args[args.index("-o") + 1]
 open(out, "w").write("VERDICT: merge\\n[minor] a:1 - x - y\\nCould not run builds.\\n")
 """
 
+FAKE_CLAUDE = """#!/usr/bin/env python3
+import json, os, sys
+lib = "CLAUDE_CONFIG_DIR" in os.environ
+who = "lib" if lib else "own"
+d = os.environ["FAKE_CLAUDE_DIR"]
+open(os.path.join(d, "calls"), "a").write(who + "\\n")
+open(os.path.join(d, "env-" + who), "w").write(json.dumps(dict(os.environ)))
+open(os.path.join(d, "args-" + who), "w").write(json.dumps(sys.argv[1:]) + "\\n" + sys.stdin.read())
+mode = os.environ.get("FAKE_CLAUDE_" + who.upper(), "ok")
+if mode == "limit":
+    print(json.dumps({"type": "result", "is_error": True,
+                      "result": "You've hit your 5-hour limit \\u00b7 resets 3:20pm (Asia/Kuwait)"}))
+    sys.exit(1)
+if mode == "fail":
+    sys.stderr.write("boom\\n")
+    sys.exit(2)
+if mode == "auth":
+    print(json.dumps({"type": "result", "is_error": True, "result": "Not logged in - Please run /login"}))
+    sys.exit(1)
+text = "VERDICT: merge\\n[minor] a:1 - x - y\\n"
+if mode == "preamble":
+    text = "Let me look at the diff.\\n\\n" + text
+if mode == "echo":
+    text = "VERDICT: merge|fix-first|reject\\n"
+if mode == "noverdict":
+    text = "Looks fine to me.\\n"
+if mode == "fenced":
+    text = "Format:\\n```\\nVERDICT: merge\\n```\\nVERDICT: fix-first\\n[major] a:1 - x - y\\n"
+print(json.dumps({"type": "result", "is_error": False, "result": text,
+                  "total_cost_usd": 0.12, "duration_ms": 3456}))
+"""
+
 FAKE_SSH = """#!/bin/sh
 # fake ssh: skip -o options, take the host, run the rest locally
 while [ "$1" = "-o" ]; do shift 2; done
@@ -139,12 +171,22 @@ class T(unittest.TestCase):
                "CODEX_HOME": str(self.d / "home"), "FAKE_ARGS": str(self.d / "args"),
                "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
                "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+        fc = self.d / "fakeclaude"
+        fc.write_text(FAKE_CLAUDE)
+        fc.chmod(fc.stat().st_mode | stat.S_IEXEC)
+        (self.d / "fc").mkdir()
+        env.update({"CX_CLAUDE": str(fc), "FAKE_CLAUDE_DIR": str(self.d / "fc")})
         self.saved = dict(os.environ)
+        (self.d / "lib").mkdir()
+        orig_lib = cx.CLAUDE_LIB_DIR
+        cx.CLAUDE_LIB_DIR = str(self.d / "lib")
+        self.addCleanup(lambda: setattr(cx, "CLAUDE_LIB_DIR", orig_lib))
         for k in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"):
             os.environ.pop(k, None)
         os.environ["NO_PROXY"] = os.environ["no_proxy"] = "127.0.0.1"
         os.environ.update(env)
-        os.environ.pop("FAKE_MODE", None)
+        for k in ("FAKE_MODE", "FAKE_CLAUDE_LIB", "FAKE_CLAUDE_OWN"):
+            os.environ.pop(k, None)
         self.addCleanup(self._restore)
         self.wt = self.d / "wt"
         subprocess.run(["git", "init", "-q", str(self.wt)], check=True)
@@ -209,7 +251,7 @@ class T(unittest.TestCase):
 
     def test_limit_regex(self):
         for s in ["You've hit your usage limit", "usage limit reached", "5-hour limit reached",
-                  "limit reached | resets 3pm", "API Error: 429", "429 Too Many Requests",
+                  "limit reached | resets 3pm", "You've hit your 5-hour limit \u00b7 resets 3:20pm (Asia/Kuwait)", "API Error: 429", "429 Too Many Requests",
                   "rate_limit_error", "quota exceeded"]:
             self.assertTrue(cx.LIMIT_RE.search(s), s)
         for s in ["fixes #429", "limit reached in the loop counter", "the limit is 5",
@@ -241,18 +283,193 @@ class T(unittest.TestCase):
         self.assertIn("do the thing", args)
         self.assertIn("Do NOT run gradle", args)
 
-    def test_review_limit_message_exits_75(self):
+    def review(self):
+        return self.run_cx("review", str(self.wt), "--base", "HEAD", "--out", str(self.d / "o"))
+
+    def calls(self):
+        try:
+            return (self.d / "fc" / "calls").read_text().split()
+        except OSError:
+            return []
+
+    def stamp(self):
+        return json.loads((self.d / "state" / "stamps" / self.sha()).read_text())
+
+    def test_review_codex_ok_no_claude(self):
+        self.session(10, 10)
+        rc, out, _ = self.review()
+        self.assertEqual(rc, 0)
+        self.assertIn("reviewer: codex", out)
+        self.assertEqual(self.stamp()["reviewer"], "codex")
+        self.assertEqual(self.calls(), [])
+
+    def test_review_codex_limit_then_lib_ok(self):
         self.session(10, 10)
         os.environ["FAKE_MODE"] = "limit"
-        rc, out, _ = self.run_cx("review", str(self.wt), "--base", "HEAD", "--out", str(self.d / "o"))
+        rc, out, err = self.review()
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.calls(), ["lib"])
+        self.assertIn("reviewer: claude_lib (%s %s)" % (cx.REVIEW_CLAUDE_MODEL, cx.REVIEW_CLAUDE_EFFORT), out)
+        st = self.stamp()
+        self.assertTrue(st["reviewer"].startswith("claude_lib"))
+        self.assertEqual(st["verdict"], "merge")
+        self.assertTrue(out.strip().endswith("review.md"))
+        meta = json.loads((self.d / "o" / "meta.json").read_text())
+        self.assertEqual(meta["attempts"][0]["cost_usd"], 0.12)
+        argv, prompt = (self.d / "fc" / "args-lib").read_text().split("\n", 1)
+        argv = json.loads(argv)
+        self.assertIn("--no-session-persistence", argv)
+        self.assertNotIn("Bash(git:*)", argv)
+        self.assertIn("--restricted", argv)
+        self.assertEqual(argv[argv.index("--permission-mode") + 1], "dontAsk")
+        allowed = argv[argv.index("--allowedTools") + 1:]
+        for c in ("commit", "reset", "checkout", "push", "stash", "add", "rebase"):
+            self.assertFalse([t for t in allowed if t.startswith("Bash(git %s" % c)], c)
+        self.assertIn("Bash(git diff:*)", allowed)
+        self.assertIn("Read,Grep,Glob,Bash", argv)
+        self.assertIn("git diff HEAD...HEAD", prompt)
+
+    def test_review_lib_limited_then_own_ok(self):
+        self.session(10, 10)
+        os.environ["FAKE_MODE"] = "limit"
+        os.environ["FAKE_CLAUDE_LIB"] = "limit"
+        rc, out, _ = self.review()
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.calls(), ["lib", "own"])
+        self.assertIn("reviewer: claude_own", out)
+        self.assertTrue(self.stamp()["reviewer"].startswith("claude_own"))
+
+    def test_review_all_limited_exits_75(self):
+        self.session(10, 10)
+        os.environ["FAKE_MODE"] = "limit"
+        os.environ["FAKE_CLAUDE_LIB"] = os.environ["FAKE_CLAUDE_OWN"] = "limit"
+        rc, out, _ = self.review()
         self.assertEqual(rc, 75)
+        self.assertEqual(self.calls(), ["lib", "own"])
         self.assertIn("codex limit:", out)
+        self.assertIn("claude_lib limit:", out)
+        self.assertIn("claude_own limit:", out)
         self.assertIn("code-review", out)
+        self.assertIn("cx stamp", out)
         self.assertFalse((self.d / "state" / "stamps" / self.sha()).exists())
 
-    def test_review_precheck_does_not_start_codex(self):
+    def test_review_lib_failure_stops_chain(self):
+        self.session(10, 10)
+        os.environ["FAKE_MODE"] = "limit"
+        os.environ["FAKE_CLAUDE_LIB"] = "fail"
+        rc, _, _ = self.review()
+        self.assertEqual(rc, 1)
+        self.assertEqual(self.calls(), ["lib"])
+
+    def test_review_no_verdict_is_failure(self):
+        self.session(10, 10)
+        os.environ["FAKE_MODE"] = "limit"
+        os.environ["FAKE_CLAUDE_LIB"] = "noverdict"
+        rc, _, _ = self.review()
+        self.assertEqual(rc, 1)
+        self.assertEqual(self.calls(), ["lib"])
+
+    def test_review_preamble_cut(self):
+        self.session(10, 10)
+        os.environ["FAKE_MODE"] = "limit"
+        os.environ["FAKE_CLAUDE_LIB"] = "preamble"
+        rc, _, _ = self.review()
+        self.assertEqual(rc, 0)
+        text = (self.d / "o" / "review.md").read_text()
+        self.assertTrue(text.startswith("VERDICT: merge"), text)
+        self.assertNotIn("Let me look", text)
+
+    def test_review_claude_ambiguous_verdict(self):
+        self.session(10, 10)
+        os.environ["FAKE_MODE"] = "limit"
+        os.environ["FAKE_CLAUDE_LIB"] = "echo"
+        rc, _, _ = self.review()
+        self.assertEqual(rc, 1)
+        self.assertFalse((self.d / "state" / "stamps" / self.sha()).exists())
+        self.assertEqual(cx.verdict_of(self.d / "o" / "review.md") if (self.d / "o" / "review.md").exists() else "", "")
+
+    def test_review_lib_unavailable_then_own_ok(self):
+        self.session(10, 10)
+        os.environ["FAKE_MODE"] = "limit"
+        os.environ["FAKE_CLAUDE_LIB"] = "auth"
+        rc, out, _ = self.review()
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.calls(), ["lib", "own"])
+        self.assertIn("reviewer: claude_own", out)
+
+    def test_review_lib_dir_missing_skips_lib(self):
+        self.session(10, 10)
+        os.environ["FAKE_MODE"] = "limit"
+        cx.CLAUDE_LIB_DIR = str(self.d / "nolib")
+        rc, out, _ = self.review()
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.calls(), ["own"])
+        self.assertIn("skipped", out)
+
+    def test_review_claude_missing_binary_is_all_out(self):
+        self.session(10, 10)
+        os.environ["FAKE_MODE"] = "limit"
+        os.environ["CX_CLAUDE"] = str(self.d / "no-such-claude")
+        rc, out, err = self.review()
+        self.assertEqual(rc, 75)
+        self.assertNotIn("Traceback", err)
+        self.assertIn("not found", out)
+
+    def test_review_claude_ignores_fenced_verdict(self):
+        self.session(10, 10)
+        os.environ["FAKE_MODE"] = "limit"
+        os.environ["FAKE_CLAUDE_LIB"] = "fenced"
+        rc, _, _ = self.review()
+        self.assertEqual(rc, 0)
+        self.assertTrue((self.d / "o" / "review.md").read_text().startswith("VERDICT: fix-first"))
+
+    def test_review_reused_out_keeps_old_report(self):
+        self.session(10, 10)
+        os.environ["FAKE_MODE"] = "limit"
+        self.assertEqual(self.review()[0], 0)
+        os.environ["FAKE_CLAUDE_LIB"] = os.environ["FAKE_CLAUDE_OWN"] = "limit"
+        self.assertEqual(self.review()[0], 75)
+        kept = list((self.d / "o").glob("review.*.md"))
+        self.assertEqual(len(kept), 1)
+        self.assertTrue(kept[0].read_text().startswith("VERDICT: merge"))
+        self.assertFalse((self.d / "o" / "review.md").exists())
+
+    def test_review_reused_out_after_claude(self):
+        self.session(10, 10)
+        os.environ["FAKE_MODE"] = "limit"
+        self.assertEqual(self.review()[0], 0)
+        os.environ["FAKE_CLAUDE_LIB"] = os.environ["FAKE_CLAUDE_OWN"] = "limit"
+        rc, _, _ = self.review()
+        self.assertEqual(rc, 75)
+
+    def test_review_claude_env(self):
+        self.session(10, 10)
+        os.environ["FAKE_MODE"] = "limit"
+        os.environ["FAKE_CLAUDE_LIB"] = "limit"
+        os.environ["CLAUDE_CODE_ENTRYPOINT"] = "cli"
+        os.environ["CLAUDECODE"] = "1"
+        os.environ["ANTHROPIC_API_KEY"] = "k"
+        os.environ["CLAUDE_CONFIG_DIR"] = "/leak"
+        rc, _, _ = self.review()
+        self.assertEqual(rc, 0)
+        lib = json.loads((self.d / "fc" / "env-lib").read_text())
+        own = json.loads((self.d / "fc" / "env-own").read_text())
+        bad = lambda e: [k for k in e if k.startswith(("CLAUDE", "ANTHROPIC_"))]
+        self.assertEqual(bad(lib), ["CLAUDE_CONFIG_DIR"])
+        self.assertEqual(lib["CLAUDE_CONFIG_DIR"], str(self.d / "lib"))
+        self.assertEqual(bad(own), [])
+
+    def test_review_precheck_limited_codex_goes_to_claude(self):
         self.session(99, 10)
-        rc, out, _ = self.run_cx("review", str(self.wt), "--base", "HEAD", "--out", str(self.d / "o"))
+        rc, out, _ = self.review()
+        self.assertEqual(rc, 0)
+        self.assertFalse((self.d / "args").exists())
+        self.assertEqual(self.calls(), ["lib"])
+
+    def test_review_precheck_and_all_claude_limited(self):
+        self.session(99, 10)
+        os.environ["FAKE_CLAUDE_LIB"] = os.environ["FAKE_CLAUDE_OWN"] = "limit"
+        rc, out, _ = self.review()
         self.assertEqual(rc, 75)
         self.assertIn("codex limit: 5-hour 99% resets", out)
         self.assertFalse((self.d / "args").exists())

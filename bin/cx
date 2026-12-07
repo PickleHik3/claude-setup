@@ -10,7 +10,9 @@
   cx stamp <worktree> --report FILE --verdict merge|fix-first|reject
   cx stamp <worktree> --kind skip --reason TEXT
 
-Each job prints the report path on success. Exit 0 ok, 75 Codex usage limit, 1 other failure.
+Each job prints the report path on success. Exit 0 ok, 75 usage limit, 1 other failure.
+`cx review` falls back Codex > claude on ~/.claude_lib > claude on the own account (CX_CLAUDE,
+CX_REVIEW_MODEL, CX_REVIEW_EFFORT); 75 means all three are out.
 `cx image` exits 76 on the NanoGPT daily limit (100 images a day).
 CX_CODEX overrides the codex binary, CX_STATE the state root (~/.local/state/cx).
 The NanoGPT endpoint is fixed (NANO_URL); the key is NANOGPT_API_KEY or ~/.config/nanogpt/key.
@@ -48,6 +50,16 @@ DEVICE_MODEL = os.environ.get("CX_DEVICE_MODEL", "gpt-6.2-sol")
 DEVICE_EFFORT = os.environ.get("CX_DEVICE_EFFORT", "low")
 DEVICE_CAP_MIN = 45
 REVIEW_CAP_MIN = 30
+# Claude reviewers, tried after Codex: the ~/.claude_lib profile, then the user's own account.
+# Read-only on purpose (no Write or Edit, Bash only for git).
+REVIEW_CLAUDE_MODEL = os.environ.get("CX_REVIEW_MODEL", "claude-sonnet-5-5")
+REVIEW_CLAUDE_EFFORT = os.environ.get("CX_REVIEW_EFFORT", "high")
+CLAUDE_LIB_DIR = os.environ.get("CX_CLAUDE_LIB_DIR", "~/.claude_lib")
+# Read-only git only: a bare Bash(git:*) would pre-approve commit, reset, checkout, push, stash.
+REVIEW_ALLOWED_TOOLS = ["Read", "Grep", "Glob"] + ["Bash(git %s:*)" % c for c in (
+    "log", "diff", "show", "status", "blame", "grep", "ls-files", "rev-parse", "merge-base",
+    "cat-file")] + ["Bash(git branch --show-current)"]
+AUTH_RE = re.compile(r"not logged in|log ?in\b|invalid api key|authentication|unauthori[sz]ed|oauth", re.I)
 ASSET_CAP_MIN = 60
 STOP_AT_PERCENT = 98
 EX_LIMIT = 75
@@ -96,7 +108,7 @@ def image_sources():
 # The limit messages themselves, never a bare word or number: output shows issue numbers (#429)
 # and prose about limits, and a match ends the job as "limit".
 LIMIT_RE = re.compile(
-    r"(usage limit reached|hit your (usage )?limit|(5-hour|weekly|session|opus|sonnet) limit reached|"
+    r"(usage limit reached|hit your [\w -]*limit|(5-hour|weekly|session|opus|sonnet) limit reached|"
     r"limit reached\s*[·∙•|,-]?\s*resets?|out of extra usage|rate_limit_error|"
     r"API Error:?\s*(429\b|.{0,40}rate.?limit)|\b429 Too Many Requests|status(?: code)?:? 429\b|"
     r"insufficient (credits|balance)|quota exceeded)", re.I)
@@ -193,8 +205,8 @@ def limit_line(five, seven, force=False):
 
 
 FALLBACK = {
-    "review": "fallback: run the `code-review` skill at medium on the branch, then "
-              "`cx stamp <worktree> --report FILE --verdict merge|fix-first|reject`",
+    "review": "fallback: every reviewer is out; run the `code-review` skill at medium on the "
+              "branch, then `cx stamp <worktree> --report FILE --verdict merge|fix-first|reject`",
     "device": "fallback: spawn the `device-checker` subagent with the same brief",
 }
 
@@ -282,10 +294,10 @@ def make_out(kind, name, out):
             continue
 
 
-def run_codex(cmd, stdin_text, out, cwd, cap_min, env=None):
-    """Run codex with events in codex.jsonl and stderr in stderr.log; returns the exit code
-    (124 when the time cap ended it)."""
-    with open(Path(out) / "codex.jsonl", "w") as ev, open(Path(out) / "stderr.log", "w") as er:
+def run_codex(cmd, stdin_text, out, cwd, cap_min, env=None, events="codex.jsonl", errlog="stderr.log"):
+    """Run codex (or claude) with stdout in `events` and stderr in `errlog` under out; returns the
+    exit code (124 when the time cap ended it)."""
+    with open(Path(out) / events, "w") as ev, open(Path(out) / errlog, "w") as er:
         p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=ev, stderr=er, cwd=cwd, env=env,
                              text=True, start_new_session=True)
         try:
@@ -308,7 +320,7 @@ def git(wt, *args):
     return r.stdout.strip() if r.returncode == 0 else ""
 
 
-def write_stamp(wt, kind, report, verdict="", reason=""):
+def write_stamp(wt, kind, report, verdict="", reason="", reviewer=None):
     sha = git(wt, "rev-parse", "HEAD")
     if not sha:
         raise SystemExit("cx: %s is not a git worktree with a commit" % wt)
@@ -317,6 +329,8 @@ def write_stamp(wt, kind, report, verdict="", reason=""):
     rec = {"kind": kind, "report": str(report or ""), "verdict": verdict, "reason": reason,
            "time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "worktree": str(Path(wt).resolve()),
            "branch": git(wt, "rev-parse", "--abbrev-ref", "HEAD")}
+    if reviewer:
+        rec["reviewer"] = reviewer
     (d / sha).write_text(json.dumps(rec) + "\n")
     return sha
 
@@ -383,7 +397,7 @@ def verdict_of(path):
         return ""
     lines = text.splitlines()
     for line in lines[:5]:
-        m = re.match(r"\s*VERDICT:\s*(merge|fix-first|reject)\b", line, re.I)
+        m = re.match(r"\s*VERDICT:\s*(merge|fix-first|reject)\b(?![ \t]*[|/])", line, re.I)
         if m:
             return m.group(1).lower()
     verdict = json_verdict(text)
@@ -455,11 +469,90 @@ def cmd_limits(a):
     return 0
 
 
+def claude_bin():
+    return os.environ.get("CX_CLAUDE") or "claude"
+
+
+def claude_env(lib):
+    """The environment for a headless Claude: every CLAUDE* and ANTHROPIC_* variable dropped (cx
+    runs inside Claude Code sessions, which leak them). The lib attempt points CLAUDE_CONFIG_DIR at
+    ~/.claude_lib; the own-account attempt leaves it unset (not ~/.claude: auth state lives in
+    ~/.claude.json)."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ANTHROPIC_"))}
+    if lib:
+        env["CLAUDE_CONFIG_DIR"] = str(Path(CLAUDE_LIB_DIR).expanduser())
+    return env
+
+
+def claude_result(path):
+    """The result object of `claude -p --output-format json` saved at path, or None."""
+    try:
+        data = json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return None
+    if isinstance(data, list):
+        data = next((e for e in reversed(data) if isinstance(e, dict) and e.get("type") == "result"), None)
+    return data if isinstance(data, dict) else None
+
+
+def review_claude(wt, out, prompt, name, lib):
+    """One headless Claude review. Returns (state, info): "ok" (review.md written), "limit" (info is
+    the limit line) or "fail"; plus the result object for meta.json."""
+    model, effort = REVIEW_CLAUDE_MODEL, REVIEW_CLAUDE_EFFORT
+    cmd = [claude_bin(), "-p", "--model", model, "--effort", effort, "--output-format", "json",
+           "--strict-mcp-config", "--no-session-persistence", "--tools", "Read,Grep,Glob,Bash",
+           # --restricted ignores the profile's settings files (the own account runs in auto mode
+           # and allows `codex exec ... danger-full-access`); dontAsk refuses whatever the allowlist
+           # does not cover instead of asking. Checked live: git log runs, touch and git commit are
+           # refused, OAuth still works.
+           "--restricted", "--permission-mode", "dontAsk",
+           "--allowedTools"] + REVIEW_ALLOWED_TOOLS
+    try:
+        code = run_codex(cmd, prompt, out, str(wt), REVIEW_CAP_MIN, claude_env(lib),
+                         events=name + ".json", errlog=name + ".stderr.log")
+    except FileNotFoundError:  # no claude on PATH (cron, a stripped environment)
+        return "unavailable", "%s unavailable: %s not found" % (name, cmd[0]), None
+    res = claude_result(Path(out) / (name + ".json"))
+    try:
+        err = (Path(out) / (name + ".stderr.log")).read_text(errors="replace")
+    except OSError:
+        err = ""
+    text = str(res.get("result") or "") if res else ""
+    errored = code != 0 or res is None or bool(res.get("is_error"))
+    if errored:
+        m = LIMIT_RE.search(text) or LIMIT_RE.search(err)
+        if m:
+            src = text if LIMIT_RE.search(text) else err
+            line = next((l.strip() for l in src.splitlines() if LIMIT_RE.search(l)), m.group(0))
+            return "limit", "%s limit: %s" % (name, line[:200]), res
+        if AUTH_RE.search(text) or AUTH_RE.search(err):
+            return "unavailable", "%s unavailable: login or authentication error" % name, res
+        return "fail", "exit %s" % code, res
+    # The first verdict line outside a code fence (a fenced one is an example); text before it is a
+    # progress note and is cut.
+    lines, fence, at = text.splitlines(), None, None
+    for i, ln in enumerate(lines):
+        f = re.match(r"\s*(`{3,}|~{3,})", ln)
+        if f:
+            mark = f.group(1)
+            if fence is None:
+                fence = mark
+            elif mark[0] == fence[0] and len(mark) >= len(fence):
+                fence = None
+            continue
+        if fence is None and re.match(r"[ \t]*VERDICT:[ \t]*(?:merge|fix-first|reject)\b(?![ \t]*[|/])", ln):
+            at = i
+            break
+    if at is None:
+        return "fail", "no VERDICT line in the result", res
+    (Path(out) / "review.md").write_text("\n".join(lines[at:]).strip() + "\n")
+    return "ok", "", res
+
+
 def cmd_review(a):
     wt = Path(a.worktree).resolve()
-    rc = precheck("review")
-    if rc:
-        return rc
+    five, seven = read_limits()
+    codex_out = limit_line(five, seven)
     if not git(wt, "rev-parse", "--verify", "--quiet", a.base + "^{commit}"):
         print("cx review: base %r does not resolve to a commit in %s" % (a.base, wt), file=sys.stderr)
         return 1
@@ -468,14 +561,58 @@ def cmd_review(a):
     if a.brief:
         prompt += "\n\nBrief the worker was given:\n\n" + Path(a.brief).read_text()
     final = out / "review.md"
+    if final.exists():  # a reused --out: keep the old report (a stamp may cite it), never reuse it
+        final.rename(out / ("review.%s.md" % time.strftime("%Y%m%d-%H%M%S")))
     # `codex exec review` rejects --base together with a prompt, so the prompt names the range.
     prompt = ("Review the changes on this branch against %s: the commits in `git log %s..HEAD` "
               "and the diff `git diff %s...HEAD`.\n\n" % ((a.base,) * 3)) + prompt
-    cmd = [codex_bin(), "exec", "review", "-c", 'sandbox_mode="read-only"',
-           "--json", "-o", str(final), "-"]
-    code = run_codex(cmd, prompt, out, str(wt), REVIEW_CAP_MIN)
-    return finish("review", out, code, final,
-                  lambda: write_stamp(wt, "review", final, verdict_of(final)))
+    limits = []
+    if codex_out:
+        limits.append(codex_out)
+    else:
+        cmd = [codex_bin(), "exec", "review", "-c", 'sandbox_mode="read-only"',
+               "--json", "-o", str(final), "-"]
+        code = run_codex(cmd, prompt, out, str(wt), REVIEW_CAP_MIN)
+        if hit_limit(out, final):
+            five, seven = read_limits()
+            limits.append(limit_line(five, seven, True))
+        else:
+            def stamp():
+                print("reviewer: codex")
+                write_stamp(wt, "review", final, verdict_of(final), reviewer="codex")
+            return finish("review", out, code, final, stamp)
+    tag = "%s %s" % (REVIEW_CLAUDE_MODEL, REVIEW_CLAUDE_EFFORT)
+    attempts = []
+    for name, lib in (("claude_lib", True), ("claude_own", False)):
+        t0 = time.time()
+        if lib and not Path(CLAUDE_LIB_DIR).expanduser().is_dir():
+            print("note: %s skipped, %s does not exist" % (name, CLAUDE_LIB_DIR))
+            continue
+        state, info, res = review_claude(wt, out, prompt, name, lib)
+        res = res or {}
+        attempts.append({"reviewer": name, "state": state, "wall_s": int(time.time() - t0),
+                         "cost_usd": res.get("total_cost_usd", res.get("cost_usd")),
+                         "duration_ms": res.get("duration_ms")})
+        (out / "meta.json").write_text(json.dumps({
+            "model": REVIEW_CLAUDE_MODEL, "effort": REVIEW_CLAUDE_EFFORT,
+            "attempts": attempts}) + "\n")
+        if state == "limit":
+            limits.append(info)
+            continue
+        if state == "unavailable":
+            print("note: " + info)
+            continue
+        if state == "fail":
+            print("cx review failed on %s (%s); see %s" % (name, info, out), file=sys.stderr)
+            return 1
+        print("reviewer: %s (%s)" % (name, tag))
+        write_stamp(wt, "review", final, verdict_of(final), reviewer="%s (%s)" % (name, tag))
+        print(final)
+        return 0
+    for line in limits:
+        print(line)
+    print(FALLBACK["review"])
+    return EX_LIMIT
 
 
 def cmd_device(a):
