@@ -21,7 +21,8 @@ here.
 - Opus is for judgement, not typing. Once the premise is settled and the change list is fixed
   (a verbatim move, a substitution, a scripted pass), the builder is `fixer`, however large the
   change; the guard is a mechanical check of the result, which works the same for any model.
-- Brief the fixers of a wave in one message when their seams are disjoint, so they run in
+- Work in slices (the `delegating` skill): one thing the user could try, looked at and handed over
+  before the next. Brief the fixers of a slice in one message when their seams are disjoint, so they run in
   parallel.
 - A worker's full report goes to a file; what comes back into the main context is short (the
   outcome, the raw result lines, what was not verified, the file's path).

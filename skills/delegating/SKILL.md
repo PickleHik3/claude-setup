@@ -1,53 +1,67 @@
 ---
 name: delegating
-description: Briefing a worker and merging its branch - the parts of a brief, the base-hash and worktree rules, the review before a merge and the checks after. Use before spawning fixer or fixer-opus, and before merging a worker's work.
+description: Running delegated work as slices - mapping, slicing, briefing a worker, looking at the result, review and merge, with the worktree, Gradle and Codex rules. Use before planning a round of delegated work, before spawning fixer or fixer-opus, and before merging a worker's work.
 ---
 
-# Sizing a round
+A worker sees only its brief: not the screen, not the plan, not the user. What the brief leaves
+out comes back as a review or device finding and another 20 to 30 minute round, so a round's time
+is decided before the first worker starts.
 
-Most of a round's time is rework: a worker cannot see the screen or the rest of the plan, so what
-the brief leaves out comes back as a review or device finding and another 20 to 30 minute round.
+# The loop
 
-- **Map the live path first.** Before a scout or a brief names files, find the call that chooses
-  the implementation for the user's case (a flag, a mode, an edition) and name that side. One
-  grep; a scout sent to the wrong side costs a whole run.
-- **A screen gets a state table before any brief**: entry, every way out (each Back step, Done),
-  what is selected when nothing is, rotation and short windows, keyboard up, the accessibility
-  targets. The table goes in the spec; a row left blank is a question for the user, asked now.
-- **One deliverable per brief**: one thing the user could try. A list of more than three
-  deliverables, or one a fixer cannot finish inside its 140 tool calls, is two briefs.
-- **Look before stacking.** After a wave that changes what a screen shows or how it is touched,
-  run the project's device smoke (or one device-checker pass) before the next wave goes on top.
-- **Tell the user the clock.** When a round will pass about an hour of wall time, say so before
-  starting and offer the smaller first slice they could try sooner.
+Work in **slices**. A slice is one thing the user could try, taken through all seven steps and
+handed to them before the next slice starts. Each step is done when its last sentence is true.
 
-# Briefs
+1. **Map.** Find the call that chooses the implementation for the user's case (a flag, a mode, an
+   edition) and name that side; then scout it, with a report path
+   (`<scratchpad>/handoffs/scout-<topic>.md`). Done when the brief can cite `path:line` on the
+   side that runs, and a "never called" has been checked for callers by method reference and
+   reflection.
+2. **Slice.** List the slices in the order the user would want to try them, and say the clock: how
+   many slices, about 45 minutes each with its review and look. Past about an hour in a session
+   the user is waiting on, offer the first slice alone. For a screen, the spec gets a **state
+   table** first: entry, every way out (each Back step, Done), what is selected when nothing is,
+   rotation and short windows, keyboard up, accessibility targets. Done when every row of the
+   table has an answer or is a question put to the user, and each slice is one brief.
+3. **Brief.** Write it to `<scratchpad>/briefs/<branch>.md` and spawn from that text. Parts: goal ·
+   why, in the user's words, so the worker can judge cases the brief does not cover · files in
+   scope with method names and line numbers (verified at the base commit) · what is known,
+   including the cause for a fix · constraints · **Not in this round**, with the slice that takes
+   it · verify commands · report format · handoff path `<scratchpad>/handoffs/<branch>.md`.
+   Done when the brief holds one deliverable a fixer can finish inside its 140 tool calls; a
+   brief listing more than three deliverables is two slices.
+4. **Run.** Commit, name the base hash, one worker per seam ("Worktrees"). Slices run in parallel
+   only on disjoint seams. Done when the worker has reported and its outcome is recorded.
+5. **Check.** Read the report and `git diff --stat`; run the project's test picker on the merged
+   result (`scripts/touched-tests.sh <base>` where it exists) and, for a change to what a screen
+   shows or how it is touched, the project's device smoke or one device-checker pass, and look at
+   the pictures yourself. Done when the picked tests are green and you have seen the screen do
+   the slice's one thing.
+6. **Review.** `cx review <worktree> --base <base> --brief <the brief file>`, started when the
+   worker reports, read after the check. P0/P1 findings that hold against the code go back as one
+   fix-up with the check's findings; one fix round, then triage ("Reading a review"). Done when
+   the verdict is merge, or the user has the triage.
+7. **Merge and hand over.** The project's merge gate, then tell the user what they can try and
+   what is owed. Done when the user has it; only then start the next slice.
 
-Goal · why: what the user reported or wants, in their words, so the worker can judge cases the
-brief does not cover · files in scope with the method names and line numbers to edit (verified at the base
-commit) · constraints · what is known, including the cause for a fix · verify commands to run (or
-"per AGENTS.md") · report format · handoff path: `<scratchpad>/handoffs/<branch>.md` (the
-session's scratchpad directory, written out in full; fixers write a handoff there before every
-report).
+Rules that hold across the loop:
 
 - One goal per brief. Builders build: cause-finding goes to Explore or a reproduction first. When
   the cause is unclear or one fix has already missed, reproduce it and put that in the brief.
 - State the goal and the method separately; the worker stops and reports if they contradict.
+- Verify commands come from the diff: name the project's test picker so the tests that drive the
+  changed code run, not only the packages the brief's author thought of.
+- A regression test is seen red: the worker quotes its failing line from before the fix.
 - Media stays with this session; the brief carries the numbers or timeline read from it.
-- Scouts miss callers made by method reference and by reflection: say so in a scout's brief, and
-  check a "never called" before a builder relies on it. Give a scout a report path
-  (`<scratchpad>/handoffs/scout-<topic>.md`) for anything a later brief will cite; it writes the
-  findings there and returns a summary.
-- Verify commands come from the diff, not from memory: name the project's test picker
-  (`scripts/touched-tests.sh` where it exists) so the tests that drive the changed code run, not
-  only the packages the brief's author thought of.
-- A part of the spec left for a later round is written in the brief under "Not in this round",
-  with the round that takes it.
 - If a worker cannot pin a runtime cause, it commits temporary tagged logging as its own commit;
   this session builds that branch, reproduces once, captures the tagged lines and sends them back.
   The fix goes on top and the log is reverted, never merged.
+- A worker that stops on a design question was right to stop: the question goes to the user with
+  the worker's evidence, and the slice waits or ships without that part.
 
 # Worktrees and merging
+
+The mechanics behind steps 4 to 7.
 
 1. Commit before delegating. With the default base, a worker's worktree can be cut from origin
    rather than this session's local HEAD, and the session's cwd can silently reset to the main
@@ -61,9 +75,10 @@ report).
    SendMessage, or it edits this session's tree.
 3. One worker per seam (one file, one view hierarchy, one hook); parallel workers only on disjoint
    modules.
-4. Before merging, read the worker's report and `git diff --stat`, and start `cx review` in the
-   background at once (Codex reviews while you read; see "Codex jobs"). Real findings go to the
-   worker as one fix-up together with yours (which ones count: "Reading a review" below). A review takes several minutes, so the worker is
+4. When a worker reports, start `cx review` in the background at once with its brief (Codex
+   reviews while you check; see "Codex jobs"). Real findings go to the worker as one fix-up
+   together with the check's (which ones count: "Reading a review" below). A review takes
+   several minutes, so the worker is
    often cold by then and `resume-gate` will offer the handoff route. Read the full hunks only where
    the report flags something ("outside the brief", "verify first", a failed or skipped check) or
    for geometry and layout work. For code that was moved, compare each moved method with its
@@ -74,7 +89,7 @@ report).
 5. After merging, run the project's build and its full unit suite once per round into a log,
    through the Gradle slot ledger with `run_in_background` (a suite script as `gradle-slot --run
    --slots 2 -- <script>`; see "Gradle slots")
-   (workers run only the test classes they touched; the review names missing tests); have Explore
+   (workers run the picked tests; the review names missing tests); have Explore
    report only the failures. Then remove the worktree and branch (`/wrap-up` does this at session end).
 - Stay on the branch a shared main checkout is on, and address other worktrees with `git -C
   <path>` in background chains.
