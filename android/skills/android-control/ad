@@ -310,6 +310,8 @@ lease_cmd() { # ad -s KEY lease acquire [--for MIN] [--wait] "purpose" | acquire
       if is_slot "$key" && [ "$(lease_get "$key" started_emu)" = 1 ]; then
         systemctl --user stop "$(slot_field "$key" unit)" && echo "$key stopped (this lease started it)"
       elif is_rslot "$key" && [ "$(lease_get "$key" started_emu)" = 1 ]; then
+        # Hold the slot for the whole stop, so nobody can lease it while it shuts down.
+        lease_locked lease_write "$key" $(( $(date +%s) + 300 )) "$(lease_get "$key" purpose)" 1
         rslot_stop "$key" || die "$key: its stop script failed"
         echo "$key stopped (this lease started it)"
       fi
@@ -365,7 +367,7 @@ case "$cmd" in
              need_lease "$SLOT"
            fi ;;
 esac
-VIA=""; [ -n "$TARGET" ] && VIA="$(target_field "$TARGET" via)"   # the ssh host of a remote target
+VIA=""; is_remote "$TARGET" && VIA="$(target_field "$TARGET" via)"   # the ssh host of a remote target (never emu/emu2)
 case "$cmd" in help|devices|emu) S="" ;; *) S="$(pick "$TARGET")" ;; esac
 
 # Looking needs no lease; anything that can change the device does. A getter (night, font, ...
