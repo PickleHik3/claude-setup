@@ -235,9 +235,15 @@ lease_write() { # <key> <expires> <purpose> <started_emu>   (call under lease_lo
   [ -z "$tok" ] || echo "token=$tok" >> "$(lease_file "$1").tmp"
   # The Herdr terminal (HC_TERMINAL_ID, e.g. t142) of the agent holding it, so a dock can sit beside that agent's
   # pane. Kept when the same owner rewrites the lease from a shell without one.
-  local term="${HC_TERMINAL_ID:-}"
-  [ -n "$term" ] || [ "$(lease_get "$1" owner)" != "$OWNER" ] || term="$(lease_get "$1" terminal)"
+  # terminal_core names the herdr core it belongs to (its socket's name, `default` for the usual one), since a bare
+  # id like t7 is only unique within one core.
+  local term="${HC_TERMINAL_ID:-}" core=""
+  [ -z "$term" ] || core="$(basename "${HC_TERMINAL_SOCKET:-}" .sock)"
+  if [ -z "$term" ] && [ "$(lease_get "$1" owner)" = "$OWNER" ]; then
+    term="$(lease_get "$1" terminal)"; core="$(lease_get "$1" terminal_core)"
+  fi
   [ -z "$term" ] || echo "terminal=$term" >> "$(lease_file "$1").tmp"
+  [ -z "$core" ] || echo "terminal_core=$core" >> "$(lease_file "$1").tmp"
   mv "$(lease_file "$1").tmp" "$(lease_file "$1")"
 }
 lease_try() { # <key> <minutes> <purpose>: take or extend; exit 3 when someone else holds it
