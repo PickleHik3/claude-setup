@@ -54,7 +54,12 @@ REVIEW_CAP_MIN = 30
 # Read-only on purpose (no Write or Edit, Bash only for git).
 REVIEW_CLAUDE_MODEL = os.environ.get("CX_REVIEW_MODEL", "claude-sonnet-5-5")
 REVIEW_CLAUDE_EFFORT = os.environ.get("CX_REVIEW_EFFORT", "high")
-CLAUDE_LIB_DIR = "~/.claude_lib"
+CLAUDE_LIB_DIR = os.environ.get("CX_CLAUDE_LIB_DIR", "~/.claude_lib")
+# Read-only git only: a bare Bash(git:*) would pre-approve commit, reset, checkout, push, stash.
+REVIEW_ALLOWED_TOOLS = ["Read", "Grep", "Glob"] + ["Bash(git %s:*)" % c for c in (
+    "log", "diff", "show", "status", "blame", "grep", "ls-files", "rev-parse", "merge-base",
+    "cat-file")] + ["Bash(git branch --show-current)"]
+AUTH_RE = re.compile(r"not logged in|log ?in\b|invalid api key|authentication|unauthori[sz]ed|oauth", re.I)
 ASSET_CAP_MIN = 60
 STOP_AT_PERCENT = 98
 EX_LIMIT = 75
@@ -392,7 +397,7 @@ def verdict_of(path):
         return ""
     lines = text.splitlines()
     for line in lines[:5]:
-        m = re.match(r"\s*VERDICT:\s*(merge|fix-first|reject)\b", line, re.I)
+        m = re.match(r"\s*VERDICT:\s*(merge|fix-first|reject)\b(?![ \t]*[|/])", line, re.I)
         if m:
             return m.group(1).lower()
     verdict = json_verdict(text)
@@ -496,7 +501,7 @@ def review_claude(wt, out, prompt, name, lib):
     model, effort = REVIEW_CLAUDE_MODEL, REVIEW_CLAUDE_EFFORT
     cmd = [claude_bin(), "-p", "--model", model, "--effort", effort, "--output-format", "json",
            "--strict-mcp-config", "--no-session-persistence", "--tools", "Read,Grep,Glob,Bash",
-           "--allowedTools", "Read", "Grep", "Glob", "Bash(git:*)"]
+           "--allowedTools"] + REVIEW_ALLOWED_TOOLS
     code = run_codex(cmd, prompt, out, str(wt), REVIEW_CAP_MIN, claude_env(lib),
                      events=name + ".json", errlog=name + ".stderr.log")
     res = claude_result(Path(out) / (name + ".json"))
@@ -512,8 +517,10 @@ def review_claude(wt, out, prompt, name, lib):
             src = text if LIMIT_RE.search(text) else err
             line = next((l.strip() for l in src.splitlines() if LIMIT_RE.search(l)), m.group(0))
             return "limit", "%s limit: %s" % (name, line[:200]), res
+        if AUTH_RE.search(text) or AUTH_RE.search(err):
+            return "unavailable", "%s unavailable: login or authentication error" % name, res
         return "fail", "exit %s" % code, res
-    m = re.search(r"^[ \t]*VERDICT:.*", text, re.M | re.S)
+    m = re.search(r"^[ \t]*VERDICT:[ \t]*(?:merge|fix-first|reject)\b(?![ \t]*[|/]).*", text, re.M | re.S)
     if not m:
         return "fail", "no VERDICT line in the result", res
     (Path(out) / "review.md").write_text(text[m.start():].strip() + "\n")
@@ -532,6 +539,7 @@ def cmd_review(a):
     if a.brief:
         prompt += "\n\nBrief the worker was given:\n\n" + Path(a.brief).read_text()
     final = out / "review.md"
+    final.unlink(missing_ok=True)  # a stale review.md from a reused --out must not pass for this run
     # `codex exec review` rejects --base together with a prompt, so the prompt names the range.
     prompt = ("Review the changes on this branch against %s: the commits in `git log %s..HEAD` "
               "and the diff `git diff %s...HEAD`.\n\n" % ((a.base,) * 3)) + prompt
@@ -554,6 +562,9 @@ def cmd_review(a):
     attempts = []
     for name, lib in (("claude_lib", True), ("claude_own", False)):
         t0 = time.time()
+        if lib and not Path(CLAUDE_LIB_DIR).expanduser().is_dir():
+            print("note: %s skipped, %s does not exist" % (name, CLAUDE_LIB_DIR))
+            continue
         state, info, res = review_claude(wt, out, prompt, name, lib)
         res = res or {}
         attempts.append({"reviewer": name, "state": state, "wall_s": int(time.time() - t0),
@@ -564,6 +575,9 @@ def cmd_review(a):
             "attempts": attempts}) + "\n")
         if state == "limit":
             limits.append(info)
+            continue
+        if state == "unavailable":
+            print("note: " + info)
             continue
         if state == "fail":
             print("cx review failed on %s (%s); see %s" % (name, info, out), file=sys.stderr)

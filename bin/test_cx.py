@@ -58,9 +58,14 @@ if mode == "limit":
 if mode == "fail":
     sys.stderr.write("boom\\n")
     sys.exit(2)
+if mode == "auth":
+    print(json.dumps({"type": "result", "is_error": True, "result": "Not logged in - Please run /login"}))
+    sys.exit(1)
 text = "VERDICT: merge\\n[minor] a:1 - x - y\\n"
 if mode == "preamble":
     text = "Let me look at the diff.\\n\\n" + text
+if mode == "echo":
+    text = "VERDICT: merge|fix-first|reject\\n"
 if mode == "noverdict":
     text = "Looks fine to me.\\n"
 print(json.dumps({"type": "result", "is_error": False, "result": text,
@@ -170,6 +175,10 @@ class T(unittest.TestCase):
         (self.d / "fc").mkdir()
         env.update({"CX_CLAUDE": str(fc), "FAKE_CLAUDE_DIR": str(self.d / "fc")})
         self.saved = dict(os.environ)
+        (self.d / "lib").mkdir()
+        orig_lib = cx.CLAUDE_LIB_DIR
+        cx.CLAUDE_LIB_DIR = str(self.d / "lib")
+        self.addCleanup(lambda: setattr(cx, "CLAUDE_LIB_DIR", orig_lib))
         for k in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"):
             os.environ.pop(k, None)
         os.environ["NO_PROXY"] = os.environ["no_proxy"] = "127.0.0.1"
@@ -308,7 +317,11 @@ class T(unittest.TestCase):
         argv, prompt = (self.d / "fc" / "args-lib").read_text().split("\n", 1)
         argv = json.loads(argv)
         self.assertIn("--no-session-persistence", argv)
-        self.assertIn("Bash(git:*)", argv)
+        self.assertNotIn("Bash(git:*)", argv)
+        allowed = argv[argv.index("--allowedTools") + 1:]
+        for c in ("commit", "reset", "checkout", "push", "stash", "add", "rebase"):
+            self.assertFalse([t for t in allowed if t.startswith("Bash(git %s" % c)], c)
+        self.assertIn("Bash(git diff:*)", allowed)
         self.assertIn("Read,Grep,Glob,Bash", argv)
         self.assertIn("git diff HEAD...HEAD", prompt)
 
@@ -362,6 +375,41 @@ class T(unittest.TestCase):
         self.assertTrue(text.startswith("VERDICT: merge"), text)
         self.assertNotIn("Let me look", text)
 
+    def test_review_claude_ambiguous_verdict(self):
+        self.session(10, 10)
+        os.environ["FAKE_MODE"] = "limit"
+        os.environ["FAKE_CLAUDE_LIB"] = "echo"
+        rc, _, _ = self.review()
+        self.assertEqual(rc, 1)
+        self.assertFalse((self.d / "state" / "stamps" / self.sha()).exists())
+        self.assertEqual(cx.verdict_of(self.d / "o" / "review.md") if (self.d / "o" / "review.md").exists() else "", "")
+
+    def test_review_lib_unavailable_then_own_ok(self):
+        self.session(10, 10)
+        os.environ["FAKE_MODE"] = "limit"
+        os.environ["FAKE_CLAUDE_LIB"] = "auth"
+        rc, out, _ = self.review()
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.calls(), ["lib", "own"])
+        self.assertIn("reviewer: claude_own", out)
+
+    def test_review_lib_dir_missing_skips_lib(self):
+        self.session(10, 10)
+        os.environ["FAKE_MODE"] = "limit"
+        cx.CLAUDE_LIB_DIR = str(self.d / "nolib")
+        rc, out, _ = self.review()
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.calls(), ["own"])
+        self.assertIn("skipped", out)
+
+    def test_review_reused_out_after_claude(self):
+        self.session(10, 10)
+        os.environ["FAKE_MODE"] = "limit"
+        self.assertEqual(self.review()[0], 0)
+        os.environ["FAKE_CLAUDE_LIB"] = os.environ["FAKE_CLAUDE_OWN"] = "limit"
+        rc, _, _ = self.review()
+        self.assertEqual(rc, 75)
+
     def test_review_claude_env(self):
         self.session(10, 10)
         os.environ["FAKE_MODE"] = "limit"
@@ -376,7 +424,7 @@ class T(unittest.TestCase):
         own = json.loads((self.d / "fc" / "env-own").read_text())
         bad = lambda e: [k for k in e if k.startswith(("CLAUDE", "ANTHROPIC_"))]
         self.assertEqual(bad(lib), ["CLAUDE_CONFIG_DIR"])
-        self.assertEqual(lib["CLAUDE_CONFIG_DIR"], str(Path.home() / ".claude_lib"))
+        self.assertEqual(lib["CLAUDE_CONFIG_DIR"], str(self.d / "lib"))
         self.assertEqual(bad(own), [])
 
     def test_review_precheck_limited_codex_goes_to_claude(self):
