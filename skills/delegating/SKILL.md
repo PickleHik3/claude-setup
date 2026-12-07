@@ -3,6 +3,24 @@ name: delegating
 description: Briefing a worker and merging its branch - the parts of a brief, the base-hash and worktree rules, the review before a merge and the checks after. Use before spawning fixer or fixer-opus, and before merging a worker's work.
 ---
 
+# Sizing a round
+
+Most of a round's time is rework: a worker cannot see the screen or the rest of the plan, so what
+the brief leaves out comes back as a review or device finding and another 20 to 30 minute round.
+
+- **Map the live path first.** Before a scout or a brief names files, find the call that chooses
+  the implementation for the user's case (a flag, a mode, an edition) and name that side. One
+  grep; a scout sent to the wrong side costs a whole run.
+- **A screen gets a state table before any brief**: entry, every way out (each Back step, Done),
+  what is selected when nothing is, rotation and short windows, keyboard up, the accessibility
+  targets. The table goes in the spec; a row left blank is a question for the user, asked now.
+- **One deliverable per brief**: one thing the user could try. A list of more than three
+  deliverables, or one a fixer cannot finish inside its 140 tool calls, is two briefs.
+- **Look before stacking.** After a wave that changes what a screen shows or how it is touched,
+  run the project's device smoke (or one device-checker pass) before the next wave goes on top.
+- **Tell the user the clock.** When a round will pass about an hour of wall time, say so before
+  starting and offer the smaller first slice they could try sooner.
+
 # Briefs
 
 Goal · why: what the user reported or wants, in their words, so the worker can judge cases the
@@ -17,7 +35,14 @@ report).
 - State the goal and the method separately; the worker stops and reports if they contradict.
 - Media stays with this session; the brief carries the numbers or timeline read from it.
 - Scouts miss callers made by method reference and by reflection: say so in a scout's brief, and
-  check a "never called" before a builder relies on it.
+  check a "never called" before a builder relies on it. Give a scout a report path
+  (`<scratchpad>/handoffs/scout-<topic>.md`) for anything a later brief will cite; it writes the
+  findings there and returns a summary.
+- Verify commands come from the diff, not from memory: name the project's test picker
+  (`scripts/touched-tests.sh` where it exists) so the tests that drive the changed code run, not
+  only the packages the brief's author thought of.
+- A part of the spec left for a later round is written in the brief under "Not in this round",
+  with the round that takes it.
 - If a worker cannot pin a runtime cause, it commits temporary tagged logging as its own commit;
   this session builds that branch, reproduces once, captures the tagged lines and sends them back.
   The fix goes on top and the log is reverted, never merged.
@@ -76,7 +101,9 @@ sends a bare `./gradlew` back to it. Daemons stay warm; the ledger counts builds
 75 usage limit (it prints the window, the reset time and the fallback; for `cx review`, every
 reviewer is out), 1 other failure.
 `cx limits` shows the 5-hour and 7-day use; a job does not start at 98% or more.
-- **Review**: `cx review <worktree> --base <current branch> [--brief FILE]`, in the background.
+- **Review**: `cx review <worktree> --base <current branch> --brief FILE`, in the background;
+  the brief (saved to a file when it was written) tells the reviewer what was asked and what was
+  left for a later round, so it reports gaps in this round only.
   It reads the diff for what a compile and the tests miss, and never builds (the gradle daemon is
   shared and you build after the merge). The first line of `review.md` is
   `VERDICT: merge|fix-first|reject` (when a `VERDICT:` line is missing, as with Codex's built-in review in markdown or JSON, any P0/P1 finding means fix-first and P2/P3 only means merge). `hooks/review-gate.py` denies merging a worker branch with no

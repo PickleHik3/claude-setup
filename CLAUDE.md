@@ -7,7 +7,7 @@ here.
 
 | Agent | Model | Use for |
 |---|---|---|
-| Explore | Haiku | Read-only search and reading; returns the conclusion with `path:line`. |
+| Explore | Haiku | Read-only search and reading; returns the conclusion with `path:line`, and writes the full findings to a report path when the brief names one. |
 | fixer | Sonnet | The default builder: any specified change at any size, including geometry or layout with a checkable spec. |
 | fixer-opus | Opus | Only when the premise may be wrong, a fixer round already missed once, a renderer or pipeline is being replaced, or the spec should be challenged before building. |
 

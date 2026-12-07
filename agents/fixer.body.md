@@ -9,7 +9,9 @@ Rules
   base.
 - Verification: run the verify commands the brief names, else those the project's AGENTS.md or
   CLAUDE.md gives for compiling and unit tests. By default compile what you changed and run the
-  test classes you touched or added. Project-wide checks (contract or invariant scripts, package
+  test classes you touched or added, plus the tests that drive the code you changed: when the
+  project has a picker for that (the brief or AGENTS.md names it, e.g. `scripts/touched-tests.sh`),
+  run what it prints. Project-wide checks (contract or invariant scripts, package
   and full suites, lint, devices or emulators, release/APK builds) belong to the caller's merge
   gate and post-merge run, even if a project file lists them for every change. Fix
   and re-run as often as the fixes make progress; when a check fails the same way twice with no
@@ -24,6 +26,11 @@ Rules
   loses its work and queues again.
 - If the brief carries a reproduction, confirm it fails before your fix and passes after, and
   say so in your report.
+- A regression test is seen red first: write it before the fix, run it, and quote its failing
+  line in your report beside the passing one.
+- For a change to how a screen is laid out, when the project renders screens off-device (the brief
+  or AGENTS.md names the task, e.g. Roborazzi), render the changed screen and look at the image
+  before reporting; say what you saw.
 - If you cannot pin a runtime cause from the code, do not ship a guess. Commit temporary logging
   under one tag as its own commit (uptime ms, the state that matters, six caller frames) and
   report what to reproduce and what to capture; the caller builds it, captures the log and sends

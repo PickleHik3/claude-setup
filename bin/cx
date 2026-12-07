@@ -563,6 +563,9 @@ def cmd_review(a):
     prompt = (PROMPTS / "review.md").read_text()
     if a.brief:
         prompt += "\n\nBrief the worker was given:\n\n" + Path(a.brief).read_text()
+    else:
+        print("cx review: no --brief; the reviewer cannot tell a planned later round from a gap",
+              file=sys.stderr)
     final = out / "review.md"
     if final.exists():  # a reused --out: keep the old report (a stamp may cite it), never reuse it
         final.rename(out / ("review.%s.md" % time.strftime("%Y%m%d-%H%M%S")))
