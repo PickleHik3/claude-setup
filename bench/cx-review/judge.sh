@@ -34,12 +34,16 @@ for TRY in 1 2; do
     env "${UNSET[@]}" "${SETENV[@]}" \
     claude -p --model "$JMODEL" --effort "$JEFFORT" --output-format json --strict-mcp-config \
       --no-session-persistence \
-      --tools "Read,Grep,Glob,Bash" --allowedTools "Read" "Grep" "Glob" "Bash(git:*)" \
+      --restricted --permission-mode dontAsk \
+      --tools "Read,Grep,Glob,Bash" --allowedTools "Read" "Grep" "Glob" "Bash(git log:*)" "Bash(git diff:*)" \
+      "Bash(git show:*)" "Bash(git status:*)" "Bash(git blame:*)" "Bash(git grep:*)" "Bash(git ls-files:*)" \
+      "Bash(git rev-parse:*)" "Bash(git merge-base:*)" "Bash(git cat-file:*)" "Bash(git branch --show-current)" \
     <"$OUT/$J-prompt.md" >"$RAW" 2>"$OUT/$J-stderr$TRY.log" )
   RC=$?; SECS=$(( $(date +%s) - T0 ))
   python3 -I -c 'import json,sys;r=json.load(open(sys.argv[1]));open(sys.argv[2],"w").write(r.get("result") or "")' \
     "$RAW" "$OUT/$J-text$TRY.txt" 2>/dev/null || : >"$OUT/$J-text$TRY.txt"
-  if grep -qiE "usage limit|hit your [a-z0-9 -]*limit" "$RAW" "$OUT/$J-stderr$TRY.log" 2>/dev/null && [ ! -s "$OUT/$J-text$TRY.txt" ]; then
+  if grep -qiE "usage limit|hit your [a-z0-9 -]*limit" "$RAW" "$OUT/$J-stderr$TRY.log" 2>/dev/null \
+     && python3 -I -c 'import json,sys;sys.exit(0 if json.load(open(sys.argv[1])).get("is_error") else 1)' "$RAW" 2>/dev/null; then
     echo "usage limit" >&2; exit 75
   fi
   ERR=$(python3 -I "$HERE/judge_lib.py" check "$CASE" "$OUT/$J-text$TRY.txt" 2>&1 >/dev/null)

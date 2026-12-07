@@ -10,14 +10,14 @@ while getopts "j:c:" o; do case $o in j) JOBS=$OPTARG;; c) CASES=$OPTARG;; *) ex
 CONFIGS="${BENCH_CONFIGS:-claude-sonnet-5-5 medium;claude-sonnet-5-5 high;claude-opus-5-5 medium;claude-opus-5-5 high}"
 REPS="${BENCH_REPS:-2}"
 [ -n "$CASES" ] || CASES=$(python3 -I -c 'import json,sys;print(" ".join(c["id"] for c in json.load(open(sys.argv[1]))))' "$HERE/cases.json")
-STOP="$HERE/runs/.limit"; rm -f "$STOP"; mkdir -p "$HERE/runs"
+STOP="$HERE/runs/.limit"; FAILED="$HERE/runs/.failed"; rm -f "$STOP" "$FAILED"; mkdir -p "$HERE/runs"
 
 one() {  # case model effort rep
   [ -e "$STOP" ] && return
   local d="$HERE/runs/$1/$2-$3-r$4"
   if [ -f "$d/status" ] && grep -qE '^(ok|timeout)$' "$d/status"; then return; fi
   "$HERE/run.sh" "$1" "$2" "$3" "$4"
-  [ $? -eq 75 ] && touch "$STOP"
+  case $? in 0) ;; 75) touch "$STOP";; *) touch "$FAILED";; esac
 }
 
 # Interleave so a stop leaves every config with some data: rep outermost, then case.
@@ -33,4 +33,5 @@ for rep in $(seq 1 "$REPS"); do
 done
 wait
 [ -e "$STOP" ] && { echo "usage limit hit; rerun to resume" >&2; exit 75; }
+[ -e "$FAILED" ] && { echo "some runs failed (status fail); rerun to retry them" >&2; exit 1; }
 echo "matrix done"

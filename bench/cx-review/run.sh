@@ -16,7 +16,7 @@ REPO="${BENCH_REPO:?set BENCH_REPO to the repo the cases come from}"
 WORK="${BENCH_WORK:-$HOME/.cache/cx-review-bench}"
 OUT="$HERE/runs/$CASE/$MODEL-$EFFORT-r$REP"
 mkdir -p "$OUT" "$WORK"
-rm -f "$OUT/status"
+rm -f "$OUT/status" "$OUT/codex-final.md"
 
 read -r BASE HEAD < <(python3 -I -c '
 import json,sys
@@ -63,7 +63,10 @@ else
     env "${UNSET[@]}" "${SETENV[@]}" \
     claude -p --model "$MODEL" --effort "$EFFORT" --output-format json --strict-mcp-config \
       --no-session-persistence \
-      --tools "Read,Grep,Glob,Bash" --allowedTools "Read" "Grep" "Glob" "Bash(git:*)" \
+      --restricted --permission-mode dontAsk \
+      --tools "Read,Grep,Glob,Bash" --allowedTools "Read" "Grep" "Glob" "Bash(git log:*)" "Bash(git diff:*)" \
+      "Bash(git show:*)" "Bash(git status:*)" "Bash(git blame:*)" "Bash(git grep:*)" "Bash(git ls-files:*)" \
+      "Bash(git rev-parse:*)" "Bash(git merge-base:*)" "Bash(git cat-file:*)" "Bash(git branch --show-current)" \
     <"$OUT/prompt.md" >"$OUT/result.json" 2>>"$OUT/stderr.log" )
 fi
 RC=$?
@@ -128,5 +131,9 @@ print("%s %s %s r%s: %s rc=%d %ds" % (case, model, effort, rep, status, rc, secs
 sys.exit(75 if limit else 0 if status in ("ok", "timeout") else 1)
 E
 EXIT=$?
+# codex exec review writes its own P0-P3 list, not a VERDICT line: convert it, then the run counts.
+if [ "$MODEL" = codex ] && [ "$EXIT" = 1 ]; then
+  python3 -I "$HERE/codex_norm.py" >/dev/null && grep -qx ok "$OUT/status" && EXIT=0
+fi
 rm -rf "$CLONE"
 exit $EXIT

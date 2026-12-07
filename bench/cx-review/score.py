@@ -3,7 +3,7 @@
 Per config, over cases and repeats: real groups found (by severity), recall against the union of real
 groups, false findings (in not-real groups), verdict correctness, median/total cost, time, tokens.
 Codex is one more reviewer (reference row, no cost)."""
-import glob, json, os, statistics as st
+import glob, hashlib, json, os, re, statistics as st
 from collections import defaultdict
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -29,6 +29,10 @@ def main():
             continue
         judged.append(cid)
         J = json.load(open(base + "/" + JUDGEMENT))
+        if J.get("pool_sha256") != hashlib.sha256(open(base + "/pool.json", "rb").read()).hexdigest():
+            print("skip %s: %s was made for another pool (re-judge it)" % (cid, JUDGEMENT))
+            judged.pop()
+            continue
         K = json.load(open(base + "/pool-key.json"))
         sev_of = {f["id"]: f["sev"] for f in json.load(open(base + "/pool.json"))["findings"]}
         grp = {}  # finding id -> group index
@@ -57,7 +61,8 @@ def main():
                 m = json.load(open(d + "/meta.json"))
                 key = (m["model"], m["effort"])
                 first = open(d + "/review.md").readline()
-                verdict = "merge" if "merge" in first.lower() else "fix-first"  # reject counts as fix-first
+                v = re.match(r"\s*VERDICT:\s*(merge|fix-first|reject)\b", first, re.I)
+                verdict = "merge" if v and v.group(1).lower() == "merge" else "fix-first"  # reject counts as fix-first
             a = acc[key]
             a["runs"] += 1
             hit = {grp[f] for f in by_src.get(src, [])} & real

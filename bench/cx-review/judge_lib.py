@@ -3,7 +3,7 @@
   judge_lib.py prompt CASE        print the judge prompt
   judge_lib.py check CASE FILE    extract + validate the judge's JSON from FILE (result text); on success
                                   write runs/CASE/judgement.json, else exit 1 with the reason on stderr."""
-import json, os, re, sys
+import hashlib, json, os, re, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -48,6 +48,10 @@ def prompt(case):
     return PROMPT.format(base=p["base"], pool="\n".join(lines))
 
 
+def pool_sha(case):
+    return hashlib.sha256(open("%s/runs/%s/pool.json" % (HERE, case), "rb").read()).hexdigest()
+
+
 def check(case, path):
     p = json.load(open("%s/runs/%s/pool.json" % (HERE, case)))
     ids = {f["id"] for f in p["findings"]}
@@ -74,6 +78,7 @@ def check(case, path):
     if sorted(seen) != sorted(ids):
         return "ids not covered exactly once (missing %s, extra/dup %s)" % (
             sorted(ids - set(seen))[:5], sorted(x for x in set(seen) if seen.count(x) > 1 or x not in ids)[:5])
+    d["pool_sha256"] = pool_sha(case)  # score.py and agree.py skip a judgement made for another pool
     json.dump(d, open("%s/runs/%s/%s.json" % (HERE, case, judgement_name()), "w"), indent=1)
     return None
 

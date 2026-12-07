@@ -43,6 +43,8 @@ def main():
             lines.append("[%s] %s - %s%s" % (SEV[f["sev"]], f["loc"] or "(no location)", f["title"], body))
         open(d + "/review.md", "w").write("\n".join(lines) + "\n")
         m = json.load(open(d + "/meta.json"))
+        if m.get("rc") != 0:
+            continue  # a failed or timed-out run keeps its status
         m.update(status="ok", usage_limit=False, format="codex-p-list", findings=len(fs))
         json.dump(m, open(d + "/meta.json", "w"), indent=1)
         open(d + "/status", "w").write("ok\n")

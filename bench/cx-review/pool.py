@@ -11,7 +11,9 @@ LOC = re.compile(r"([\w./-]+\.\w+:\d+(?:-\d+)?)")
 # cut them to repo-relative in locations and text alike, so the judge stays blind.
 # Worktrees under .claude/worktrees, bench clones, and the repo or any directory beside it (sibling worktrees).
 REPO = os.environ.get("BENCH_REPO", "")
-ABS = re.compile("|".join([r"/\S*/(?:\.claude/worktrees|cx-review-bench)/[^/\s]+/"] + (
+WORK = os.path.abspath(os.path.expanduser(os.environ.get("BENCH_WORK", "~/.cache/cx-review-bench")))
+ABS = re.compile("|".join([r"/\S*/(?:\.claude/worktrees|cx-review-bench)/[^/\s]+/",
+                           re.escape(WORK) + r"/[^/\s]+/"] + (
     [re.escape(os.path.dirname(os.path.abspath(REPO))) + r"/[^/\s]+/"] if REPO else [])))
 
 

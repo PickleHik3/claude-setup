@@ -5,7 +5,7 @@ default fable) finding by finding.
 Prints overall agreement on real / not-real / unsure, Cohen's kappa, and per reviewer family (Opus,
 Sonnet, Codex) the share of its findings each judge called real. Self-preference by the Opus judge
 would show as a larger Opus-minus-second-judge gap on Opus-written findings than on the others."""
-import glob, json, os, sys
+import glob, hashlib, json, os, sys
 from collections import Counter, defaultdict
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -29,6 +29,10 @@ def main():
     for d in sorted(glob.glob(HERE + "/runs/*/")):
         a, b, k = d + "judgement.json", d + "judgement-%s.json" % TAG, d + "pool-key.json"
         if not (os.path.exists(a) and os.path.exists(b) and os.path.exists(k)):
+            continue
+        pool = hashlib.sha256(open(d + "pool.json", "rb").read()).hexdigest()
+        if any(json.load(open(x)).get("pool_sha256") != pool for x in (a, b)):
+            print("skip %s: a judgement was made for another pool" % os.path.basename(d.rstrip("/")))
             continue
         cases += 1
         va, vb, key = verdicts(a), verdicts(b), json.load(open(k))
