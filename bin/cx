@@ -528,10 +528,24 @@ def review_claude(wt, out, prompt, name, lib):
         if AUTH_RE.search(text) or AUTH_RE.search(err):
             return "unavailable", "%s unavailable: login or authentication error" % name, res
         return "fail", "exit %s" % code, res
-    m = re.search(r"^[ \t]*VERDICT:[ \t]*(?:merge|fix-first|reject)\b(?![ \t]*[|/]).*", text, re.M | re.S)
-    if not m:
+    # The first verdict line outside a code fence (a fenced one is an example); text before it is a
+    # progress note and is cut.
+    lines, fence, at = text.splitlines(), None, None
+    for i, ln in enumerate(lines):
+        f = re.match(r"\s*(`{3,}|~{3,})", ln)
+        if f:
+            mark = f.group(1)
+            if fence is None:
+                fence = mark
+            elif mark[0] == fence[0] and len(mark) >= len(fence):
+                fence = None
+            continue
+        if fence is None and re.match(r"[ \t]*VERDICT:[ \t]*(?:merge|fix-first|reject)\b(?![ \t]*[|/])", ln):
+            at = i
+            break
+    if at is None:
         return "fail", "no VERDICT line in the result", res
-    (Path(out) / "review.md").write_text(text[m.start():].strip() + "\n")
+    (Path(out) / "review.md").write_text("\n".join(lines[at:]).strip() + "\n")
     return "ok", "", res
 
 
@@ -547,7 +561,8 @@ def cmd_review(a):
     if a.brief:
         prompt += "\n\nBrief the worker was given:\n\n" + Path(a.brief).read_text()
     final = out / "review.md"
-    final.unlink(missing_ok=True)  # a stale review.md from a reused --out must not pass for this run
+    if final.exists():  # a reused --out: keep the old report (a stamp may cite it), never reuse it
+        final.rename(out / ("review.%s.md" % time.strftime("%Y%m%d-%H%M%S")))
     # `codex exec review` rejects --base together with a prompt, so the prompt names the range.
     prompt = ("Review the changes on this branch against %s: the commits in `git log %s..HEAD` "
               "and the diff `git diff %s...HEAD`.\n\n" % ((a.base,) * 3)) + prompt

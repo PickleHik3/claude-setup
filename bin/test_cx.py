@@ -68,6 +68,8 @@ if mode == "echo":
     text = "VERDICT: merge|fix-first|reject\\n"
 if mode == "noverdict":
     text = "Looks fine to me.\\n"
+if mode == "fenced":
+    text = "Format:\\n```\\nVERDICT: merge\\n```\\nVERDICT: fix-first\\n[major] a:1 - x - y\\n"
 print(json.dumps({"type": "result", "is_error": False, "result": text,
                   "total_cost_usd": 0.12, "duration_ms": 3456}))
 """
@@ -412,6 +414,25 @@ class T(unittest.TestCase):
         self.assertEqual(rc, 75)
         self.assertNotIn("Traceback", err)
         self.assertIn("not found", out)
+
+    def test_review_claude_ignores_fenced_verdict(self):
+        self.session(10, 10)
+        os.environ["FAKE_MODE"] = "limit"
+        os.environ["FAKE_CLAUDE_LIB"] = "fenced"
+        rc, _, _ = self.review()
+        self.assertEqual(rc, 0)
+        self.assertTrue((self.d / "o" / "review.md").read_text().startswith("VERDICT: fix-first"))
+
+    def test_review_reused_out_keeps_old_report(self):
+        self.session(10, 10)
+        os.environ["FAKE_MODE"] = "limit"
+        self.assertEqual(self.review()[0], 0)
+        os.environ["FAKE_CLAUDE_LIB"] = os.environ["FAKE_CLAUDE_OWN"] = "limit"
+        self.assertEqual(self.review()[0], 75)
+        kept = list((self.d / "o").glob("review.*.md"))
+        self.assertEqual(len(kept), 1)
+        self.assertTrue(kept[0].read_text().startswith("VERDICT: merge"))
+        self.assertFalse((self.d / "o" / "review.md").exists())
 
     def test_review_reused_out_after_claude(self):
         self.session(10, 10)
