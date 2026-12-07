@@ -34,11 +34,21 @@ $A help                   # every subcommand
   memory are sized for two. `emu` (AVD `tl16`) keeps installs and settings between boots;
   `emu2` (AVD `tl16b`) is read-only and resets when stopped. So use `emu` when an install
   must persist, `emu2` for throwaway checks, and both for two checks in parallel. For "any emulator" take `$A lease acquire --any
-  "purpose"` (a running slot first, `emu2` before `emu`); two parallel subagents each take their own slot. A
+  "purpose"` (a remote emulator slot first if one is configured, then a running local slot,
+  `emu2` before `emu`); two parallel subagents each take their own slot. A
   slot is reachable only while running: with its lease held, run `$A -s emuN emu start`
   (about 80 s, KVM-accelerated, rendered on the CPU; refused under 8 GiB of free memory;
   boots queue 20 s apart). Releasing the lease stops an emulator it started, and
   `emu-reaper.timer` stops one left up 15 min with no live lease.
+- a **remote emulator slot**: a targets line with `via=SSH_ALIAS`, `adb=PATH` (the adb on that
+  host, default `adb`), `start=SCRIPT` and `stop=SCRIPT` (scripts in that host's home, run with
+  `bash`; the stop script must stop the emulator even when adb cannot reach it); HOST:PORT is the emulator's adb serial as the host sees it. `ad` runs adb on the host
+  over one reused ssh connection, so it works like `emu`: lease it, `$A -s NAME emu start|stop`,
+  and releasing the lease stops an emulator it started. It is faster than the local slots (a cold
+  boot in about 30 s, rendered on a real GPU), so `--any` prefers it and skips it when its host
+  is unreachable. Install through `$A -s NAME install APK`, which copies the APK over; `serial`
+  and Gradle's own install cannot reach it. Screenshots and dumps are copied back whole, `logcat`
+  streams, and the stale-session check of the local slots does not apply.
 - an exact serial, or a unique piece of the model or product name.
 
 With no `-s`, `ad` uses `$ANDROID_SERIAL`, then the only connected device. When several are
