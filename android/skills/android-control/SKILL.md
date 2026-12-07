@@ -42,7 +42,7 @@ $A help                   # every subcommand
   `emu-reaper.timer` stops one left up 15 min with no live lease.
 - a **remote emulator slot**: a targets line with `via=SSH_ALIAS`, `adb=PATH` (the adb on that
   host, default `adb`), `start=SCRIPT` and `stop=SCRIPT` (scripts in that host's home, run with
-  `bash`; `~/` means that home; the start script exits 3 when an emulator is already running there, and the stop script must stop the emulator even when adb cannot reach it); HOST:PORT is the emulator's adb serial as the host sees it. `ad` runs adb on the host
+  `bash`; in these and in `adb=`, `~/` means that home; the start script exits 3 when an emulator is already running there, and the stop script must stop the emulator even when adb cannot reach it); HOST:PORT is the emulator's adb serial as the host sees it. `ad` runs adb on the host
   over one reused ssh connection, so it works like `emu`: lease it, `$A -s NAME emu start|stop`,
   and releasing the lease stops an emulator it started. It is faster than the local slots (a cold
   boot in about 30 s, rendered on a real GPU), so `--any` prefers it and skips it when its host

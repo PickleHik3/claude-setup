@@ -56,7 +56,10 @@ rrun() { # <ssh-host> cmd args...: run on the host under bash whatever its login
   local host="$1" b64; shift
   [ -d "$HOME/.ssh" ] || mkdir -m 700 "$HOME/.ssh"
   b64="$(printf '%q ' "$@" | base64 -w0)"
-  ${RTIMEOUT:+timeout "$RTIMEOUT"} ssh "${SSH_OPTS[@]}" "$host" "bash -c \"\$(echo $b64 | base64 -d)\""
+  # RTIMEOUT bounds the command on the host itself: a local timeout alone kills the ssh client, but the
+  # shared connection keeps its output pipe open until the remote command ends. The local one (+5 s)
+  # is the backstop for a host that stops answering.
+  ${RTIMEOUT:+timeout $((RTIMEOUT + 5))} ssh "${SSH_OPTS[@]}" "$host" "${RTIMEOUT:+timeout $RTIMEOUT }bash -c \"\$(echo $b64 | base64 -d)\""
 }
 # A remote target may not reuse a local slot name (emu, emu2): the local slot wins everywhere.
 is_remote() { [ -n "${1:-}" ] && ! [[ " $SLOTS " == *" $1 "* ]] && [ -n "$(target_field "$1" via)" ]; }
@@ -73,16 +76,32 @@ rcmd() { local n="$1"; shift; rrun "$(target_field "$n" via)" "$@"; }   # <targe
 # Connect the target's serial on its host and list that host's adb devices; fails when ssh does.
 # A probe is bounded (8 s): ssh's ConnectTimeout does not cover a remote adb that hangs.
 rdevices() { RTIMEOUT=8 rcmd "$1" bash -c '"$0" connect "$1" >/dev/null 2>&1; "$0" devices' "$(rbin "$1")" "$(rserial "$1")" </dev/null; }   # never reads stdin: a piped script must reach the command
-rstate() { local out; out="$(rdevices "$1" 2>/dev/null)" || return 1; awk -v s="$(rserial "$1")" '$1==s {print $2; exit}' <<<"$out"; }   # adb state, empty when absent; fails when unreachable
+rprobe_die() { # <target> <rc> [output]: say why a probe of its host failed
+  local via; via="$(target_field "$1" via)"
+  case $2 in
+    255) die "cannot reach ssh host '$via' for $1 (try: ssh $via true)" ;;
+    124) die "$1: adb on '$via' did not answer within 8 s (its adb server may be restarting; try again)" ;;
+    *)   die "$1: ssh to '$via' works but its adb failed (exit $2; check adb= in the targets file)${3:+: $(tail -1 <<<"$3")}" ;;
+  esac
+}
+rstate() { local out; out="$(rdevices "$1" 2>/dev/null)" || return; awk -v s="$(rserial "$1")" '$1==s {print $2; exit}' <<<"$out"; }   # adb state, empty when absent; fails when unreachable
 rslot_up() { [ "$(rstate "$1")" = device ]; }
-rslot_start() { # <target>: boot its emulator unless one is up or booting; 10 = it already was, 0 = started, 1 = the script failed, 2 = host unreachable
-  local st rc=0
-  st="$(rstate "$1")" || return 2
-  # adb lists a booting emulator as offline before it is a device: that boot is someone else's
-  [ -n "$st" ] && { echo "$1 is already $([ "$st" = device ] && echo running || echo "booting (adb: $st)")" >&2; return 10; }
+rslot_start() { # <target>: boot its emulator unless one is up or booting; 10 = it already was, 0 = started, 1 = the script failed (dies when the probe fails)
+  local st rc=0 out
+  st="$(rstate "$1")" || rprobe_die "$1" $?
+  [ "$st" = device ] && { echo "$1 is already running" >&2; return 10; }
+  if [ -n "$st" ]; then
+    # offline/unauthorized is either a boot in progress or a stale entry of a dead emulator:
+    # drop the entry and look again; a boot comes back the same way, a dead emulator is gone.
+    RTIMEOUT=8 rcmd "$1" "$(rbin "$1")" disconnect "$(rserial "$1")" </dev/null >/dev/null 2>&1 || true
+    st="$(rstate "$1")" || rprobe_die "$1" $?
+    [ -n "$st" ] && { echo "$1 is already $([ "$st" = device ] && echo running || echo "booting (adb: $st)")" >&2; return 10; }
+  fi
   echo "ad: starting $1 on $(target_field "$1" via)" >&2
-  rcmd "$1" bash "$(rpath "$(target_field "$1" start)")" </dev/null || rc=$?
-  [ $rc = 3 ] && { echo "$1 was already starting on its host" >&2; return 10; }   # start-script contract: 3 = already running
+  out="$(rcmd "$1" bash "$(rpath "$(target_field "$1" start)")" </dev/null)" || rc=$?
+  [ -z "$out" ] || echo "$out"
+  # Start-script contract: exit 3 with an "already running" line = an emulator was running there, nothing launched.
+  [ $rc = 3 ] && grep -qx 'already running' <<<"$out" && { echo "$1 was already starting on its host" >&2; return 10; }
   [ $rc = 0 ] || return 1   # 1: the script failed, maybe after launching
 }
 rslot_boot_wait() { # <target>: wait up to 3 min for sys.boot_completed
@@ -157,8 +176,7 @@ pick() {
   if is_remote "$want"; then   # never falls through to a local adb connect of its serial
     via="$(target_field "$want" via)"
     local rc=0; out="$(rdevices "$want" 2>&1)" || rc=$?
-    case $rc in 0) ;; 255|124) die "cannot reach ssh host '$via' for $want (try: ssh $via true)" ;;
-      *) die "$want: ssh to '$via' works but its adb failed (exit $rc; check adb= in the targets file): $(tail -1 <<<"$out")" ;; esac
+    [ $rc = 0 ] || rprobe_die "$want" $rc "$out"
     awk -v s="$(rserial "$want")" '$1==s && $2=="device" {f=1} END {exit !f}' <<<"$out" && { rserial "$want"; return; }
     if is_rslot "$want"; then die "$want is not running. Start it with 'ad -s $want emu start' (lease it first), and run 'ad -s $want emu stop' when you are done"; fi
     die "$want: adb on $via cannot reach $(rserial "$want")"
@@ -222,17 +240,17 @@ lease_try() { # <key> <minutes> <purpose>: take or extend; exit 3 when someone e
   lease_mine "$1" || rm -f "$(lease_file "$1")"
   lease_write "$1" $(( $(date +%s) + $2 * 60 )) "$3" "$started"
 }
-lease_try_any() { # <minutes> <purpose>: lease the first free slot, a running one first; prints it
-  local k pass
-  for k in ${RCANDIDATES:-}; do   # remote emulators first: faster and GPU-rendered (probed before the lock)
+lease_try_any() { # <minutes> <purpose> [remote slot ...]: lease the first free slot, a running one first; prints it
+  local k pass mins="$1" purpose="$2"; shift 2
+  for k in "$@"; do   # remote emulators first: faster and GPU-rendered (the caller probes them before the lock)
     lease_live "$k" && continue
-    lease_try "$k" "$1" "$2" && { echo "$k"; return 0; }
+    lease_try "$k" "$mins" "$purpose" && { echo "$k"; return 0; }
   done
   for pass in running any; do
     for k in emu2 emu; do   # the pool slot first, so throwaway work stays off emu's kept state
       [ $pass = running ] && ! slot_up "$k" && continue
       lease_live "$k" && continue
-      lease_try "$k" "$1" "$2" && { echo "$k"; return 0; }
+      lease_try "$k" "$mins" "$purpose" && { echo "$k"; return 0; }
     done
   done
   return 1
@@ -323,8 +341,8 @@ lease_cmd() { # ad -s KEY lease acquire [--for MIN] [--wait] "purpose" | acquire
       if [ $any = 1 ]; then
         is_slot "$key" || is_rslot "$key" || die "--any picks an emulator slot; drop -s $key, or use -s emu"
         while :; do
-          RCANDIDATES="$(rcandidates)"   # ssh probes run outside the lock, so they never hold up other sessions
-          if got="$(lease_locked lease_try_any "$mins" "$purpose")"; then
+          # ssh probes run outside the lock, so they never hold up other sessions
+          if got="$(lease_locked lease_try_any "$mins" "$purpose" $(rcandidates))"; then
             echo "leased $got for $mins min: $purpose"; return
           fi
           [ $wait = 1 ] && [ "$(date +%s)" -lt $deadline ] || die "every emulator slot is leased:\n$(lease_status)"
@@ -553,7 +571,6 @@ case "$cmd" in
       start)
              if is_rslot "$SLOT"; then   # remote: no memory check or ANR loop here, that is local
                rc=0; rslot_start "$SLOT" || rc=$?
-               [ $rc = 2 ] && die "cannot reach ssh host '$(target_field "$SLOT" via)' for $SLOT (try: ssh $(target_field "$SLOT" via) true)"
                if [ $rc != 10 ]; then   # the script ran: this lease owns stopping it, even if it or the boot wait failed
                  lease_locked lease_write "$SLOT" "$(lease_get "$SLOT" expires)" "$(lease_get "$SLOT" purpose)" 1
                fi
