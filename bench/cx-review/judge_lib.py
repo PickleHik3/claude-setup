@@ -44,7 +44,9 @@ Pooled findings:
 
 def prompt(case):
     p = json.load(open("%s/runs/%s/pool.json" % (HERE, case)))
-    lines = ["%s [%s] %s" % (f["id"], f["sev"], f["text"]) for f in p["findings"]]
+    # Codex's original findings keep their location apart from the text; reviewers' lines carry it inline.
+    lines = ["%s [%s] %s%s" % (f["id"], f["sev"], f["loc"] + " - " if f.get("loc") and f["loc"] not in f["text"] else "",
+                               f["text"]) for f in p["findings"]]
     return PROMPT.format(base=p["base"], pool="\n".join(lines))
 
 

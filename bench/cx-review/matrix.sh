@@ -9,7 +9,9 @@ JOBS=3; CASES=""
 while getopts "j:c:" o; do case $o in j) JOBS=$OPTARG;; c) CASES=$OPTARG;; *) exit 2;; esac; done
 CONFIGS="${BENCH_CONFIGS:-claude-sonnet-5-5 medium;claude-sonnet-5-5 high;claude-opus-5-5 medium;claude-opus-5-5 high}"
 REPS="${BENCH_REPS:-2}"
-[ -n "$CASES" ] || CASES=$(python3 -I -c 'import json,sys;print(" ".join(c["id"] for c in json.load(open(sys.argv[1]))))' "$HERE/cases.json")
+[ -n "$CASES" ] || CASES=$(python3 -I -c 'import json,sys;print(" ".join(c["id"] for c in json.load(open(sys.argv[1]))))' "$HERE/cases.json") \
+  || { echo "cases.json missing or malformed: run cases.py first" >&2; exit 2; }
+[ -n "${CASES// }" ] || { echo "no cases to run" >&2; exit 2; }
 STOP="$HERE/runs/.limit"; FAILED="$HERE/runs/.failed"; rm -f "$STOP" "$FAILED"; mkdir -p "$HERE/runs"
 
 one() {  # case model effort rep

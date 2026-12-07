@@ -68,6 +68,8 @@ would send workers after non-issues.
 ## Known limits
 - The judge sees finding text, which may still carry style cues of a reviewer; ids are only shuffled.
 - Truth is the judge's call, so the verdict score depends on it; "unsure" groups count as neither.
+- In the 2026-12 judging, Codex's original findings reached the judge without their file location
+  (fixed since); that can only have lowered the reference row, not the fresh runs.
 - Small sample (6 cases); one repo; large diffs only; past branches, no worker brief.
 - Reads are not confined to the clone (Read works on any path); Bash(git:*) allows any git command
   in the clone, whose origin remote is removed.

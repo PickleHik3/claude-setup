@@ -133,7 +133,7 @@ E
 EXIT=$?
 # codex exec review writes its own P0-P3 list, not a VERDICT line: convert it, then the run counts.
 if [ "$MODEL" = codex ] && [ "$EXIT" = 1 ]; then
-  python3 -I "$HERE/codex_norm.py" >/dev/null && grep -qx ok "$OUT/status" && EXIT=0
+  python3 -I "$HERE/codex_norm.py" "$OUT" >/dev/null && grep -qx ok "$OUT/status" && EXIT=0
 fi
 rm -rf "$CLONE"
 exit $EXIT

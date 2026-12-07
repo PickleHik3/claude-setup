@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""codex_norm.py: turn fresh `codex exec review` runs into the bench's review format.
+"""codex_norm.py [RUN_DIR ...]: turn fresh `codex exec review` runs into the bench's review format.
 
 `codex exec review` ignores the prompt's output format and writes its own list:
 "- [P1] title — /abs/path:12-14" with an indented body. For each runs/*/codex-*-r*/ whose
 codex-final.md has no VERDICT line, write review.md as "VERDICT: fix-first|merge" (fix-first when
 any P0/P1, the rule cx uses) plus one "[blocker|major|minor] loc - title - body" line per finding,
-and mark the run ok. Runs with an empty final message stay as run.sh left them. Idempotent."""
-import glob, json, os, re
+and mark the run ok. Runs with an empty final message stay as run.sh left them. Idempotent.
+With RUN_DIRs only those runs are normalised (run.sh passes its own, so parallel runs never
+rewrite each other's meta.json); with none, every Codex run."""
+import glob, json, os, re, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SEV = {"P0": "blocker", "P1": "major", "P2": "minor", "P3": "minor"}
@@ -28,7 +30,8 @@ def parse(text):
 
 
 def main():
-    for d in sorted(glob.glob(HERE + "/runs/*/codex-*-r[0-9]*")):
+    dirs = [os.path.abspath(a).rstrip("/") for a in sys.argv[1:]] or sorted(glob.glob(HERE + "/runs/*/codex-*-r[0-9]*"))
+    for d in dirs:
         final = d + "/codex-final.md"
         if not os.path.exists(final) or not os.path.exists(d + "/meta.json"):
             continue  # still running
