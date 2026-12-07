@@ -81,6 +81,10 @@ every command that can change the device refuses without one and names the holde
 `pm clear`: for a lease-free read use the look commands instead. Each command extends your
 lease by 10 minutes. Subagents share their session's lease.
 
+**The user may be watching.** A lease taken from a Herdr terminal opens a live view of that emulator beside
+your pane in the Nightglass layout (it streams with scrcpy, 4.0 or newer, and python3 on the emulator host), and
+releasing the lease closes it. Drive as if someone is looking, and release when you're done.
+
 **Picking up again after a pause** (a resumed worker, or you after waiting on something): your
 lease may have lapsed. Ten idle minutes free it, the reaper stops a slot 15 minutes after that, and
 a pool slot comes back empty: no build, no data, no settings. Another session may also have

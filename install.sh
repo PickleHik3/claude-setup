@@ -176,6 +176,11 @@ if [ "$ANDROID" = 1 ]; then
     cp "$R/android/targets.example" "$HOME/.config/ad/targets"
     echo "created ~/.config/ad/targets: edit it to name your devices"
   fi
+  # Not installed here (no sudo): the emulator host needs scrcpy 4.0+ and python3 for the Herdr emulator dock's
+  # live view, and ffmpeg for `ad record` and `ad frames`.
+  for p in scrcpy python3 ffmpeg; do
+    command -v "$p" >/dev/null 2>&1 || echo "Android: $p is not installed (install it with your package manager)"
+  done
 fi
 
 # 4 and 5. Plugin dependency and systemd.

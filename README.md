@@ -96,6 +96,10 @@ An app opts into faster, cheaper checks with a `docs/agents/device-map.md` in it
 (package, build and install, how to reach each screen); `ad` and `device-checker` read it when
 present. Edit `~/.config/ad/targets` (copied from `android/targets.example`) to name your devices.
 
+On the machine that runs the emulators, install scrcpy (4.0 or newer), python3 and ffmpeg yourself; `install.sh
+--android` names any that are missing. scrcpy and python3 carry the live emulator view in the Herdr Nightglass
+layout, which opens beside an agent's pane while it holds a lease. ffmpeg is for `ad record` and `ad frames`.
+
 ## Not included
 
 - Per-account settings beyond the merged keys, and credentials.
