@@ -86,7 +86,7 @@ fall back to questions in the terminal.
 - Device leases: one driver per device at a time across sessions; anything that changes a device
   needs its lease.
 - An emulator pool of two slots (`android/systemd/`), with a reaper timer that stops an emulator
-  left up with no live lease. Enable with `systemctl --user enable --now emu-reaper.timer`; edit
+  30 minutes after its last lease ended (`AD_EMU_KEEP_MIN`). Enable with `systemctl --user enable --now emu-reaper.timer`; edit
   the unit's AVD names and SDK path for your machine.
 - `device-checker` (`android/agents/`): a subagent that checks a change the way an end user meets
   it and reports with evidence. Hand device-level goals to it.

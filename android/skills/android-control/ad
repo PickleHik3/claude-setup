@@ -10,7 +10,9 @@ TARGETS="${AD_TARGETS:-$HOME/.config/ad/targets}"
 # One adb server (5037) for every agent; a private server hides devices from the rest.
 unset ANDROID_ADB_SERVER_PORT ADB_SERVER_SOCKET
 
-die() { echo -e "ad: $*" >&2; exit 1; }
+# The message is also kept for the call log ($$ is the top-level pid even inside $(...)).
+AD_ERRF="${XDG_RUNTIME_DIR:-/tmp}/ad-err.$$"
+die() { echo -e "ad: $*" >&2; [ "${AD_LOG_FILE:-off}" = off ] || printf '%s' "$*" > "$AD_ERRF" 2>/dev/null || true; exit 1; }
 
 devices() { adb devices -l 2>/dev/null | awk 'NR>1 && $2=="device"'; }
 
@@ -120,7 +122,7 @@ rslot_stop() { RTIMEOUT=180 rcmd "$1" bash "$(rpath "$(target_field "$1" stop)")
 
 # Local emulator slots. `emu` is AVD tl16 (writable, keeps installs and settings between boots).
 # emu2 is a -read-only copy of AVD tl16b, so it can run beside emu; it loses installs
-# and settings when stopped. Each runs as a user service; the pool ones are one template unit.
+# and settings when stopped. A slot stays up EMU_KEEP after its lease ends (`emu reap`). Each runs as a user service; the pool ones are one template unit.
 SLOTS="emu emu2"
 MEMINFO="${AD_MEMINFO:-/proc/meminfo}"
 MIN_FREE_GIB=8               # refuse a start when less than this much memory is available
@@ -138,26 +140,33 @@ mem_free_gib() { awk '/^MemAvailable:/ {print int($2 / 1048576)}' "$MEMINFO"; }
 
 # Boot a slot through its user service (only `ad emu start` calls this).
 ensure_emu() { # <slot>
-  local slot="$1" serial unit i t0 left
+  local slot="$1" serial unit i t0 last watch=0
   serial="$(slot_field "$slot" serial)"; unit="$(slot_field "$slot" unit)"
   systemctl --user cat "$unit" >/dev/null 2>&1 || die "no $unit user service on this machine"
   if ! slot_up "$slot"; then
-    echo "ad: starting $slot (about 80 s)" >&2
-    # One launch at a time across every session, and none within BOOT_GAP s of the last one.
+    echo "ad: starting $slot (emu resumes from its snapshot in about 15 s; a cold boot takes about 80 s)" >&2
+    watch=20
+    # One launch at a time across every session, and none within BOOT_GAP s of the last one
+    # (its time is kept in .boot.last, so only a second launch waits out the gap).
     mkdir -p "$LEASES"
     (
       flock -w 600 8 || die "another session is booting an emulator; try again in a minute"
-      t0=$(date +%s)
+      last="$(cat "$LEASES/.boot.last" 2>/dev/null || echo 0)"
+      t0=$(( BOOT_GAP - ($(date +%s) - last) )); [ $t0 -gt 0 ] && [ $t0 -le $BOOT_GAP ] && sleep $t0
+      date +%s > "$LEASES/.boot.last"
       systemctl --user start "$unit"
       for i in $(seq 1 120); do slot_up "$slot" && break; sleep 1; done
-      left=$(( BOOT_GAP - ($(date +%s) - t0) )); [ $left -gt 0 ] && sleep $left
       exit 0
     ) 8>"$LEASES/.boot"
+    # Booted the moment adb sees it = resumed from a snapshot: no cold-boot ANR to wait for.
+    [ "$(adb -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] && watch=3
   fi
   for i in $(seq 1 180); do
     if [ "$(adb -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
       # A CPU-rendered cold boot often raises "System UI isn't responding"; answer Wait.
-      for i in $(seq 1 20); do
+      # A slot that was already up is past that and is handed over at once; one resumed from a
+      # snapshot is watched for 3 s only.
+      for i in $(seq 1 $watch); do
         if adb -s "$serial" shell dumpsys window 2>/dev/null | grep -q 'mCurrentFocus=.*Application Not Responding'; then
           S="$serial" ui_dump --find aerr_wait --xy >/dev/null 2>&1 \
             && adb -s "$serial" shell input tap $(S="$serial" ui_dump --find aerr_wait --xy) \
@@ -181,12 +190,12 @@ pick() {
     local rc=0; out="$(rdevices "$want" 2>&1)" || rc=$?
     [ $rc = 0 ] || rprobe_die "$want" $rc "$out"
     awk -v s="$(rserial "$want")" '$1==s && $2=="device" {f=1} END {exit !f}' <<<"$out" && { rserial "$want"; return; }
-    if is_rslot "$want"; then die "$want is not running. Start it with 'ad -s $want emu start' (lease it first), and run 'ad -s $want emu stop' when you are done"; fi
+    if is_rslot "$want"; then die "$want is not running. Start it with 'ad -s $want emu start' (lease it first)"; fi
     die "$want: adb on $via cannot reach $(rserial "$want")"
   fi
   if is_slot "$want"; then
     slot_up "$want" && { slot_field "$want" serial; return; }
-    die "$want is not running. Start it with 'ad -s $want emu start' (lease it first), and run 'ad -s $want emu stop' when you are done$([ "$(slot_field "$want" avd)" = tl16b ] && echo ". It is read-only: a fresh start has nothing from earlier runs, so install your build again")"
+    die "$want is not running. Start it with 'ad -s $want emu start' (lease it first)$([ "$(slot_field "$want" avd)" = tl16b ] && echo ". It is read-only: a fresh start has nothing from earlier runs, so install your build again")"
   fi
   if [ -n "$want" ] && addr="$(target_addr "$want")"; then connect_target "$addr"; return; fi
   list="$(devices)"
@@ -211,6 +220,7 @@ pick() {
 LEASES="${AD_LEASES:-$HOME/.local/state/ad/leases}"
 OWNER="${AD_OWNER:-${CLAUDE_CODE_SESSION_ID:-manual}}"
 LEASE_IDLE=$((10 * 60))      # a lease lives at least this long after its holder's last command
+EMU_KEEP=$(( ${AD_EMU_KEEP_MIN:-30} * 60 ))   # an emulator stays up this long after its lease was released or lapsed
 
 lease_key() { # key for the target string, or for a resolved serial
   local k
@@ -273,8 +283,19 @@ rcandidates() { local k; for k in $(rslots); do lease_live "$k" && continue; rde
 lease_locked() { mkdir -p "$LEASES"; ( flock -w 10 9 || die "lease lock busy"; "$@" ) 9>"$LEASES/.lock"; }
 # A remote stop is slow, so the stopper holds the slot with a short reservation (its own owner and a
 # unique token) and renews it every 60 s until the stop script exits; the lease file is deleted only
-# if it is still that same reservation. due = expired lease that started the emulator.
-reap_due() { [ -f "$(lease_file "$1")" ] && ! lease_live "$1" && [ "$(lease_get "$1" started_emu)" = 1 ]; }
+# if it is still that same reservation. due = a lease that started the emulator and ended EMU_KEEP ago.
+lease_ended() { local exp; exp="$(lease_get "$1" expires)"; [ -n "$exp" ] && [ $(( $(date +%s) - exp )) -ge "$EMU_KEEP" ]; }   # <key>
+reap_due() { [ -f "$(lease_file "$1")" ] && ! lease_live "$1" && [ "$(lease_get "$1" started_emu)" = 1 ] && lease_ended "$1"; }
+# A local slot is due when it is up with no live lease and its last lease ended EMU_KEEP ago; one
+# started by hand, with no lease on record, when it has been up that long.
+local_due() { # <slot>
+  slot_active "$1" || return 1
+  lease_live "$1" && return 1
+  if [ -f "$(lease_file "$1")" ]; then lease_ended "$1"; return; fi
+  local up; up="$(systemctl --user show -p ActiveEnterTimestamp --value "$(slot_field "$1" unit)")"
+  [ $(( $(date +%s) - $(date -d "$up" +%s) )) -ge "$EMU_KEEP" ]
+}
+local_claim() { local_due "$1" && res_write "$1" reaper "stopping an idle emulator" "$2"; }   # <slot> <token>   (under lease_locked)
 res_write() { # <key> <owner> <purpose> <token> [renew]   (under lease_locked); renew only while the token is still ours
   if [ "${5:-}" = renew ]; then [ "$(lease_get "$1" token)" = "$4" ] || return 0; fi
   OWNER="$2" LEASE_TOKEN="$4" lease_write "$1" $(( $(date +%s) + 120 )) "$3" 1
@@ -297,6 +318,7 @@ rstop_reserved() { # <key> <owner> <purpose> [due]: stop a remote slot while hol
   if [ $rc = 0 ]; then lease_locked res_drop "$key" "$tok" || true; fi
   return $rc
 }
+lease_end() { lease_mine "$1" && lease_write "$1" "$(date +%s)" "$(lease_get "$1" purpose)" "$(lease_get "$1" started_emu)"; return 0; }   # <key>   (under lease_locked)
 lease_holder() { # one line describing the holder of <key>
   local exp; exp="$(lease_get "$1" expires)"; local left=$(( ${exp:-0} - $(date +%s) ))
   echo "$1 is leased by $(lease_get "$1" owner) for \"$(lease_get "$1" purpose)\", $((left / 60)) min left"
@@ -372,12 +394,14 @@ lease_cmd() { # ad -s KEY lease acquire [--for MIN] [--wait] "purpose" | acquire
       done ;;
     release)
       lease_mine "$key" || { lease_live "$key" && die "$(lease_holder "$key"); not yours to release"; echo "no lease on $key"; return; }
-      if is_slot "$key" && [ "$(lease_get "$key" started_emu)" = 1 ]; then
-        systemctl --user stop "$(slot_field "$key" unit)" && echo "$key stopped (this lease started it)"
-      elif is_rslot "$key" && [ "$(lease_get "$key" started_emu)" = 1 ]; then
-        # The slot stays reserved to this owner, renewed, for the whole stop.
-        rstop_reserved "$key" "$OWNER" "$(lease_get "$key" purpose)" || die "$key: its stop script failed"
-        echo "$key stopped (this lease started it)"; echo "released $key"; return
+      # An emulator slot stays up for the next driver: the lease is left behind as ended now, and the
+      # reaper stops the emulator EMU_KEEP later unless someone leased it meanwhile.
+      if is_slot "$key" || is_rslot "$key"; then
+        lease_locked lease_end "$key"
+        up=0; if is_slot "$key"; then slot_active "$key" && up=1; else [ "$(lease_get "$key" started_emu)" = 1 ] && up=1; fi
+        if [ $up = 1 ]; then echo "released $key (its emulator stays up $((EMU_KEEP / 60)) min for the next driver; for a clean one, 'ad -s $key emu stop' before releasing)"
+        else echo "released $key"; fi
+        return
       fi
       rm -f "$(lease_file "$key")"; echo "released $key" ;;
     status) lease_status ;;
@@ -389,7 +413,7 @@ lease_status() {
   for f in "$LEASES"/*; do
     [ -f "$f" ] || continue; k="$(basename "$f")"; any=1
     if lease_live "$k"; then echo "$(lease_holder "$k")$([ "$(lease_get "$k" owner)" = "$OWNER" ] && echo ' (you)')"
-    else echo "$k: free (expired lease from $(lease_get "$k" owner))"; fi
+    else echo "$k: free (last leased by $(lease_get "$k" owner))"; fi
   done
   [ $any = 1 ] || echo "no leases"
 }
@@ -400,25 +424,34 @@ TARGET="${ANDROID_SERIAL:-}"
 if [ "${1:-}" = "-s" ]; then TARGET="${2:?ad: -s needs a name, serial, model or emu|emu2}"; shift 2; fi
 cmd="${1:-help}"; shift || true
 
-# Every call appends one JSON line (start time, duration, target, command, arguments, exit code;
-# `type` logs only the length of its text)
+# Every call appends one JSON line (start time, duration, target, command, arguments, exit code,
+# and `err`, the message of a failed call; `type` logs only the length of its text, secrets are redacted)
 # to $AD_LOG, by default a file per day under ~/.local/state/ad/log. AD_LOG=off turns it off;
 # AD_RUN tags the lines of one run so a round's commands can be picked out and timed.
+log_redact() {
+  printf '%s' "$1" | tr '\n' ' ' | sed -E \
+    -e 's/(pass(word|wd)?|secret|token|api[_-]?key|authorization|bearer|cookie|credential)([^ =:]*)(=|: ?| +)("[^"]*"|'"'[^']*'"'|[^ ]+)/\1\3\4<redacted>/Ig' \
+    -e 's/[A-Za-z0-9+_=-]{40,}/<redacted>/g'
+}
 ad_log_start() {
   AD_LOG_FILE="${AD_LOG:-$HOME/.local/state/ad/log/$(date +%F).jsonl}"
   [ "$AD_LOG_FILE" = off ] && return 0
   mkdir -p "$(dirname "$AD_LOG_FILE")" 2>/dev/null || { AD_LOG_FILE=off; return 0; }
   AD_LOG_T0="$(date +%s%3N)"; AD_LOG_CMD="$cmd"; AD_LOG_ARGS="$*"
-  # What `type` types may be a password: log only its length.
-  [ "$cmd" = type ] && AD_LOG_ARGS="<${#AD_LOG_ARGS} chars>"
+  # What `type` types may be a password: log only its length. In every other command a value that
+  # follows a secret-looking name, and any long token-like word, is replaced by its length.
+  if [ "$cmd" = type ]; then AD_LOG_ARGS="<${#AD_LOG_ARGS} chars>"; else AD_LOG_ARGS="$(log_redact "$AD_LOG_ARGS")"; fi
   trap ad_log_end EXIT
 }
 ad_log_end() {
-  local rc=$? esc
+  local rc=$? esc err=""
   [ "${AD_LOG_FILE:-off}" = off ] && return 0
-  esc="$(printf '%s' "${AD_LOG_ARGS:0:400}" | tr '\n\t' '  ' | sed 's/\\/\\\\/g; s/"/\\"/g')"
-  printf '{"t":%s,"ms":%s,"run":"%s","target":"%s","cmd":"%s","args":"%s","exit":%s}\n' \
-    "$AD_LOG_T0" "$(( $(date +%s%3N) - AD_LOG_T0 ))" "${AD_RUN:-}" "${TARGET:-}" "$AD_LOG_CMD" "$esc" "$rc" \
+  jesc() { printf '%s' "$1" | tr '\n\t' '  ' | sed 's/\\/\\\\/g; s/"/\\"/g'; }
+  esc="$(jesc "${AD_LOG_ARGS:0:400}")"
+  # Why it failed: the message `die` left; a failure of adb itself leaves only the exit code.
+  if [ -f "$AD_ERRF" ]; then [ $rc = 0 ] || err="$(jesc "$(log_redact "$(head -c 300 "$AD_ERRF")")")"; rm -f "$AD_ERRF"; fi
+  printf '{"t":%s,"ms":%s,"run":"%s","target":"%s","cmd":"%s","args":"%s","exit":%s%s}\n' \
+    "$AD_LOG_T0" "$(( $(date +%s%3N) - AD_LOG_T0 ))" "${AD_RUN:-}" "${TARGET:-}" "$AD_LOG_CMD" "$esc" "$rc" "${err:+,\"err\":\"$err\"}" \
     >>"$AD_LOG_FILE" 2>/dev/null || true
 }
 ad_log_start "$@"
@@ -548,9 +581,32 @@ ui_dump() {
   a exec-out cat /sdcard/ad-ui.xml | python3 "$HERE/ui.py" "$@"
 }
 
-# Escape text for `input text`.
+# Text for `input text`, as one single-quoted word for the device shell, so nothing in it is
+# expanded or run there ($, `, ;, #, quotes). `input` itself turns %s into a space.
 esc() {
-  printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/ /%s/g' -e "s/'/\\\\'/g" -e 's/"/\\"/g' -e 's/&/\\&/g' -e 's/</\\</g' -e 's/>/\\>/g' -e 's/(/\\(/g' -e 's/)/\\)/g' -e 's/|/\\|/g' -e 's/;/\;/g' -e 's/\*/\\*/g' -e 's/~/\\~/g'
+  local t="${1// /%s}" q="'\\''"
+  printf "'%s'" "${t//\'/$q}"
+}
+
+# Multi-finger gestures: `input` moves one finger only, so Gesture.java runs on the device as the
+# shell user (app_process) and injects MotionEvents with several pointers. It is built into a dex
+# jar once per version (javac and d8 from the Android SDK, here), then pushed to each device once.
+gesture() { # <ms> <path>...
+  local src="$HERE/Gesture.java" sdk="${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}" ver jar dev plat d8 tmp out rc=0
+  ver="$(sha256sum "$src" | cut -c1-12)"
+  jar="${XDG_CACHE_HOME:-$HOME/.cache}/ad/gesture-$ver.jar"; dev="/data/local/tmp/ad-gesture-$ver.jar"
+  if [ ! -f "$jar" ]; then
+    plat="$(ls -d "$sdk"/platforms/android-*/android.jar 2>/dev/null | sort -V | tail -1)"
+    d8="$(ls -d "$sdk"/build-tools/*/d8 2>/dev/null | sort -V | tail -1)"
+    command -v javac >/dev/null && [ -n "$plat" ] && [ -n "$d8" ] || die "pinch and fingers need javac, an SDK platform and build-tools (d8) on this machine to build their helper once"
+    tmp="$(mktemp -d)"; mkdir -p "$(dirname "$jar")"
+    javac -nowarn --release 8 -cp "$plat" -d "$tmp" "$src" 2>"$tmp/err" && "$d8" --min-api 24 --lib "$plat" --output "$tmp/out.jar" "$tmp"/*.class 2>>"$tmp/err" \
+      || { out="$(tail -5 "$tmp/err")"; rm -rf "$tmp"; die "could not build the gesture helper:\n$out"; }
+    mv "$tmp/out.jar" "$jar"; rm -rf "$tmp"
+  fi
+  sh_ "[ -f $dev ]" </dev/null 2>/dev/null || { sh_ "rm -f /data/local/tmp/ad-gesture-*.jar" </dev/null 2>/dev/null || true; a push "$jar" "$dev" >/dev/null 2>&1 || die "could not copy the gesture helper to the device"; }
+  out="$(sh_ "CLASSPATH=$dev app_process / Gesture $*" </dev/null 2>&1)" || rc=$?
+  [ $rc = 0 ] && ! grep -q 'Exception' <<<"$out" || die "the gesture was not injected:\n$(tail -4 <<<"$out")"
 }
 
 # "x y" as is; "text" -> center of the first matching node.
@@ -604,23 +660,25 @@ case "$cmd" in
                rslot_stop "$SLOT" || die "$SLOT: its stop script failed"
                lease_locked lease_write "$SLOT" "$(lease_get "$SLOT" expires)" "$(lease_get "$SLOT" purpose)" 0   # nothing left for a release to stop
                echo "$SLOT stopped"
-             else systemctl --user stop "$(slot_field "$SLOT" unit)" && echo "$SLOT stopped"; fi ;;
+             else systemctl --user stop "$(slot_field "$SLOT" unit)" && echo "$SLOT stopped"
+               lease_locked lease_write "$SLOT" "$(lease_get "$SLOT" expires)" "$(lease_get "$SLOT" purpose)" 0; fi ;;
       reap)  # run by emu-reaper.timer: stop each emulator that no live lease holds
         find "$SEEN" -type f -mtime +2 -delete 2>/dev/null || true
         for k in $SLOTS; do
           slot_active "$k" || continue
-          lease_live "$k" && continue
-          up="$(systemctl --user show -p ActiveEnterTimestamp --value "$(slot_field "$k" unit)")"
-          [ $(( $(date +%s) - $(date -d "$up" +%s) )) -lt $((15 * 60)) ] && continue   # just booted
           pgrep -f 'gradle.*connected[A-Za-z]*AndroidTest' >/dev/null && continue      # instrumentation run
-          echo "ad: no live lease on $k; stopping it (up since $up)"
-          rm -f "$(lease_file "$k")"
-          systemctl --user stop "$(slot_field "$k" unit)"
+          # Claimed under the lease lock, so a session that leases the slot first keeps its emulator,
+          # and one that comes during the stop is told the reaper holds it.
+          tok="$(date +%s%N).$$"
+          lease_locked local_claim "$k" "$tok" || continue
+          echo "ad: no lease on $k for $((EMU_KEEP / 60)) min; stopping it"
+          systemctl --user stop "$(slot_field "$k" unit)" || true
+          lease_locked res_drop "$k" "$tok" || true
         done
         for k in $(rslots); do   # a remote emulator only when its expired lease says this tool started it
           lease_locked reap_due "$k" || continue
           RTIMEOUT=8 rcmd "$k" true </dev/null >/dev/null 2>&1 || continue   # host unreachable: try again next run
-          echo "ad: no live lease on $k; stopping it"   # whatever adb says: the stop script must work with adb dead
+          echo "ad: no lease on $k for $((EMU_KEEP / 60)) min; stopping it"   # whatever adb says: the stop script must work with adb dead
           rc=0; rstop_reserved "$k" reaper "stopping an unleased remote emulator" due || rc=$?
           if [ $rc != 0 ] && [ $rc != 2 ]; then echo "ad: $k: its stop script failed; the record stays for the next run" >&2; fi
         done ;;
@@ -647,6 +705,36 @@ case "$cmd" in
       *)     sh_ input swipe "$@" ;;
     esac ;;
   type)    sh_ input text "$(esc "$*")" ;;   # ASCII only
+  pinch)   # ad pinch in|out [TEXT | X Y] [--dist PX] [--angle DEG] [MS]   (two fingers, about the screen centre or an element)
+    dir="${1:-}"; shift || true
+    [ "$dir" = in ] || [ "$dir" = out ] || die "usage: ad pinch in|out [TEXT | X Y] [--dist PX] [--angle DEG] [MS]"
+    dist=""; ang=45; ms=400; pos=()
+    while [ $# -gt 0 ]; do case "$1" in --dist) dist="$2"; shift 2 ;; --angle) ang="$2"; shift 2 ;; *) pos+=("$1"); shift ;; esac; done
+    # A trailing number is the duration, unless it is the Y of "X Y".
+    np=${#pos[@]}
+    if [ $np = 3 ] || { [ $np = 1 ] && [[ "${pos[0]}" =~ ^[0-9]+$ ]]; } || { [ $np = 2 ] && ! [[ "${pos[0]}" =~ ^[0-9]+$ ]] && [[ "${pos[1]}" =~ ^[0-9]+$ ]]; }; then
+      ms="${pos[$((np-1))]}"; unset "pos[$((np-1))]"
+    fi
+    read -r w h <<<"$(sh_ wm size | tr -d '\r' | tail -1 | awk '{print $3}' | tr x ' ')"
+    if [ ${#pos[@]} -gt 0 ]; then xy="$(resolve_xy "${pos[@]}")" || exit 1; read -r cx cy <<<"$xy"; else cx=$((w/2)); cy=$((h/2)); fi
+    # The fingers sit on a line through the centre at --angle: far apart = --dist from the centre
+    # (default 30% of the shorter side), close = 12% of that; kept on screen.
+    read -r p1 p2 <<<"$(awk -v cx="$cx" -v cy="$cy" -v w="$w" -v h="$h" -v d="$dist" -v a="$ang" -v dir="$dir" 'BEGIN {
+      m = (w < h ? w : h); far = (d == "" ? m * 0.30 : d); near = far * 0.12; if (near < 40) near = 40
+      r = a * 3.14159265 / 180; ux = cos(r); uy = -sin(r)
+      # shrink the far radius until both far points are 8 px inside the screen
+      for (i = 0; i < 40; i++) { ok = 1
+        for (s = -1; s <= 1; s += 2) { x = cx + s * ux * far; y = cy + s * uy * far; if (x < 8 || y < 8 || x > w - 8 || y > h - 8) ok = 0 }
+        if (ok) break; far *= 0.9 }
+      if (near > far * 0.5) near = far * 0.5
+      from = (dir == "out" ? near : far); to = (dir == "out" ? far : near)
+      printf "%d,%d:%d,%d %d,%d:%d,%d\n", cx + ux * from, cy + uy * from, cx + ux * to, cy + uy * to, cx - ux * from, cy - uy * from, cx - ux * to, cy - uy * to }')"
+    gesture "$ms" "$p1" "$p2" ;;
+  fingers) # ad fingers MS PATH PATH [PATH ...]   PATH = x,y:x,y[:x,y ...]   (one finger per path, all moving together)
+    ms="${1:-}"; shift || true
+    [[ "$ms" =~ ^[0-9]+$ ]] && [ $# -ge 1 ] || die "usage: ad fingers MS x,y:x,y x,y:x,y [...]   (each path is one finger; e.g. a two-finger swipe down: ad fingers 300 400,600:400,1500 700,600:700,1500)"
+    for p in "$@"; do [[ "$p" =~ ^[0-9]+,[0-9]+(:[0-9]+,[0-9]+)+$ ]] || die "fingers: '$p' is not a path (x,y:x,y[:x,y ...], whole pixels)"; done
+    gesture "$ms" "$@" ;;
   key)     for k in "$@"; do sh_ input keyevent "KEYCODE_${k#KEYCODE_}"; done ;;
   back)    sh_ input keyevent KEYCODE_BACK ;;
   home)    sh_ input keyevent KEYCODE_HOME ;;

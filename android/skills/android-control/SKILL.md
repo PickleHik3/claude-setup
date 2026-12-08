@@ -28,27 +28,36 @@ $A help                   # every subcommand
   `drop=SSH_ALIAS` for the drop install route (section 5).
 
 - `emu`, `emu2`: the two local Android 16 emulators (`emulator-5554`, `-5556`), each a stock
-  Pixel 7-like phone at 1080x2400 and 420 dpi with Google APIs, the a recent Android version, running arm64 apps through translation (install x86_64 builds where an app runs its
-  own native binaries). There are only these two; when both are leased, wait for one
+  Pixel 7-like phone at 1080x2400 and 420 dpi with Google APIs. They are x86_64 and run arm64
+  apps through translation (install an x86_64 build where an app runs its own native binaries).
+  There are only these two; when both are leased, wait for one
   (`--wait`) rather than creating or launching another emulator, since the host's disk and
   memory are sized for two. `emu` (AVD `tl16`) keeps installs and settings between boots;
   `emu2` (AVD `tl16b`) is read-only and resets when stopped. So use `emu` when an install
-  must persist, `emu2` for throwaway checks, and both for two checks in parallel. For "any emulator" take `$A lease acquire --any
+  must persist, `emu2` for throwaway checks, and both for two checks in parallel.
+
+  For "any emulator" take `$A lease acquire --any
   "purpose"` (a remote emulator slot first if one is configured, then a running local slot,
   `emu2` before `emu`); two parallel subagents each take their own slot. A
   slot is reachable only while running: with its lease held, run `$A -s emuN emu start`
-  (about 80 s, KVM-accelerated, rendered on the CPU; refused under 8 GiB of free memory;
-  boots queue 20 s apart). Releasing the lease stops an emulator it started, and
-  `emu-reaper.timer` stops one left up 15 min with no live lease.
-- a **remote emulator slot**: a targets line with `via=SSH_ALIAS`, `adb=PATH` (the adb on that
-  host, default `adb`), `start=SCRIPT` and `stop=SCRIPT` (scripts in that host's home, run with
-  `bash`; in these and in `adb=`, `~/` means that home; the start script exits 3 and prints the line `already running` when an emulator is already running there, and the stop script must stop the emulator even when adb cannot reach it); HOST:PORT is the emulator's adb serial as the host sees it. `ad` runs adb on the host
-  over one reused ssh connection, so it works like `emu`: lease it, `$A -s NAME emu start|stop`,
-  and releasing the lease stops an emulator it started. It is faster than the local slots (a cold
-  boot in about 30 s, rendered on a real GPU), so `--any` prefers it and skips it when its host
-  is unreachable. Install through `$A -s NAME install APK`, which copies the APK over; `serial`
-  and Gradle's own install cannot reach it. Screenshots and dumps are copied back whole, `logcat`
-  streams, and the stale-session check of the local slots does not apply.
+  (KVM-accelerated, rendered on the CPU; refused under 8 GiB of free memory; boots queue 20 s
+  apart; at once when the slot is already up). `emu` resumes from a snapshot saved when it
+  stopped, in about 15 s, with the screen and apps as they were left, so press `home` or
+  relaunch your app before you rely on what is in front. `emu2` cold-boots in about 80 s.
+
+  **An emulator outlives its lease.** Releasing leaves it running for the next driver, and
+  `emu-reaper.timer` stops it once 30 minutes have passed with no lease on it. So a slot you
+  lease may already be up, and `emu2` may still hold the last driver's installs and settings:
+  check with `$A -s emu2 pkgs`, or for a clean `emu2` run `$A -s emu2 emu stop` and then
+  `emu start`. Stop a slot yourself only for that reason.
+- a **remote emulator slot**: a targets line with `via=`, `start=` and `stop=` (the line's
+  format is in `targets.example`). `ad` runs adb on that host over one reused ssh connection,
+  so it works like `emu`: lease it, `$A -s NAME emu start|stop`, and it stays up 30 minutes
+  after its lease ends. It is faster than the local slots (a cold boot in about 30 s, rendered
+  on a real GPU), so `--any` prefers it and skips it when its host is unreachable. Install
+  through `$A -s NAME install APK`, which copies the APK over; `serial` and Gradle's own
+  install cannot reach it. Screenshots and dumps are copied back whole, `logcat` streams, and
+  the stale-session check of the local slots does not apply.
 - an exact serial, or a unique piece of the model or product name.
 
 With no `-s`, `ad` uses `$ANDROID_SERIAL`, then the only connected device. When several are
@@ -72,10 +81,10 @@ devices, so one driver at a time:
 $A -s emu lease acquire "verify palette chips"   # --wait to queue, --for MIN (default 30)
 $A lease acquire --any "purpose"                 # first free emulator slot, a running one first
 $A -s emu lease status                           # who holds what
-$A -s emu lease release                          # when done; stops an emulator your lease started
+$A -s emu lease release                          # when done; the emulator stays up 30 min for the next driver
 ```
 
-Looking (`status`, `top`, `ui`, `find`, `shot`, `zoom`, `logcat`, getters) needs no lease;
+Looking (`status`, `top`, `ui`, `find`, `shot`, `zoom`, `record`, `logcat`, `crash`, `pkgs`, `perms`, getters) needs no lease;
 every command that can change the device refuses without one and names the holder. Raw
 `adb` and `shell` always need one, reads included, because `ad` cannot tell `getprop` from
 `pm clear`: for a lease-free read use the look commands instead. Each command extends your
@@ -86,8 +95,8 @@ your pane in the Nightglass layout (it streams with scrcpy, 4.0 or newer, and py
 releasing the lease closes it. Drive as if someone is looking, and release when you're done.
 
 **Picking up again after a pause** (a resumed worker, or you after waiting on something): your
-lease may have lapsed. Ten idle minutes free it, the reaper stops a slot 15 minutes after that, and
-a pool slot comes back empty: no build, no data, no settings. Another session may also have
+lease may have lapsed. Ten idle minutes free it, the reaper stops the slot 30 minutes after that, and
+a stopped `emu2` comes back empty: no build, no data, no settings. Another session may also have
 driven the slot meanwhile. `ad` notices both cases and refuses your first command once, saying
 what happened. When that happens, or you get "no lease" or "not running" on a slot you used before,
 re-lease it and start it, then reinstall and redo the setup before you carry on. Don't report
@@ -135,11 +144,20 @@ matters, as in tests, bug reproductions and typing into a terminal.
 
 - `$A tap "Sign in"` matches text, desc or id, and prefers a clickable node.
   `$A tap 300 640` taps coordinates, and `$A long ...` long-presses.
-- `$A type "hello"` types ASCII only. For a terminal, send one word per call with
+- `$A type "hello"` types ASCII only, punctuation and quotes included as written. For a terminal, send one word per call with
   `$A key SPACE` between words, and `$A key ENTER` to run it. On the emulator `input text`
   drops a letter now and then ("Buy mik"), so read the field back with `ui` before `key ENTER`
   and retype if it is wrong.
 - `$A swipe up|down|left|right`, `$A key ENTER TAB`, `$A back`, `$A home`.
+- `$A pinch out` and `$A pinch in` move two fingers apart or together about the screen centre
+  (zoom in, zoom out). `$A pinch out "Map"` or `$A pinch in 540 1200` centres on an element or
+  a point; `--dist PX` sets how far from the centre the fingers travel, `--angle DEG` the line
+  they sit on (default 45), and a last number the duration in ms (default 400).
+- `$A fingers MS PATH PATH ...` is any other multi-finger gesture: each `PATH` is one finger,
+  `x,y:x,y[:x,y ...]`, and all fingers move together over `MS`. A two-finger swipe down is
+  `$A fingers 300 400,600:400,1500 700,600:700,1500`; a rotation is two arcs given as a few
+  points each. Both commands build a small helper on first use (javac and the SDK's d8), about
+  2 s per gesture after that; check the result with `shot` or `frames` as for any step.
 - `$A launch PKG` starts the app's launcher activity and prints the start time.
 
 **Verify.** A subagent's "done" is its own claim. The step is done when `ad` shows
@@ -192,8 +210,7 @@ or the phone, and so does the final look of every change.
 - **Install:** `$A install app.apk` keeps the app's data, like an update. `--fresh`
   uninstalls first so the first-run flow shows, and `$A clear PKG` resets without
   reinstalling. Check the ABI with `status`: an APK built for another ABI fails with
-  `INSTALL_FAILED_NO_MATCHING_ABIS`. Phones are usually arm64. The emulator is x86_64 and also runs
-  arm64 builds through translation.
+  `INSTALL_FAILED_NO_MATCHING_ABIS`. Phones are usually arm64; the emulators take x86_64 and arm64 builds (section 1).
 - **Installs on a phone can go through a drop repo.** The Tailscale relay to a phone can crawl
   (11–33 KB/s seen), so a 58 MB `adb install` would have taken an hour and
   dropped when the phone changed network. Both ends reach GitHub fast, though. So for a named

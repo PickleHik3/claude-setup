@@ -3,6 +3,12 @@
 phone    <tailscale-host-or-ip>:5555
 tablet   <tailscale-host-or-ip>:5555
 # A remote emulator slot: adb runs on SSH_ALIAS (an ssh host from ~/.ssh/config), and HOST:PORT is
-# the emulator's serial as that host sees it. start/stop are scripts in that host's home, run with bash; the start script exits 3 and prints the line "already running" when an emulator is already running there, and the stop script must stop the emulator even when adb cannot reach it.
-# `ad lease acquire --any` takes it before the local emulators.
+# the emulator's serial as that host sees it. `ad lease acquire --any` takes it before the local
+# emulators. Fields:
+#   via=SSH_ALIAS   the host adb runs on
+#   adb=PATH        the adb on that host (default `adb`)
+#   start=SCRIPT    boots the emulator; exits 3 and prints the line "already running" when one is
+#                   already running there
+#   stop=SCRIPT     stops it, and must work even when adb cannot reach the emulator
+# The scripts live in that host's home and are run with bash; in them and in adb=, `~/` means that home.
 # remote-emu  127.0.0.1:5555  via=SSH_ALIAS adb=.local/bin/adb start=emu-start.sh stop=emu-stop.sh
