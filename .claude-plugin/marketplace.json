@@ -1,7 +1,0 @@
-{
-  "name": "claude-setup",
-  "owner": { "name": "PickleHik3" },
-  "plugins": [
-    { "name": "grill-view", "source": "./mods/grill-view", "description": "A pane beside the chat that shows the visuals of the current grilling round" }
-  ]
-}

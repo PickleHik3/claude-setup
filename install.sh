@@ -192,16 +192,6 @@ if [ "${CLAUDE_SETUP_NO_SYSTEM:-}" != 1 ]; then
     else
       claude plugin install "$PLUGIN" || echo "plugin install failed: run  claude plugin install $PLUGIN"
     fi
-    # grill-view (mods/grill-view), the grilling skills' pane. This repo is a folder marketplace,
-    # so the plugin is read from mods/grill-view itself, not from an installed copy.
-    if ! claude plugin marketplace list 2>/dev/null | grep -q "claude-setup"; then
-      claude plugin marketplace add "$R" || echo "marketplace add failed: run  claude plugin marketplace add $R"
-    fi
-    if claude plugin list 2>/dev/null | grep -q "grill-view"; then
-      echo "plugin grill-view already installed"
-    else
-      claude plugin install grill-view@claude-setup || echo "plugin install failed: run  claude plugin install grill-view@claude-setup"
-    fi
   else
     echo "claude not on PATH: later run  claude plugin install $PLUGIN"
   fi

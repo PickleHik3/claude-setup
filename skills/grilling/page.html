@@ -1,0 +1,352 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Grilling: TOPIC</title>
+<!-- The grilling page. Copy this file, keep <style> and <script> as they are, and write the body.
+     The body below is a sample of every block; replace all of it. -->
+<style>
+  :root {
+    color-scheme: light dark;
+    --paper: #f6f3ec; --card: #fffdf8; --ink: #1d1b16; --soft: #6b6557; --line: #dcd5c5;
+    --accent: #0b6e5f; --accent-soft: #d9efe9; --warn: #a4530a; --warn-soft: #fbe9d2;
+    --radius: 14px; --mono: ui-monospace, "JetBrains Mono", "SF Mono", Menlo, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --paper: #15140f; --card: #1e1c16; --ink: #ece7da; --soft: #a39c8a; --line: #38342a;
+      --accent: #5fd0bb; --accent-soft: #17352f; --warn: #f0a85a; --warn-soft: #3a2a14;
+    }
+  }
+  *, *::before, *::after { box-sizing: border-box; }
+  body { margin: 0; background: var(--paper); color: var(--ink);
+    font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; -webkit-font-smoothing: antialiased; }
+  main { max-width: 1180px; margin: 0 auto; padding: 28px 20px 120px; }
+  h1 { font-size: 1.6rem; line-height: 1.2; margin: 0; letter-spacing: -0.01em; text-wrap: balance; }
+  h2 { font-size: .78rem; letter-spacing: .12em; text-transform: uppercase; color: var(--soft);
+    margin: 36px 0 12px; font-weight: 600; }
+  p { margin: 0 0 .6em; text-wrap: pretty; }
+  code, kbd { font-family: var(--mono); font-size: .88em; background: var(--accent-soft);
+    padding: .08em .35em; border-radius: 5px; overflow-wrap: anywhere; }
+  img, svg, video { max-width: 100%; height: auto; }
+  table { border-collapse: collapse; width: 100%; font-size: .92rem; }
+  th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-size: .74rem; letter-spacing: .08em; text-transform: uppercase; color: var(--soft); }
+  td { font-variant-numeric: tabular-nums; }
+
+  /* Head: title, where the session stands */
+  .head { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: baseline; justify-content: space-between; }
+  .head .state { color: var(--soft); font-size: .9rem; }
+
+  /* The design tree: nested lists, one item per decision */
+  .tree, .tree ol { list-style: none; margin: 0; padding: 0; }
+  .tree { display: flex; flex-wrap: wrap; gap: 8px 18px; }
+  .tree ol { margin: 6px 0 0 9px; padding-left: 14px; border-left: 1px solid var(--line); display: grid; gap: 6px; }
+  .tree li > span { display: inline-flex; align-items: center; gap: 7px; font-size: .88rem; }
+  .tree li > span::before { content: ""; width: 10px; height: 10px; border-radius: 50%;
+    border: 2px solid var(--soft); flex: none; }
+  .tree .done > span { color: var(--soft); }
+  .tree .done > span::before { background: var(--soft); }
+  .tree .open > span { font-weight: 600; }
+  .tree .open > span::before { border-color: var(--accent); background: var(--accent);
+    box-shadow: 0 0 0 4px var(--accent-soft); }
+  .tree .later > span { color: var(--soft); }
+  .tree .later > span::before { border-style: dashed; }
+  .tree b { font-weight: 400; color: var(--ink); }
+
+  /* One decision: the visual beside its question */
+  .decision { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: 0;
+    background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+    margin: 0 0 20px; overflow: hidden; }
+  .decision > * { min-width: 0; }
+  .decision .visual { margin: 0; padding: 18px; border-right: 1px solid var(--line);
+    display: flex; flex-direction: column; gap: 10px; justify-content: center;
+    background: color-mix(in srgb, var(--paper) 55%, var(--card)); }
+  .decision .visual img { border-radius: 8px; outline: 1px solid var(--line); display: block; margin: 0 auto; }
+  .decision .visual pre { font: 13px/1.35 var(--mono); margin: 0; overflow-x: auto; }
+  .decision .visual figcaption { font-size: .82rem; color: var(--soft); }
+  .decision .ask { padding: 18px 20px; display: flex; flex-direction: column; gap: 10px; }
+  .decision .tag { font: 600 .74rem/1 var(--mono); letter-spacing: .06em; color: var(--accent); text-transform: uppercase; }
+  .decision h3 { margin: 0; font-size: 1.12rem; line-height: 1.3; text-wrap: balance; }
+  .decision .rests { font-size: .86rem; color: var(--soft); border-left: 3px solid var(--line); padding-left: 10px; margin: 0; }
+  .decision.plain, .decision.pictures { grid-template-columns: minmax(0, 1fr); }
+  .decision.plain { max-width: 720px; }
+
+  /* Options */
+  .options { display: grid; gap: 8px; margin: 2px 0; }
+  .options label { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 10px; align-items: start;
+    padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; cursor: pointer;
+    transition: border-color .12s, background .12s; }
+  .options label:hover { border-color: var(--accent); }
+  .options label:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); }
+  .options input { margin: 4px 0 0; accent-color: var(--accent); grid-row: span 2; }
+  .options strong { font-weight: 600; }
+  .options small { color: var(--soft); font-size: .85rem; grid-column: 2; }
+  .rec { font: 600 .66rem/1 var(--mono); letter-spacing: .06em; text-transform: uppercase;
+    background: var(--accent); color: var(--card); padding: 3px 6px; border-radius: 4px; margin-left: 6px; vertical-align: 2px; }
+  /* Options that are pictures: each option is its own figure */
+  .pictures .options { grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; }
+  .pictures .options label { grid-template-columns: minmax(0, 1fr); padding: 12px; }
+  .pictures .options figure { margin: 0 0 8px; }
+  .pictures .options figure :is(svg, img) { display: block; width: 100%; max-height: 190px; object-fit: contain; }
+  .pictures .options input { position: absolute; opacity: 0; }
+  .pictures .options label:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .pictures .options small { grid-column: 1; }
+
+  .note { width: 100%; min-height: 40px; resize: vertical; font: inherit; font-size: .92rem; color: inherit;
+    background: transparent; border: 1px dashed var(--line); border-radius: 10px; padding: 8px 10px; }
+  .note:focus { outline: none; border-style: solid; border-color: var(--accent); }
+
+  /* An assumption the reader can change; the visual follows it */
+  .assume { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; font-size: .86rem;
+    background: var(--warn-soft); color: var(--warn); border-radius: 8px; padding: 6px 10px; }
+  .assume input[type=range] { accent-color: var(--warn); flex: 1 1 120px; }
+  .assume output { font: 600 .86rem var(--mono); }
+
+  /* What a diagram says, one sentence per arrow */
+  .reads { font-size: .82rem; color: var(--soft); }
+  .reads summary { cursor: pointer; }
+  .reads ul { margin: 6px 0 0; padding-left: 18px; }
+
+  /* Earlier rounds, folded */
+  .trail { border-top: 1px solid var(--line); margin-top: 44px; padding-top: 6px; }
+  .trail summary { cursor: pointer; color: var(--soft); font-size: .9rem; padding: 8px 0; }
+  .trail td:first-child { font: 600 .8rem var(--mono); color: var(--accent); white-space: nowrap; }
+
+  /* The finished spec */
+  .spec section { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+    padding: 18px 20px; margin: 0 0 18px; }
+  .spec section > h3 { margin: 0 0 10px; font-size: 1.05rem; }
+  .spec .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 18px; }
+  .spec .cols > * { min-width: 0; }
+  .unsure { color: var(--warn); }
+
+  /* Send bar */
+  .sendbar { position: fixed; left: 0; right: 0; bottom: 0; display: flex; gap: 14px; align-items: center;
+    justify-content: center; padding: 12px 16px calc(12px + env(safe-area-inset-bottom));
+    background: color-mix(in srgb, var(--card) 92%, transparent); backdrop-filter: blur(8px);
+    border-top: 1px solid var(--line); font-size: .92rem; z-index: 5; }
+  .sendbar button { font: 600 .95rem system-ui, sans-serif; color: var(--card); background: var(--accent);
+    border: 0; border-radius: 10px; padding: 10px 18px; cursor: pointer; }
+  .sendbar button:disabled { opacity: .4; cursor: default; }
+  .sendbar button:active:not(:disabled) { transform: scale(.97); }
+  .sent .decision { opacity: .6; pointer-events: none; }
+
+  @media (max-width: 820px) {
+    main { padding: 18px 12px 120px; }
+    .decision { grid-template-columns: minmax(0, 1fr); }
+    .decision .visual { border-right: 0; border-bottom: 1px solid var(--line); }
+  }
+</style>
+</head>
+<body>
+<main>
+
+<!-- HEAD: the topic, and where the session stands. -->
+<header class="head">
+  <h1>Where the reading list is stored</h1>
+  <span class="state">Round 2 · 2 settled · 3 open · 1 later</span>
+</header>
+
+<!-- TREE: every decision found so far. done = settled (answer in <b>), open = asked in this
+     round, later = waits for an open one. Nest a decision under the one it hangs off. -->
+<h2>Design tree</h2>
+<ol class="tree">
+  <li class="done"><span>Q1 Who reads it · <b>one person</b></span>
+    <ol>
+      <li class="open"><span>Q3 Storage</span>
+        <ol><li class="later"><span>Backup</span></li></ol>
+      </li>
+    </ol>
+  </li>
+  <li class="done"><span>Q2 Devices · <b>phone and laptop</b></span>
+    <ol><li class="open"><span>Q4 List screen</span></li></ol>
+  </li>
+  <li class="open"><span>Q5 Name</span></li>
+</ol>
+
+<h2>Round 2</h2>
+
+<!-- DECISION, visual beside the question. One <form> per decision; data-lavish-question is its
+     number and data-title its short name. The first option is the recommended one. -->
+<form class="decision" data-lavish-question="Q3" data-title="Storage">
+  <figure class="visual">
+    <svg viewBox="0 0 420 190" role="img" aria-label="Sync flow">
+      <title>How a saved item reaches the other device</title>
+      <g fill="none" stroke="currentColor" stroke-width="1.5">
+        <rect x="10" y="60" width="110" height="60" rx="10"/><rect x="155" y="60" width="110" height="60" rx="10"/>
+        <rect x="300" y="60" width="110" height="60" rx="10"/>
+        <path id="phone-store" d="M120 90h35" marker-end="url(#a)"/><path id="store-laptop" d="M265 90h35" marker-end="url(#a)"/>
+      </g>
+      <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+        <path d="M0 0l10 5-10 5z" fill="currentColor"/></marker></defs>
+      <g font-size="13" text-anchor="middle" fill="currentColor">
+        <text x="65" y="94">Phone</text><text x="210" y="94">Store</text><text x="355" y="94">Laptop</text>
+      </g>
+    </svg>
+    <!-- An assumption the answer rests on. Give the control a name; its value goes back with the
+         answer. Write a short script that redraws the visual when it changes. -->
+    <label class="assume">Assumed items saved per day
+      <input type="range" name="items_per_day" min="1" max="200" value="20"
+             oninput="this.nextElementSibling.value = this.value"><output>20</output></label>
+    <!-- Under every diagram: each arrow as one sentence. -->
+    <details class="reads"><summary>What this diagram says</summary><ul>
+      <li>The phone writes each saved item to the store.</li>
+      <li>The laptop reads items from the store.</li>
+    </ul></details>
+  </figure>
+  <div class="ask">
+    <span class="tag">Q3 Storage</span>
+    <h3>Where does the list live?</h3>
+    <p class="rests">Rests on: Q1 says one reader, and Q2 says two devices.</p>
+    <div class="options">
+      <label><input type="radio" name="answer" value="One SQLite file, synced">
+        <strong>One SQLite file, synced <span class="rec">Recommended</span></strong>
+        <small>One file to back up. Sync conflicts are possible if both devices write offline.</small></label>
+      <label><input type="radio" name="answer" value="A hosted database">
+        <strong>A hosted database</strong>
+        <small>No conflicts. It needs a server and a login.</small></label>
+    </div>
+    <textarea class="note" name="note" placeholder="Something else, or a note"></textarea>
+  </div>
+</form>
+
+<!-- DECISION whose options are pictures: use it when the options look different. -->
+<form class="decision pictures" data-lavish-question="Q4" data-title="List screen">
+  <div class="ask">
+    <span class="tag">Q4 List screen</span>
+    <h3>Which list screen opens first?</h3>
+    <div class="options">
+      <label><input type="radio" name="answer" value="Dense rows">
+        <figure><svg viewBox="0 0 200 120" role="img" aria-label="Dense rows">
+          <g fill="none" stroke="currentColor" stroke-width="1.5"><rect x="4" y="4" width="192" height="112" rx="8"/>
+          <path d="M16 26h168M16 46h168M16 66h168M16 86h168"/></g></svg></figure>
+        <strong>Dense rows <span class="rec">Recommended</span></strong>
+        <small>Twelve items on one phone screen.</small></label>
+      <label><input type="radio" name="answer" value="Cards">
+        <figure><svg viewBox="0 0 200 120" role="img" aria-label="Cards">
+          <g fill="none" stroke="currentColor" stroke-width="1.5"><rect x="4" y="4" width="192" height="112" rx="8"/>
+          <rect x="16" y="16" width="78" height="88" rx="6"/><rect x="106" y="16" width="78" height="88" rx="6"/></g></svg></figure>
+        <strong>Cards</strong>
+        <small>Four items on one phone screen, each with its cover.</small></label>
+    </div>
+    <textarea class="note" name="note" placeholder="Something else, or a note"></textarea>
+  </div>
+</form>
+
+<!-- DECISION with no visual: wording, naming, a plain preference. -->
+<form class="decision plain" data-lavish-question="Q5" data-title="Name">
+  <div class="ask">
+    <span class="tag">Q5 Name</span>
+    <h3>What is the app called on the home screen?</h3>
+    <div class="options">
+      <label><input type="radio" name="answer" value="Shelf">
+        <strong>Shelf <span class="rec">Recommended</span></strong><small>Short, and free on both stores (checked today).</small></label>
+      <label><input type="radio" name="answer" value="Later">
+        <strong>Later</strong><small>Says what it is for. <span class="unsure">Not verified: store availability.</span></small></label>
+    </div>
+    <textarea class="note" name="note" placeholder="Something else, or a note"></textarea>
+  </div>
+</form>
+
+<!-- TRAIL: earlier rounds, one row per settled decision, no visuals. -->
+<details class="trail">
+  <summary>Earlier rounds (2 settled)</summary>
+  <table>
+    <tr><td>Q1</td><td>Who reads it</td><td>One person.</td></tr>
+    <tr><td>Q2</td><td>Devices</td><td>Phone and laptop. Note: "the laptop is offline on flights".</td></tr>
+  </table>
+</details>
+
+<!-- SPEC: the last page. When the frontier is empty, the body holds only the head, this block and
+     one confirm decision. Arrange it by how the thing works, not by question number. The sample
+     sits in a <template> so it does not draw; in the real page it goes straight into <main>. -->
+<template>
+<div class="spec">
+  <section><h3>Flow</h3><pre class="mermaid">flowchart LR; Phone-->Store-->Laptop</pre>
+    <details class="reads"><summary>What this diagram says</summary><ul><li>...</li></ul></details></section>
+  <div class="cols">
+    <section><h3>Decisions</h3><table><tr><th>Part</th><th>Choice</th><th>Why</th></tr></table></section>
+    <section><h3>Not decided, on purpose</h3><table>...</table></section>
+  </div>
+</div>
+<form class="decision plain" data-lavish-question="Confirm" data-title="Spec">
+  <div class="ask"><span class="tag">Confirm</span><h3>Is this the spec?</h3>
+    <div class="options">
+      <label><input type="radio" name="answer" value="Yes, this is the spec"><strong>Yes, this is the spec</strong></label>
+      <label><input type="radio" name="answer" value="Change something"><strong>Change something</strong><small>Say what in the note, or annotate the part.</small></label>
+    </div>
+    <textarea class="note" name="note" placeholder="What to change"></textarea></div>
+</form>
+</template>
+
+</main>
+
+<div class="sendbar" hidden>
+  <span class="count"></span>
+  <button type="button" disabled>Send answers</button>
+</div>
+
+<script>
+// Answers stay local until "Send answers": then each answered decision is queued once and the
+// queue is sent to the agent. Opened without Lavish, the answers are copied for pasting.
+(() => {
+  const forms = [...document.querySelectorAll('form[data-lavish-question]')];
+  const bar = document.querySelector('.sendbar');
+  if (!forms.length) return;
+  const count = bar.querySelector('.count'), button = bar.querySelector('button');
+  bar.hidden = false;
+
+  const read = (form) => {
+    const picked = [...form.querySelectorAll('.options input:checked')].map((i) => i.value);
+    const note = (form.querySelector('.note')?.value || '').trim();
+    const assumptions = {};
+    for (const el of form.querySelectorAll('.assume [name]')) assumptions[el.name] = el.type === 'checkbox' ? el.checked : el.value;
+    return { question: form.dataset.lavishQuestion, title: form.dataset.title || '', picked, note, assumptions };
+  };
+  const answered = (a) => a.picked.length > 0 || a.note !== '';
+  const line = (a) => {
+    let s = `${a.question} ${a.title}: ${a.picked.join(' + ') || '(no option picked)'}`;
+    if (a.note) s += `. Note: ${a.note}`;
+    const as = Object.entries(a.assumptions).map(([k, v]) => `${k}=${v}`).join(', ');
+    return as ? `${s}. Assumptions as set: ${as}` : s;
+  };
+  const refresh = () => {
+    const n = forms.map(read).filter(answered).length;
+    count.textContent = `${n} of ${forms.length} answered`;
+    button.disabled = n === 0;
+  };
+  for (const form of forms) {
+    form.addEventListener('submit', (e) => e.preventDefault());
+    form.addEventListener('input', refresh);
+  }
+  refresh();
+
+  button.addEventListener('click', async () => {
+    const answers = forms.map((form) => ({ form, a: read(form) })).filter(({ a }) => answered(a));
+    if (window.lavish?.queuePrompt) {
+      for (const { form, a } of answers)
+        window.lavish.queuePrompt(line(a), { tag: 'answer', text: line(a), element: form, queueKey: a.question, data: a });
+      window.lavish.sendQueuedPrompts();
+      count.textContent = 'Sent. The next round appears here.';
+    } else {
+      const text = answers.map(({ a }) => line(a)).join('\n');
+      try { await navigator.clipboard.writeText(text); count.textContent = 'Copied. Paste the answers into the chat.'; }
+      catch { count.textContent = text; }
+    }
+    button.disabled = true;
+    document.body.classList.add('sent');
+  });
+})();
+</script>
+<script type="module">
+// Mermaid loads only when the page has a diagram written in it.
+if (document.querySelector('.mermaid')) {
+  const { default: mermaid } = await import('https://cdn.jsdelivr.net/npm/mermaid@11.15.0/dist/mermaid.esm.min.mjs');
+  mermaid.initialize({ startOnLoad: false, theme: matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'neutral' });
+  await mermaid.run({ querySelector: '.mermaid' });
+}
+</script>
+</body>
+</html>

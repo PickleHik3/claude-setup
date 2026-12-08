@@ -1,6 +1,6 @@
 ---
 name: grill-me
-description: A relentless interview to sharpen a plan or design, with visuals beside the questions.
+description: A relentless interview to sharpen a plan or design, on a web page that puts each question beside its visual.
 disable-model-invocation: true
 ---
 

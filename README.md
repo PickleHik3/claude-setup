@@ -34,8 +34,7 @@ Start with [docs/orchestration.md](docs/orchestration.md).
 | `docs/usage-tracking.md` | What is measured, how cost is computed, its limits |
 | `skills/delegating/` | Loaded before a brief or a merge: the parts of a brief, worktree rules, the merge review |
 | `skills/wrap-up/` | `/wrap-up`: land or park a session's branches and remove its worktrees |
-| `skills/grilling/`, `grill-me/`, `grill-with-docs/` | Fork of mattpocock's grilling: AskUserQuestion rounds, with a visual beside each question that needs one |
-| `mods/grill-view/` | The pane those visuals draw in (a Claude Code mod), installed from this repo as a local marketplace |
+| `skills/grilling/`, `grill-me/`, `grill-with-docs/` | Fork of mattpocock's grilling: the interview runs on one web page served by Lavish (`lavish-axi`), each question beside its visual, ending as a visual spec; `grilling/page.html` is the page's layout |
 | `fish/claude-images.fish` | Sets `CLAUDE_CODE_FORCE_TERMINAL_IMAGES=1` in herdr-core shells, where Claude Code's image check fails though the clients draw pictures |
 | `bin/agent-tidy`, `systemd/agent-tidy.*` | Daily cleanup of merged agent worktrees (dry run unless `--apply`; timer off by default) |
 | `android/` | Optional module, see below |
@@ -59,21 +58,22 @@ only the config directory, `~/.local/bin`, `~/.config/systemd/user`, `~/.config/
 the resume-gate, pkill-gate, wait-loop-gate, gradle-gate and usage-collect hooks, and `skillOverrides` setting `mattpocock-skills:diagnosing-bugs` to `user-invocable-only` (its
 description matches every bug report and it stops for a scripted reproduction; `/diagnosing-bugs`
 still runs it) and mattpocock's `grilling`, `grill-me` and `grill-with-docs` to `off` (this repo's
-forks replace them). It adds this repo as the `claude-setup` plugin marketplace and installs
-`grill-view` from it; the plugin is read from `mods/grill-view` itself, so an edit there reaches a
-session at `/reload-plugins`.
+forks replace them).
 
 `fixer.md` and `fixer-opus.md` are generated files, not links. Edit the parts under `agents/` in
 this repo and re-run `./install.sh`.
 
 The agent-tidy timer is off by default: `systemctl --user enable --now agent-tidy.timer`.
 
-## The one dependency
+## Dependencies
 
 `mattpocock-skills` from the official marketplace, used for `domain-modeling` (which
 `grill-with-docs` calls) and its other skills. The installer runs
 `claude plugin install mattpocock-skills@claude-plugins-official` when `claude` is on your PATH,
 and prints the command if that fails.
+
+The grilling skills also need `lavish-axi` on your PATH (`npm i -g lavish-axi`); without it they
+fall back to questions in the terminal.
 
 ## Android module
 
