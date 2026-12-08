@@ -52,15 +52,14 @@ side, rough corners, text touching an icon. They come from four gaps:
    with the condition it shows (theme, font, locale). Reviewers given only a folder open a
    few full screens and skip the crops. Ask the reviewer to read every listed file and to
    say which ones it read.
-   - **If you can spawn agents** (you are the main session), spawn one general-purpose
-     agent with that brief.
-   - **If you can't** (you are a delegated worker), end your report with a
-     `Reviewer brief:` block containing exactly that brief, so the main session can run it.
+   Spawn the `device-checker` agent with that brief, and tell it to judge only the listed
+   images and to leave the device alone. If you are `device-checker` yourself, end your report
+   with a `Reviewer brief:` block holding exactly that brief, so the main session can run it.
 7. **Done** when all of these hold:
    - every listed element has a crop you read under every relevant condition
    - motion is checked, or listed as owed on a named device
-   - the reviewer ran and each finding is fixed or reported, or, as a worker, your report
-     ends with the `Reviewer brief:` block
+   - the reviewer ran and each finding is fixed or reported, or, as `device-checker`, your
+     report ends with the `Reviewer brief:` block
    - every setting reads back the value you recorded in step 4
 
    Put the crop paths in the report.

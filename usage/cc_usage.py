@@ -1,7 +1,6 @@
-"""cc-usage: tokens, cost, time and outcome of every Claude Code agent, across sessions.
+"""cc-usage: tokens, cost and time of every Claude Code agent, across sessions.
 
-`collect` scans the transcripts into SQLite, `outcome` records whether a worker's task worked,
-`report` shows both. Python 3 standard library only, no network.
+`collect` scans the transcripts into SQLite and `report` shows them. Python 3 standard library only, no network.
 
 What it relies on, checked on Claude Code 2.1.330 (2026-11-22). None of it is documented, so
 `collect` validates the fields and warns when one goes missing instead of undercounting silently:
@@ -42,9 +41,6 @@ CREATE TABLE IF NOT EXISTS agents(
   active_s REAL, requests INT, tool_calls INT, input INT, cache_write_5m INT, cache_write_1h INT,
   cache_read INT, output INT, thinking INT, cost REAL, unpriced INT, fast INT, version TEXT,
   last_epoch REAL, first_epoch REAL, profile TEXT, PRIMARY KEY(session, agent_id));
-CREATE TABLE IF NOT EXISTS outcomes(
-  id INTEGER PRIMARY KEY AUTOINCREMENT, agent_id TEXT, outcome TEXT, kind TEXT, missed TEXT,
-  retry_of TEXT, pair TEXT, note TEXT, ts TEXT);
 """
 
 
@@ -413,36 +409,6 @@ def collect_locked(args, conn):
     return 0
 
 
-# ---------------------------------------------------------------- outcome
-
-OUTCOMES = {"pass": "pass", "review": "review", "fail": "fail"}
-KINDS = ("build", "layout", "investigate", "scout", "review", "other")
-
-
-def cmd_outcome(args):
-    conn = connect()
-    rows = conn.execute("SELECT agent_id FROM agents WHERE agent_id LIKE ? AND agent_id != 'main'",
-                        (args.agent + "%",)).fetchall()
-    ids = sorted({r["agent_id"] for r in rows})
-    exact = [i for i in ids if i == args.agent]
-    if len(exact) == 1:
-        ids = exact
-    if len(ids) > 1:
-        print("cc-usage: %r is ambiguous: %s" % (args.agent, ", ".join(ids[:6])), file=sys.stderr)
-        return 2
-    if not ids:
-        print("cc-usage: note: no collected agent matches %r yet; stored as given and matched at report time"
-              % args.agent, file=sys.stderr)
-    aid = ids[0] if ids else args.agent
-    retry = args.retry_of
-    conn.execute("INSERT INTO outcomes(agent_id, outcome, kind, missed, retry_of, pair, note, ts) VALUES(?,?,?,?,?,?,?,?)",
-                 (aid, args.outcome, args.kind, args.missed, retry, args.pair, args.note,
-                  datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")))
-    conn.commit()
-    print("recorded %s for %s%s" % (args.outcome, aid, " (kind %s)" % args.kind if args.kind else ""))
-    return 0
-
-
 # ---------------------------------------------------------------- report
 
 def parse_since(s):
@@ -456,15 +422,6 @@ def parse_since(s):
     if re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
         return s
     raise SystemExit("cc-usage: --since takes 7d, 12h, 2w or YYYY-MM-DD")
-
-
-def resolve(ids, ref):
-    if not ref:
-        return None
-    if ref in ids:
-        return ref
-    m = [i for i in ids if i.startswith(ref)]
-    return m[0] if len(m) == 1 else None
 
 
 def load(args):
@@ -488,19 +445,10 @@ def load(args):
         a["id"] = a["agent_id"] if a["agent_id"] != "main" else "main:" + a["session"][:8]
         a["cost"] = a["cost"] or 0
         a["tokens"] = a["input"] + a["cache_write_5m"] + a["cache_write_1h"] + a["cache_read"] + a["output"]
-        a["outcome"] = a["kind"] = a["missed"] = a["pair"] = a["retry_of"] = a["note"] = None
-    ids = [a["agent_id"] for a in agents if a["agent_id"] != "main"]
-    by_id = {a["agent_id"]: a for a in agents if a["agent_id"] != "main"}
-    for o in conn.execute("SELECT * FROM outcomes ORDER BY id"):
-        aid = resolve(ids, o["agent_id"])
-        if aid:
-            a = by_id[aid]
-            a.update(outcome=o["outcome"], kind=o["kind"], missed=o["missed"], pair=o["pair"], note=o["note"],
-                     retry_of=resolve(ids, o["retry_of"]) or o["retry_of"])
     keys = {(a["session"], a["agent_id"]) for a in agents}
     reqs = [dict(r) for r in conn.execute("SELECT session, agent_id, ts, cost, model, effort FROM requests")
             if (r["session"], r["agent_id"]) in keys]
-    return agents, reqs, by_id
+    return agents, reqs
 
 
 def fmt_n(n):
@@ -530,7 +478,7 @@ def model_s(a):
     return (a["model"] or "?").replace("claude-", "")
 
 
-def build_sections(agents, reqs, by_id):
+def build_sections(agents, reqs):
     S = []
     total = sum(a["cost"] for a in agents) or 0
     workers = [a for a in agents if a["role"] != "main"]
@@ -558,7 +506,7 @@ def build_sections(agents, reqs, by_id):
                  fmt_n(sum(a["cache_read"] for a in agents)), fmt_n(sum(a["output"] for a in agents)),
                  fmt_c(total), fmt_t(sum(a["wall_s"] or 0 for a in agents)),
                  fmt_t(sum(a["active_s"] or 0 for a in agents)), "100%"])
-    note = "main %s (%.0f%%), workers %s (%.0f%%). Wall time overlaps for parallel agents; active time sums gaps up to %ds." % (
+    note = "main %s (%.0f%%), subagents %s (%.0f%%). Wall time overlaps for parallel agents; active time sums gaps up to %ds." % (
         fmt_c(mc), 100 * mc / total if total else 0, fmt_c(wc), 100 * wc / total if total else 0, GAP_CAP)
     S.append(dict(id="roles", title="Totals by role", headers=["role", "agents", "input", "cache write", "cache read",
                   "output", "cost", "wall", "active", "share"], rows=rows, note=note))
@@ -570,109 +518,26 @@ def build_sections(agents, reqs, by_id):
     S.append(dict(id="profiles", title="Totals by profile", headers=["profile", "agents", "cost", "share"],
                   rows=[[k, v["n"], fmt_c(v["cost"]), "%.1f%%" % (100 * v["cost"] / total) if total else "-"]
                         for k, v in sorted(profs.items(), key=lambda kv: -kv[1]["cost"])]))
-    # (b) role x model x effort x kind
+    # (b) role x model x effort
     groups = {}
     for a in workers:
-        groups.setdefault((a["role"], model_s(a), eff(a), a["kind"] or "-"), []).append(a)
-    rows, rate = [], []
+        groups.setdefault((a["role"], model_s(a), eff(a)), []).append(a)
+    rows = []
     for k, g in sorted(groups.items(), key=lambda kv: -sum(a["cost"] for a in kv[1])):
         c = [a["cost"] for a in g]
-        cnt = {o: sum(1 for a in g if a["outcome"] == o) for o in OUTCOMES}
-        rows.append(list(k) + [len(g), cnt["pass"], cnt["review"], cnt["fail"], fmt_c(statistics.median(c)),
+        rows.append(list(k) + [len(g), fmt_c(statistics.median(c)),
                                fmt_c(sum(c)), fmt_t(statistics.median([a["active_s"] or 0 for a in g])),
                                fmt_n(sum(a["tokens"] for a in g))])
-    S.append(dict(id="groups", title="Workers by role, model, effort and kind",
-                  headers=["role", "model", "effort", "kind", "n", "pass", "review", "fail", "median cost",
+    S.append(dict(id="groups", title="Subagents by role, model and effort",
+                  headers=["role", "model", "effort", "n", "median cost",
                            "total cost", "median active", "tokens"], rows=rows))
-    # (c) lead waves
-    kids = {}
-    for a in agents:
-        if a["parent_agent_id"]:
-            kids.setdefault(a["parent_agent_id"], []).append(a)
-
-    def desc(a, seen):
-        out = []
-        for k in kids.get(a["agent_id"], []):
-            if k["agent_id"] not in seen:
-                seen.add(k["agent_id"])
-                out.append(k)
-                out += desc(k, seen)
-        return out
-    rows = []
-    for l in [a for a in workers if a["role"] == "lead"]:
-        d = desc(l, {l["agent_id"]})
-        cost = l["cost"] + sum(x["cost"] for x in d)
-        roles_s = ", ".join("%s %d" % (r, n) for r, n in sorted(
-            {r: sum(1 for x in d if x["role"] == r) for r in {x["role"] for x in d}}.items()))
-        res = [x["outcome"] for x in d if x["outcome"]]
-        rows.append([l["id"], (l["description"] or "")[:40], len(d), roles_s or "-", fmt_c(l["cost"]),
-                     fmt_c(cost), fmt_t(l["active_s"] + sum(x["active_s"] or 0 for x in d)),
-                     "%d/%d/%d" % (res.count("pass"), res.count("review"), res.count("fail")), l["outcome"] or "-"])
-    S.append(dict(id="waves", title="Lead waves (the lead plus every descendant)",
-                  headers=["lead", "task", "workers", "by role", "lead cost", "wave cost", "active",
-                           "pass/review/fail", "lead outcome"], rows=rows))
-    # (d) cost per accepted outcome, with rework
-    def root(a):
-        seen = set()
-        while a["retry_of"] in by_id and a["agent_id"] not in seen:
-            seen.add(a["agent_id"])
-            a = by_id[a["retry_of"]]
-        return a
-    chains = {}
-    for a in workers:
-        chains.setdefault(root(a)["agent_id"], []).append(a)
-    per = {}
-    for rid, ch in chains.items():
-        r = by_id[rid]
-        k = (r["role"], r["kind"] or "-")
-        p = per.setdefault(k, dict(chains=0, agents=0, cost=0, acc=0))
-        p["chains"] += 1
-        p["agents"] += len(ch)
-        p["cost"] += sum(a["cost"] for a in ch)
-        p["acc"] += sum(1 for a in ch if a["outcome"] in ("pass", "review"))
-    rows = [[k[0], k[1], p["chains"], p["agents"], p["acc"], fmt_c(p["cost"]),
-             fmt_c(p["cost"] / p["acc"]) if p["acc"] else "n/a"] for k, p in sorted(per.items(), key=lambda kv: -kv[1]["cost"])]
-    S.append(dict(id="accepted", title="Cost per accepted outcome, rework included (retry chains)",
-                  headers=["first role", "kind", "chains", "agents", "accepted", "chain cost", "cost / accepted"],
-                  rows=rows, note="A chain is a task and every --retry-of re-attempt of it; accepted = pass or review."))
-    # (e) retries that changed model or effort
-    rows = []
-    for a in workers:
-        p = by_id.get(a["retry_of"])
-        if p and (p["model"] != a["model"] or p["effort"] != a["effort"]):
-            rows.append([p["id"], "%s %s" % (p["role"], model_s(p)), eff(p), p["outcome"] or "-", fmt_c(p["cost"]),
-                         a["id"], "%s %s" % (a["role"], model_s(a)), eff(a), a["outcome"] or "-", fmt_c(a["cost"]),
-                         (p["missed"] or "")[:40]])
-    S.append(dict(id="retries", title="Retries that changed model or effort",
-                  headers=["first", "agent", "effort", "outcome", "cost", "retry", "agent", "effort", "outcome", "cost",
-                           "first missed"], rows=rows))
-    # (f) pair groups
-    pairs = {}
-    for a in workers:
-        if a["pair"]:
-            pairs.setdefault(a["pair"], []).append(a)
-    rows = []
-    for k, g in sorted(pairs.items()):
-        for a in sorted(g, key=lambda x: x["started_at"] or ""):
-            rows.append([k, a["id"], a["role"], model_s(a), eff(a), a["kind"] or "-", a["outcome"] or "-",
-                         fmt_c(a["cost"]), fmt_t(a["active_s"]), fmt_n(a["tokens"])])
-    S.append(dict(id="pairs", title="Pair groups side by side",
-                  headers=["pair", "agent", "role", "model", "effort", "kind", "outcome", "cost", "active", "tokens"],
-                  rows=rows))
+    # (c) top 10
     # (g) top 10
     rows = [[a["id"], a["role"], model_s(a), eff(a), (a["description"] or "")[:40], fmt_c(a["cost"]),
-             fmt_t(a["active_s"]), fmt_n(a["tokens"]), a["outcome"] or "-"]
+             fmt_t(a["active_s"]), fmt_n(a["tokens"])]
             for a in sorted(agents, key=lambda x: -x["cost"])[:10]]
     S.append(dict(id="top", title="Ten costliest agents",
-                  headers=["agent", "role", "model", "effort", "task", "cost", "active", "tokens", "outcome"], rows=rows))
-    # (h) no outcome
-    none = sorted([a for a in workers if not a["outcome"]], key=lambda x: x["started_at"] or "")
-    rows = [[a["id"], a["role"], model_s(a), (a["description"] or "")[:44], (a["started_at"] or "")[:16],
-             fmt_c(a["cost"])] for a in none[-40:]]
-    S.append(dict(id="norecord", title="Workers with no recorded outcome (%d)" % len(none),
-                  headers=["agent", "role", "model", "task", "started", "cost"], rows=rows,
-                  note="Record with: cc-usage outcome <id> pass|review|fail" + (
-                      "; the latest 40 are shown" if len(none) > 40 else "")))
+                  headers=["agent", "role", "model", "effort", "task", "cost", "active", "tokens"], rows=rows))
     return S
 
 
@@ -742,33 +607,12 @@ def svg_hbars(items, fmt, cls="c0"):
     return "".join(p)
 
 
-def svg_rates(items):
-    """items: [(label, pass, review, fail)] as normalised stacked bars."""
-    items = [i for i in items if i[1] + i[2] + i[3]]
-    if not items:
-        return "<p>no outcomes recorded yet</p>"
-    W, row, L = 760, 22, 230
-    p = ['<svg viewBox="0 0 %d %d">' % (W, row * len(items) + 4)]
-    for i, (lab, a, b, c) in enumerate(items):
-        n = a + b + c
-        x = L
-        p.append('<text x="%d" y="%d" class="ax" text-anchor="end">%s</text>' % (L - 6, i * row + 14, esc(lab)))
-        for v, cls in ((a, "ok"), (b, "rv"), (c, "bad")):
-            w = (W - L - 80) * v / n
-            if w:
-                p.append('<rect x="%.1f" y="%d" width="%.1f" height="14" class="%s"><title>%d</title></rect>' % (x, i * row + 4, w, cls, v))
-            x += w
-        p.append('<text x="%.1f" y="%d" class="ax">%d%% of %d</text>' % (x + 4, i * row + 15, round(100 * (a + b) / n), n))
-    p.append("</svg>")
-    return "".join(p) + '<div class="legend"><span class="lg"><i class="ok"></i>pass</span><span class="lg"><i class="rv"></i>review</span><span class="lg"><i class="bad"></i>fail</span></div>'
-
-
 CSS = """
-:root{--bg:#fafaf7;--fg:#1d1d1b;--mut:#6b6b66;--line:#dcdcd4;--card:#fff;--ok:#2f8f5b;--rv:#d4a017;--bad:#c0392b;
+:root{--bg:#fafaf7;--fg:#1d1d1b;--mut:#6b6b66;--line:#dcdcd4;--card:#fff;
 --c0:#3b6ea5;--c1:#c77d2e;--c2:#4f9a7a;--c3:#8a5aa8;--c4:#b5495b;--c5:#6f8f2f;--c6:#2f8f9a;--c7:#8a8a80}
-@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#17171a;--fg:#e8e8e3;--mut:#9a9a93;--line:#34343a;--card:#202025;--ok:#4cc38a;--rv:#e6b84a;--bad:#e5695a;
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#17171a;--fg:#e8e8e3;--mut:#9a9a93;--line:#34343a;--card:#202025;
 --c0:#6ea2dc;--c1:#e0a05a;--c2:#6fc3a0;--c3:#b88ad6;--c4:#e07a8c;--c5:#9bbd5a;--c6:#5fc0cc;--c7:#a8a8a0}}
-:root[data-theme=dark]{--bg:#17171a;--fg:#e8e8e3;--mut:#9a9a93;--line:#34343a;--card:#202025;--ok:#4cc38a;--rv:#e6b84a;--bad:#e5695a;
+:root[data-theme=dark]{--bg:#17171a;--fg:#e8e8e3;--mut:#9a9a93;--line:#34343a;--card:#202025;
 --c0:#6ea2dc;--c1:#e0a05a;--c2:#6fc3a0;--c3:#b88ad6;--c4:#e07a8c;--c5:#9bbd5a;--c6:#5fc0cc;--c7:#a8a8a0}
 body{background:var(--bg);color:var(--fg);font:14px system-ui,sans-serif;margin:0;padding:16px max(16px,env(safe-area-inset-left,0px));max-width:1000px;margin-inline:auto}
 h1{font-size:20px}h2{font-size:16px;margin:28px 0 8px}.note,.hdr{color:var(--mut);font-size:12px}
@@ -778,7 +622,6 @@ th,td{text-align:left;padding:3px 8px;border-bottom:1px solid var(--line);white-
 svg{width:100%;height:auto}.grid{stroke:var(--line)}.ax{fill:var(--mut);font-size:10px}
 .c0{fill:var(--c0);background:var(--c0)}.c1{fill:var(--c1);background:var(--c1)}.c2{fill:var(--c2);background:var(--c2)}.c3{fill:var(--c3);background:var(--c3)}
 .c4{fill:var(--c4);background:var(--c4)}.c5{fill:var(--c5);background:var(--c5)}.c6{fill:var(--c6);background:var(--c6)}.c7{fill:var(--c7);background:var(--c7)}
-rect.ok,i.ok{fill:var(--ok);background:var(--ok)}rect.rv,i.rv{fill:var(--rv);background:var(--rv)}rect.bad,i.bad{fill:var(--bad);background:var(--bad)}
 .legend{display:flex;flex-wrap:wrap;gap:12px;font-size:12px;margin-top:6px}.lg i{display:inline-block;width:10px;height:10px;margin-right:4px;border-radius:2px}
 """
 
@@ -802,19 +645,11 @@ def render_html(S, header, agents, reqs):
     for a in agents:
         k = "%s %s" % (model_s(a), eff(a))
         me[k] = me.get(k, 0) + a["cost"]
-    rate = {}
-    for dim, f in (("model", model_s), ("effort", eff), ("kind", lambda a: a["kind"] or "-")):
-        for a in agents:
-            if a["outcome"] and a["role"] != "main":
-                x = rate.setdefault("%s: %s" % (dim, f(a)), [0, 0, 0])
-                x[{"pass": 0, "review": 1, "fail": 2}[a["outcome"]]] += 1
     out = ["<title>cc-usage report</title><style>%s</style>" % CSS, "<h1>cc-usage report</h1>",
            '<p class="hdr">%s</p>' % esc(header),
            '<h2>Spend by role per day</h2><div class="card">%s</div>' % svg_stack(daily, roles),
            '<h2>Cost by model and effort</h2><div class="card">%s</div>' % svg_hbars(
-               sorted(me.items(), key=lambda kv: -kv[1]), fmt_c),
-           '<h2>Success rate by model, effort and kind</h2><div class="card">%s</div>' % svg_rates(
-               [(k, *v) for k, v in sorted(rate.items())])]
+               sorted(me.items(), key=lambda kv: -kv[1]), fmt_c)]
     for s in S:
         out.append("<h2>%s</h2><div class='card scroll'>" % esc(s["title"]))
         if s["rows"]:
@@ -829,7 +664,7 @@ def render_html(S, header, agents, reqs):
 
 
 def cmd_report(args):
-    agents, reqs, by_id = load(args)
+    agents, reqs = load(args)
     if not agents:
         print("cc-usage: nothing to report (run `cc-usage collect`, or loosen the filters)")
         return 0
@@ -839,7 +674,7 @@ def cmd_report(args):
                   load_prices().get("as_of"),
                   " %d requests have an unknown model and no cost." % unpriced if unpriced else ""))
     header += " Profiles included: %s." % ", ".join(sorted({a.get("profile") or "?" for a in agents}))
-    S = build_sections(agents, reqs, by_id)
+    S = build_sections(agents, reqs)
     print(render_text(S, header))
     if args.html:
         with open(args.html, "w") as f:
@@ -855,15 +690,6 @@ def main(argv=None):
     c.add_argument("--quiet", action="store_true")
     c.add_argument("--reprice", action="store_true", help="recompute every cost from the current prices")
     c.set_defaults(fn=cmd_collect)
-    o = sub.add_parser("outcome", help="record whether a worker's task succeeded")
-    o.add_argument("agent")
-    o.add_argument("outcome", choices=sorted(OUTCOMES))
-    o.add_argument("--kind", choices=KINDS)
-    o.add_argument("--missed")
-    o.add_argument("--retry-of", dest="retry_of")
-    o.add_argument("--pair")
-    o.add_argument("--note")
-    o.set_defaults(fn=cmd_outcome)
     r = sub.add_parser("report", help="tables, optionally one HTML file")
     r.add_argument("--since")
     r.add_argument("--project")

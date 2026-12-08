@@ -94,15 +94,15 @@ lease by 10 minutes. Subagents share their session's lease.
 your pane in the Nightglass layout (it streams with scrcpy, 4.0 or newer, and python3 on the emulator host), and
 releasing the lease closes it. Drive as if someone is looking, and release when you're done.
 
-**Picking up again after a pause** (a resumed worker, or you after waiting on something): your
+**Picking up again after a pause** (a resumed subagent, or you after waiting on something): your
 lease may have lapsed. Ten idle minutes free it, the reaper stops the slot 30 minutes after that, and
 a stopped `emu2` comes back empty: no build, no data, no settings. Another session may also have
 driven the slot meanwhile. `ad` notices both cases and refuses your first command once, saying
 what happened. When that happens, or you get "no lease" or "not running" on a slot you used before,
 re-lease it and start it, then reinstall and redo the setup before you carry on. Don't report
 anything from before the gap as still true. For work that spans a long pause, take `--for MIN` to
-cover it, or use `emu`, which keeps installs. When an orchestrator resumes a worker, its brief
-says the slot may have been reset.
+cover it, or use `emu`, which keeps installs. A brief to a resumed `device-checker` says the
+slot may have been reset.
 
 ## The app's map
 
@@ -134,10 +134,9 @@ missing a step, end your report with the lines that should be added, so the next
 ## 3. Drive: steps, then verify
 
 **Goals.** For a device-level goal where the path through the app doesn't matter, only the end
-state does, run `cx device <brief.md>` first (headless Codex, faster at the phone; the brief
-names the end state to report, the device and the build, and for read-only questions "do not
-change anything"). If it exits 75 (Codex limit), hand the same brief to the `device-checker`
-subagent. Either drives `ad`'s steps under the lease and reports what the screen showed.
+state does, hand it to the `device-checker` subagent (the brief names the end state to report,
+the device and the build, and for read-only questions "do not change anything"). It drives `ad`'s
+steps under the lease and reports what the screen showed.
 
 **Steps** (`ad`, about 1 s each): the building blocks, and the only route when the exact path
 matters, as in tests, bug reproductions and typing into a terminal.

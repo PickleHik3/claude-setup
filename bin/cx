@@ -387,7 +387,7 @@ def json_verdict(text):
 def verdict_of(path):
     """VERDICT line in the first 5 lines wins; else any priority 0/1 finding (JSON `priority`, or
     a [P0]/[P1] bullet) -> fix-first; else findings that are all priority 2/3 -> merge (also over
-    a "Fix before merging" / "patch is incorrect" summary, as the delegating skill says); else
+    a "Fix before merging" / "patch is incorrect" summary); else
     with no findings: JSON `overall_correctness` "patch is correct" -> merge, "patch is
     incorrect" -> fix-first, and for markdown a "Fix before merging" / "patch is incorrect"
     first line -> fix-first or an explicit approval in the summary -> merge; anything else -> ""

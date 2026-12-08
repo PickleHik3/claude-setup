@@ -51,7 +51,7 @@ class Base(unittest.TestCase):
             for d in lines:
                 f.write(json.dumps(d) + "\n")
 
-    def sub(self, aid, lines, role="fixer", parent=None, model="claude-sonnet-5-5", mode="w", desc="task"):
+    def sub(self, aid, lines, role="code-reviewer", parent=None, model="claude-sonnet-5-5", mode="w", desc="task"):
         d = os.path.join(self.proj, SID, "subagents")
         os.makedirs(d, exist_ok=True)
         with open(os.path.join(d, "agent-%s.jsonl" % aid), mode) as f:
@@ -135,40 +135,23 @@ class TestCost(Base):
 
 
 class TestAgents(Base):
-    def test_lead_rollup_and_retry_chain(self):
+    def test_parent_and_subagent_totals(self):
         t = "2026-11-20T10:00:%02dZ"
         u = usage(inp=1000000)  # sonnet-5-5: $2; opus-5-5: $4
         self.main_file([line(t % 0, u=u, req="m1")])
-        self.sub("lead1", [line(t % 1, u=u, req="l1", agent="lead1")], role="lead", model="claude-opus-5-5")
-        self.sub("fixA", [line(t % 2, u=u, req="f1", agent="fixA", model="claude-sonnet-5-5")],
-                 parent="lead1")
-        self.sub("fixB", [line(t % 3, u=u, req="f2", agent="fixB", model="claude-opus-5-5")],
-                 role="fixer-opus", parent="lead1")
+        self.sub("rev1", [line(t % 1, u=u, req="r1", agent="rev1", model="claude-opus-5-5")],
+                 role="code-reviewer", model="claude-opus-5-5")
+        self.sub("dev1", [line(t % 2, u=u, req="d1", agent="dev1")], role="device-checker",
+                 parent="rev1")
         self.run_cli("collect", "--quiet")
         a = self.agents()
-        self.assertEqual(a["fixA"]["parent_agent_id"], "lead1")
-        self.run_cli("outcome", "fixA", "fail", "--kind", "build", "--missed", "wrong file")
-        self.run_cli("outcome", "fixB", "pass", "--kind", "build", "--retry-of", "fixA")
+        self.assertEqual(a["dev1"]["parent_agent_id"], "rev1")
         rc, out, err = self.run_cli("report")
         self.assertEqual(rc, 0)
-        wave = out.split("== Lead waves")[1].split("\n== ")[0]
-        self.assertIn("$10.00", wave)       # lead 4 + fixer 2 + fixer-opus 4
-        chain = out.split("== Cost per accepted")[1].split("\n== ")[0]
-        self.assertIn("$6.00", chain)       # chain fixA + fixB = 2 + 4, one accepted
-        retries = out.split("== Retries that changed")[1].split("\n== ")[0]
-        self.assertIn("fixA", retries)
-        self.assertIn("fixB", retries)
-
-    def test_latest_outcome_wins_and_prefix(self):
-        self.main_file([line("2026-11-20T10:00:00Z", u=usage(inp=1))])
-        self.sub("abcdef1", [line("2026-11-20T10:00:01Z", u=usage(inp=1), agent="abcdef1")])
-        self.run_cli("collect", "--quiet")
-        self.run_cli("outcome", "abcd", "fail")
-        self.run_cli("outcome", "abcdef1", "pass")
-        rc, out, err = self.run_cli("report")
-        self.assertNotIn("Workers with no recorded outcome (1)", out)
-        rc, out, err = self.run_cli("outcome", "zzz", "pass")  # before collect: stored as given
-        self.assertEqual(rc, 0)
+        groups = out.split("== Subagents by role")[1].split("\n== ")[0]
+        self.assertIn("code-reviewer", groups)
+        self.assertIn("$4.00", groups)
+        self.assertNotIn("outcome", out)
 
     def test_active_time_caps_gaps(self):
         self.main_file([line("2026-11-20T10:00:00Z", u=usage(inp=1), req="a"),
@@ -225,7 +208,6 @@ class TestWarnings(Base):
         self.main_file([line("2026-11-20T10:00:00Z", u=usage(inp=1000, out=100))])
         self.sub("fx1", [line("2026-11-20T10:00:01Z", u=usage(inp=1000), agent="fx1")])
         self.run_cli("collect", "--quiet")
-        self.run_cli("outcome", "fx1", "pass", "--kind", "build")
         path = os.path.join(self.tmp.name, "r.html")
         rc, out, err = self.run_cli("report", "--html", path)
         with open(path) as f:
@@ -297,7 +279,7 @@ class TestProfiles(Base):
         old = sqlite3.connect(db)
         old.executescript(cc_usage.SCHEMA.replace(", profile TEXT, PRIMARY KEY", ", PRIMARY KEY"))
         old.execute("INSERT INTO agents(session, agent_id, project, role) VALUES('sx','main','p','main')")
-        old.execute("INSERT INTO agents(session, agent_id, project, role) VALUES('sy','a1','p','fixer')")
+        old.execute("INSERT INTO agents(session, agent_id, project, role) VALUES('sy','a1','p','code-reviewer')")
         old.execute("INSERT INTO files VALUES('/h/.claude_lib/projects/-p/sx.jsonl',1,1,1)")
         old.execute("INSERT INTO files VALUES('/h/.claude_syd/projects/-p/sy/subagents/agent-a1.jsonl',1,1,1)")
         old.commit()
@@ -341,7 +323,9 @@ class TestInstallMerge(unittest.TestCase):
             sub = data["hooks"]["SubagentStop"]
             self.assertEqual(sub, [{"hooks": [{"type": "command", "timeout": 60,
                                                "command": 'python3 "%s/hooks/usage-collect.py"' % cfg}]}])
-            self.assertEqual(len(data["hooks"]["PreToolUse"]), 1)
+            gates = sorted(os.path.basename(h["command"].split('"')[1])
+                           for e in data["hooks"]["PreToolUse"] for h in e["hooks"])
+            self.assertEqual(gates, ["gradle-gate.py", "pkill-gate.py", "review-gate.py", "wait-loop-gate.py"])
 
 
 if __name__ == "__main__":

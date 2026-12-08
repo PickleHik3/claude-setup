@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
-"""PreToolUse hook on Bash: deny merging a worker branch that has no review stamp.
+"""PreToolUse hook on Bash: deny a merge into the main working branch that has no review stamp.
 
-A worker branch is one named `worktree-agent-*`, or checked out in a worktree under a
-`.claude/worktrees/` directory. `git merge <ref>`, `git -C <path> merge <ref>` and
-`scripts/merge-gated.sh <ref>` are gated: the head sha of <ref> must have a stamp file in
-`$CX_STATE/stamps/` (default ~/.local/state/cx/stamps/), written by `cx review`, `cx asset` or
-`cx stamp`. A stamp for an older commit does not count. Policy, but it fails open: a command it
+A repo names its main working branch with `git config claude.mainBranch <name>` (v2-redesign,
+dev). A merge run while that branch is checked out is gated, except for the branch itself, its
+remote copy, a ref already contained in HEAD, and long-lived branches listed with `git config
+--add claude.noReviewBranch <name>`. In a repo that names no main branch, branches named
+`worktree-agent-*` or checked out under a `.claude/worktrees/` directory are gated wherever they
+merge. `git merge <ref>`, `git -C <path> merge <ref>` and `scripts/merge-gated.sh <ref>` are read:
+the head sha of <ref> must have a stamp file in `$CX_STATE/stamps/` (default
+~/.local/state/cx/stamps/), written by `cx stamp` (the code-reviewer agent runs it), `cx review`
+or `cx asset`. A stamp for an older commit does not count. Policy, but it fails open: a command it
 cannot read, or a ref git cannot resolve, is allowed.
 """
 import json
@@ -67,7 +71,23 @@ def merge_targets(command, cwd):
     return found
 
 
-def is_worker_branch(cwd, ref):
+def is_gated(cwd, ref):
+    main = git(cwd, "config", "--get", "claude.mainBranch")
+    if main:
+        if git(cwd, "rev-parse", "--abbrev-ref", "HEAD") != main:
+            return False
+        free = {main} | set(git(cwd, "config", "--get-all", "claude.noReviewBranch").split())
+        name = ref
+        for remote in git(cwd, "remote").split():
+            if ref.startswith(remote + "/"):
+                name = ref[len(remote) + 1:]
+        if ref in free or name in free:
+            return False
+        sha = git(cwd, "rev-parse", "--verify", "--quiet", ref + "^{commit}")
+        if sha and subprocess.run(["git", "-C", cwd, "merge-base", "--is-ancestor", sha, "HEAD"],
+                                  capture_output=True, timeout=5).returncode == 0:
+            return False  # nothing new to merge
+        return True
     if ref.startswith("worktree-agent-"):
         return True
     for line in git(cwd, "worktree", "list", "--porcelain").splitlines():
@@ -92,8 +112,7 @@ def stamp_problem(path):
         if v == "merge":
             return None
         if v in ("fix-first", "reject"):
-            return ("review said %s: send the findings to the worker, then review the new head"
-                    % v)
+            return "review said %s: fix the findings, commit, then review the new head" % v
     return "its stamp has no usable verdict (kind %r)" % kind
 
 
@@ -115,7 +134,7 @@ def main():
         targets = merge_targets(command, cwd)
         stamps = Path(os.environ.get("CX_STATE") or "~/.local/state/cx").expanduser() / "stamps"
         for where, ref in targets:
-            if not is_worker_branch(where, ref):
+            if not is_gated(where, ref):
                 continue
             sha = git(where, "rev-parse", "--verify", "--quiet", ref + "^{commit}")
             if not sha:
@@ -128,15 +147,13 @@ def main():
             problem = "it has no review stamp" if not stamp.is_file() else stamp_problem(stamp)
             if problem is None:
                 continue
-            deny("Worker branch %s (head %s) cannot be merged: %s. Review it first: "
-                 "`cx review <worktree> --base %s` (run it in the background), then merge. "
-                 "cx review falls back to Claude by itself; only when it exits 75 (every "
-                 "reviewer out), run the `code-review` skill on the branch and record it "
-                 "with `cx stamp <worktree> --report FILE --verdict merge|fix-first|reject`. "
-                 "A docs-only change or a revert: `cx stamp <worktree> --kind skip --reason "
-                 "TEXT`. New commits after a review need a new review. Stamp and merge in separate Bash "
-                 "calls: the gate checks the whole command before any of it runs."
-                 % (ref, sha[:12], problem, current))
+            deny("%s (head %s) cannot be merged into %s: %s. Follow the pre-merge-review "
+                 "skill: spawn the code-reviewer agent on it with base %s, which stamps its "
+                 "verdict, then merge. A docs-only change or a revert: `cx stamp <worktree> "
+                 "--kind skip --reason TEXT`. New commits after a review need a new review. "
+                 "Stamp and merge in separate Bash calls: the gate checks the whole command "
+                 "before any of it runs."
+                 % (ref, sha[:12], current, problem, current))
             return
     except Exception:
         return

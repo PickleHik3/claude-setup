@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install the Claude orchestration setup into the Claude config directory (safe to re-run).
+# Install the Claude setup into the Claude config directory (safe to re-run).
 #   ./install.sh [--android]
 # The config directory is $CLAUDE_CONFIG_DIR when set, else ~/.claude. Run it once per profile:
 #   CLAUDE_CONFIG_DIR=~/.claude_work ./install.sh
@@ -31,12 +31,9 @@ link() { # <repo path> <target>
 
 # 1. Core links.
 link CLAUDE.md "$CLAUDE/CLAUDE.md"
-link agents/Explore.md "$CLAUDE/agents/Explore.md"
-# lead is retired (docs/orchestration.md); drop a link an earlier install made.
-[ -L "$CLAUDE/agents/lead.md" ] && rm "$CLAUDE/agents/lead.md" && echo "removed retired $CLAUDE/agents/lead.md"
-link hooks/model-gate.py "$CLAUDE/hooks/model-gate.py"
+link agents/code-reviewer.md "$CLAUDE/agents/code-reviewer.md"
 link skills/wrap-up "$CLAUDE/skills/wrap-up"
-link skills/delegating "$CLAUDE/skills/delegating"
+link skills/pre-merge-review "$CLAUDE/skills/pre-merge-review"
 link skills/grilling "$CLAUDE/skills/grilling"
 link skills/grill-me "$CLAUDE/skills/grill-me"
 link skills/grill-with-docs "$CLAUDE/skills/grill-with-docs"
@@ -45,7 +42,6 @@ link bin/cc-usage "$HOME/.local/bin/cc-usage"
 link bin/cx "$HOME/.local/bin/cx"
 link bin/claude-memory-link "$HOME/.local/bin/claude-memory-link"
 link hooks/usage-collect.py "$CLAUDE/hooks/usage-collect.py"
-link hooks/resume-gate.py "$CLAUDE/hooks/resume-gate.py"
 link hooks/pkill-gate.py "$CLAUDE/hooks/pkill-gate.py"
 link hooks/wait-loop-gate.py "$CLAUDE/hooks/wait-loop-gate.py"
 link hooks/gradle-gate.py "$CLAUDE/hooks/gradle-gate.py"
@@ -59,20 +55,7 @@ link systemd/agent-tidy.service "$UNITS/agent-tidy.service"
 link systemd/agent-tidy.timer "$UNITS/agent-tidy.timer"
 link systemd/herdr-tb.service "$UNITS/herdr-tb.service"
 
-# 2. Generated agents: head + shared body, written to a temp file then moved into place
-# (which also replaces any old symlink).
-mkdir -p "$CLAUDE/agents"
-for pair in "fixer:fixer.head.md" "fixer-opus:fixer-opus.head.md"; do
-  name="${pair%%:*}"; head="${pair#*:}"
-  tmp="$(mktemp "$CLAUDE/agents/.$name.XXXXXX")"
-  cat "$R/agents/$head" "$R/agents/fixer.body.md" > "$tmp"
-  chmod 644 "$tmp"
-  mv -f "$tmp" "$CLAUDE/agents/$name.md"
-  echo "generated $CLAUDE/agents/$name.md"
-done
-echo "note: fixer.md and fixer-opus.md are generated. Edit the agents/fixer*.md parts in the repo and re-run ./install.sh."
-
-# 3. Merge the settings this setup needs, keeping every other key.
+# 2. Merge the settings this setup needs, keeping every other key.
 SETTINGS="$CLAUDE/settings.json"
 [ -f "$SETTINGS" ] || echo '{}' > "$SETTINGS"
 python3 - "$SETTINGS" "$CLAUDE" <<'PY'
@@ -82,30 +65,8 @@ with open(path) as f:
     text = f.read()
 data = json.loads(text) if text.strip() else {}
 shutil.copyfile(path, path + ".bak")
-env = data.setdefault("env", {})
-env["CLAUDE_CODE_SUBAGENT_MODEL"] = "sonnet"
-# main -> fixer -> Explore is two deep.
-env["CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH"] = "2"
+# The path is written out, so a hook runs the same whichever profile starts the session.
 pre = data.setdefault("hooks", {}).setdefault("PreToolUse", [])
-gates = [h for entry in pre for h in entry.get("hooks", [])
-         if "model-gate.py" in h.get("command", "")]
-if not gates:
-    # The path is written out, so the hook runs the same whichever profile starts the session.
-    gate = {"type": "command",
-            "command": 'python3 "%s/hooks/model-gate.py"' % config_dir,
-            "timeout": 10}
-    pre.append({"matcher": "^(Agent|Workflow)$", "hooks": [gate]})
-    gates = [gate]
-for gate in gates:
-    # A gate that crashes or times out blocks the call instead of letting it through.
-    gate["onFailure"] = "block"
-# Before resuming a worker, say what a cold resume costs (docs/orchestration.md, "Resuming
-# workers"). Advice, not policy: it fails open. An existing entry is kept as it is.
-if not any("resume-gate.py" in h.get("command", "") for entry in pre for h in entry.get("hooks", [])):
-    pre.append({"matcher": "^SendMessage$",
-                "hooks": [{"type": "command",
-                           "command": 'python3 "%s/hooks/resume-gate.py"' % config_dir,
-                           "timeout": 10}]})
 # `pkill -f` from the Bash tool matches its own shell and kills it (hooks/pkill-gate.py). It
 # fails open: a command it cannot read runs. An existing entry is kept as it is.
 if not any("pkill-gate.py" in h.get("command", "") for entry in pre for h in entry.get("hooks", [])):
@@ -127,7 +88,7 @@ if not any("gradle-gate.py" in h.get("command", "") for entry in pre for h in en
                 "hooks": [{"type": "command",
                            "command": 'python3 "%s/hooks/gradle-gate.py"' % config_dir,
                            "timeout": 10}]})
-# Merging a worker branch needs a review stamp (hooks/review-gate.py, bin/cx). Fails open.
+# A merge into the main working branch needs a review stamp (hooks/review-gate.py). Fails open.
 if not any("review-gate.py" in h.get("command", "") for entry in pre for h in entry.get("hooks", [])):
     pre.append({"matcher": "^Bash$",
                 "hooks": [{"type": "command",
@@ -183,7 +144,7 @@ if [ "$ANDROID" = 1 ]; then
   done
 fi
 
-# 4 and 5. Plugin dependency and systemd.
+# 3 and 4. Plugin dependency and systemd.
 if [ "${CLAUDE_SETUP_NO_SYSTEM:-}" != 1 ]; then
   PLUGIN="mattpocock-skills@claude-plugins-official"
   if command -v claude >/dev/null 2>&1; then

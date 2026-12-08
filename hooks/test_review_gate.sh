@@ -55,6 +55,26 @@ check "stamp for head" allow 'git merge worktree-agent-y'
 check "merge-gated.sh with stamp" allow 'scripts/merge-gated.sh worktree-agent-y'
 git -C "$T/wt-y" commit -q --allow-empty -m y2
 check "stamp for an older sha" deny 'git merge worktree-agent-y'
+# A repo that names its main working branch: every merge into it is gated, wherever the branch lives.
+M="$T/main-repo"; git init -q -b v2 "$M"
+git -C "$M" commit -q --allow-empty -m base
+git -C "$M" config claude.mainBranch v2
+git -C "$M" config --add claude.noReviewBranch dev
+git -C "$M" branch old-done
+git -C "$M" branch feat; git -C "$M" checkout -q feat; git -C "$M" commit -q --allow-empty -m f1
+git -C "$M" branch dev; git -C "$M" commit -q --allow-empty -m f2
+git -C "$M" checkout -q v2
+git -C "$M" update-ref refs/remotes/origin/v2 feat; git -C "$M" remote add origin "$M"
+SHA_F=$(git -C "$M" rev-parse feat)
+check "main: plain branch, no stamp" deny 'git merge --no-ff feat' "$M"
+check "main: merge-gated.sh, no stamp" deny 'scripts/merge-gated.sh feat' "$M"
+check "main: listed long-lived branch" allow 'git merge dev' "$M"
+check "main: its own remote copy" allow 'git merge origin/v2' "$M"
+check "main: already contained in HEAD" allow 'git merge old-done' "$M"
+git -C "$M" worktree add -q "$T/wt-feat" feat 2>/dev/null || git -C "$M" worktree add -q -f "$T/wt-feat" feat
+check "main: merging v2 into the feature worktree" allow 'git merge v2' "$T/wt-feat"
+echo '{"kind":"review","verdict":"merge"}' > "$CX_STATE/stamps/$SHA_F"
+check "main: stamped head" allow 'git merge feat' "$M"
 out=$(printf 'not json' | python3 "$HOOK")
 [[ -z $out ]] && echo "ok   malformed input fails open -> allow" || { echo "FAIL malformed input"; fail=1; }
 out=$(printf '%s' '{"tool_name":"Read","tool_input":{"file_path":"/x"}}' | python3 "$HOOK")

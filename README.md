@@ -1,38 +1,31 @@
 # claude-setup
 
-A pure Claude Code orchestration setup. The main session orchestrates and keeps its context small;
-`Explore` (Haiku) does the reading, `fixer` (Sonnet) builds by default, `fixer-opus` (Opus)
-takes the named cases that need it, and the main session briefs every worker itself. A
-PreToolUse hook enforces who may spawn what: subagents never run on Fable (the main session's
-model) and a worker may spawn only Explore. (An Opus `lead` between the two was retired on
-2026-11-23; [docs/orchestration.md](docs/orchestration.md) has the numbers.) Everything installs into one
-`~/.claude`, with no sudo; the one third-party piece is the mattpocock-skills plugin. An optional Android module adds
-device driving for apps.
-
-Start with [docs/orchestration.md](docs/orchestration.md).
+A Claude Code setup that keeps the main session close to Claude Code's defaults: it does the
+work itself, and two subagents take the jobs that want a fresh pair of eyes. `code-reviewer`
+(Opus) reviews a branch before it merges into the repo's main working branch, and
+`device-checker` (Sonnet, in the Android module) checks a build on a device from the screen alone.
+Hooks guard merges, Gradle and a few shell traps. Everything installs into one `~/.claude`, with
+no sudo; the one third-party piece is the mattpocock-skills plugin. An optional Android module
+adds device driving for apps.
 
 ## What's here
 
 | Path | What it is |
 |---|---|
-| `CLAUDE.md` | Global instructions: delegation table, briefs, worktrees and merging |
-| `agents/Explore.md` | Read-only scout on Haiku, at medium effort |
-| `agents/fixer.head.md`, `fixer-opus.head.md`, `fixer.body.md` | Parts of the two builder agents; the installer joins head and body into `fixer.md` and `fixer-opus.md` |
-| `hooks/model-gate.py` | PreToolUse gate on `Agent` and `Workflow` calls |
-| `hooks/resume-gate.py` | PreToolUse hook on `SendMessage`: before a cold worker, or a warm one of 200k tokens or more, is resumed, gives the cost and its handoff, and denies once when a fresh spawn may be cheaper |
+| `CLAUDE.md` | Global instructions: the two subagents, worktrees, review before merge |
+| `agents/code-reviewer.md` | Read-only reviewer on Opus, high effort: reviews a branch against its base, writes a report with a verdict and stamps it with `cx stamp` |
+| `skills/pre-merge-review/` | Before a branch merges into the main working branch: review with `code-reviewer`, fix what holds up, merge |
 | `hooks/pkill-gate.py` | PreToolUse hook on `Bash`: denies `pkill -f PATTERN` and `pgrep -f PATTERN`, which match the shell running them (pkill kills it, pgrep always finds it); a bracket in the pattern (`'[l]ogcat'`) or a saved PID is the way round |
 | `hooks/wait-loop-gate.py` | PreToolUse hook on `Bash`: denies an `until`/`while` polling loop on `pgrep` or on `grep -q` with `sleep`, which never ends or outlives its job; use `run_in_background` or `timeout: 600000` |
 | `hooks/gradle-gate.py` | PreToolUse hook on `Bash`: denies a bare `./gradlew ...` (use `gradle-slot`) and any `--stop`, which would kill every session's daemons; `--version`/`--help` and `gradle-slot` itself pass |
-| `hooks/review-gate.py` | PreToolUse hook on `Bash`: denies merging a worker branch (`worktree-agent-*` or a `.claude/worktrees/` branch) until `cx review`, `cx asset` or `cx stamp` has recorded a review for its head commit |
+| `hooks/review-gate.py` | PreToolUse hook on `Bash`: denies a merge into the repo's main working branch (`git config claude.mainBranch`; long-lived branches exempt with `claude.noReviewBranch`) until its head commit has a `merge` stamp; in a repo with no main branch set, it gates `worktree-agent-*` and `.claude/worktrees/` branches |
 | `bin/gradle-slot` | Caps concurrent Gradle builds across all sessions and worktrees (3 slots by default; `$GRADLE_SLOTS`, `~/.config/gradle-slots/slots`): `gradle-slot <args>` runs the nearest `gradlew` once a slot is free, `--run -- CMD` runs a suite script in one, `--slots K` takes several, `--status` shows who holds them; flock-based, so a crash frees the slot, and daemons are never touched |
-| `bin/cx`, `bin/cx-prompts/` | Codex jobs with a standard brief: `review` (before merge), `device` (goal-level device checks), `asset` (images, icons, glyphs; `--manual` plus `collect` for images the user generates by hand), `image` (NanoGPT image models from a brief's prompt, also used by `asset` when Codex is out; exit 76 at the 100 a day limit), `limits`, `stamp`; `review` falls back to headless Claude (`~/.claude_lib`, then own account); exit 75 when every reviewer is out |
+| `bin/cx`, `bin/cx-prompts/` | `stamp` records a review for the merge gate. Codex jobs with a standard brief, run by hand: `review` (a Codex review), `device` (goal-level device checks), `asset` (images, icons, glyphs; `--manual` plus `collect` for images the user generates by hand), `image` (NanoGPT image models from a brief's prompt, also used by `asset` when Codex is out; exit 76 at the 100 a day limit), `limits`, `stamp`; `review` falls back to headless Claude (`~/.claude_lib`, then own account); exit 75 when every reviewer is out |
 | `bench/cx-review/` | Benchmark of code reviewers for `cx review` (Claude models and efforts against Codex, blind judge); it set the fallback reviewer |
-| `docs/orchestration.md` | How the pieces fit together |
-| `bin/cc-usage`, `usage/` | Tokens, list-price cost, time and outcome per agent across sessions and every `~/.claude*` profile (`CC_USAGE_CONFIG_DIRS` restricts): `collect`, `outcome`, `report [--profile] [--html]` |
+| `bin/cc-usage`, `usage/` | Tokens, list-price cost and time per agent across sessions and every `~/.claude*` profile (`CC_USAGE_CONFIG_DIRS` restricts): `collect`, `report [--profile] [--html]` |
 | `hooks/usage-collect.py` | SessionEnd / SubagentStop hook that runs `cc-usage collect`; linked and enabled by the installer |
 | `bin/claude-memory-link` | Shares auto-memory across every `~/.claude*` home whose models are Anthropic's: one copy per project in `~/.claude-memory/`, symlinked into each home; run by a SessionStart hook the installer adds |
 | `docs/usage-tracking.md` | What is measured, how cost is computed, its limits |
-| `skills/delegating/` | Loaded before a brief or a merge: the parts of a brief, worktree rules, the merge review |
 | `skills/wrap-up/` | `/wrap-up`: land or park a session's branches and remove its worktrees |
 | `skills/grilling/`, `grill-me/`, `grill-with-docs/` | Fork of mattpocock's grilling: the interview runs on one web page served by Lavish (`lavish-axi`), each question beside its visual, ending as a visual spec; `grilling/page.html` is the page's layout |
 | `fish/claude-images.fish` | Sets `CLAUDE_CODE_FORCE_TERMINAL_IMAGES=1` in herdr-core shells, where Claude Code's image check fails though the clients draw pictures |
@@ -53,15 +46,11 @@ explicitly too), or link each profile's `agents`, `skills`, `rules` and
 `CLAUDE.md` to one of them and merge the settings below by hand. It is safe to re-run and touches
 only the config directory, `~/.local/bin`, `~/.config/systemd/user`, `~/.config/fish/conf.d` and `~/.config/ad`. Files are symlinked into place; a real file already at a target is moved aside to
 `<name>.bak`. It also merges these into `~/.claude/settings.json` (the old file is kept as
-`settings.json.bak`, every other key is preserved): `CLAUDE_CODE_SUBAGENT_MODEL=sonnet`,
-`CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=2` (main, fixer, Explore), the model-gate hook with `onFailure: block`,
-the resume-gate, pkill-gate, wait-loop-gate, gradle-gate and usage-collect hooks, and `skillOverrides` setting `mattpocock-skills:diagnosing-bugs` to `user-invocable-only` (its
+`settings.json.bak`, every other key is preserved): the pkill-gate, wait-loop-gate, gradle-gate,
+review-gate and usage-collect hooks, and `skillOverrides` setting `mattpocock-skills:diagnosing-bugs` to `user-invocable-only` (its
 description matches every bug report and it stops for a scripted reproduction; `/diagnosing-bugs`
 still runs it) and mattpocock's `grilling`, `grill-me` and `grill-with-docs` to `off` (this repo's
 forks replace them).
-
-`fixer.md` and `fixer-opus.md` are generated files, not links. Edit the parts under `agents/` in
-this repo and re-run `./install.sh`.
 
 The agent-tidy timer is off by default: `systemctl --user enable --now agent-tidy.timer`.
 
@@ -89,7 +78,7 @@ fall back to questions in the terminal.
   30 minutes after its last lease ended (`AD_EMU_KEEP_MIN`). Enable with `systemctl --user enable --now emu-reaper.timer`; edit
   the unit's AVD names and SDK path for your machine.
 - `device-checker` (`android/agents/`): a subagent that checks a change the way an end user meets
-  it and reports with evidence. Hand device-level goals to it.
+  it and reports with evidence. Hand device-level goals to it, before or after a merge.
 - `android/rules/android.md`: Android rules, linked to `~/.claude/rules/`.
 
 An app opts into faster, cheaper checks with a `docs/agents/device-map.md` in its repository
@@ -106,15 +95,11 @@ layout, which opens beside an agent's pane while it holds a lease. ffmpeg is for
 - Memory and transcripts.
 - The private model-performance ledger.
 
-## What is policy and what is Claude Code
+## Setting up a repo
 
-Claude Code allows a subagent on any model and lets subagents spawn subagents up to the spawn
-depth. "Subagents never run on Fable", "a worker spawns only Explore" and "nobody spawns `lead`" are this setup's rules, enforced by `hooks/model-gate.py`, which
-fails closed. The model tiers (Haiku reads, Sonnet builds, Opus judges) are a choice, not an
-Anthropic recommendation.
+Name the branch work merges into, once per clone, so the merge gate knows what to guard:
 
-Checked on Claude Code 2.1.322. The setup uses `onFailure` on a hook, `maxTurns` and `effort` in
-agent files, path-scoped rules, the `agent_type` field of hook input and the Agent tool's
-`effort` input; the hooks page gives 2.1.295 as the first version with `onFailure`. Two things it
-relies on are not in the docs: the Agent tool's `effort` input (present in the tool's schema) and
-the shape of the transcript lines the gate reads the main session's model from.
+```bash
+git config claude.mainBranch v2-redesign          # termux-launcher; dev in VN
+git config --add claude.noReviewBranch dev        # a long-lived branch that merges in reviewed already
+```
