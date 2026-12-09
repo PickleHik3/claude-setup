@@ -230,6 +230,14 @@ class Store:
         rnd = int(body.get("round") or 0)
         added = []
         with self.cond:
+            if body.get("answers") is not None:
+                # Answers go to a published round, once: a second copy (another tab, a preview of the
+                # next round) would wake the agent with answers it already has or cannot place.
+                log = self._log(sid)
+                if rnd not in self.rounds(self.sessions[sid]["dir"]):
+                    raise Refused(f"round {rnd} is not published")
+                if any(e.get("kind") == "send" and e.get("round") == rnd for e in log):
+                    raise Refused(f"round {rnd} was already sent")
             for a in body.get("answers") or []:
                 added.append(self._append(sid, {
                     "kind": "answer", "round": rnd, "q": str(a.get("q", ""))[:40],
@@ -257,9 +265,19 @@ class Store:
     def user_entries(self, sid, after):
         return [e for e in self._log(sid) if e["seq"] > after and e.get("kind") != "agent"]
 
+    def thread(self, sid):
+        """The conversation beside the rounds: Claude's lines, the user's messages, and each send."""
+        with self.cond:
+            return [{k: e.get(k) for k in ("seq", "at", "kind", "round", "text", "skipped") if k in e}
+                    for e in self._log(sid) if e.get("kind") in ("agent", "chat", "send")]
+
     def round_answers(self, sid, rnd):
         with self.cond:
             return [e for e in self._log(sid) if e.get("round") == rnd and e.get("kind") in ("answer", "comment", "chat")]
+
+
+class Refused(Exception):
+    """A request the board understood and will not carry out (409)."""
 
 
 STORE = None
@@ -385,6 +403,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.wait(parts[2], num(q, "after"))
             if parts[3] == "answers":
                 return self.json(200, STORE.round_answers(parts[2], num(q, "r")))
+            if parts[3] == "thread":
+                return self.json(200, STORE.thread(parts[2]))
         if parts[0] == "s" and len(parts) >= 2:
             v = self.session(parts[1])
             if not v:
@@ -424,6 +444,8 @@ class Handler(BaseHTTPRequestHandler):
             if parts[3] == "send":
                 try:
                     added = STORE.send(sid, body)
+                except Refused as e:
+                    return self.json(409, {"error": str(e)})
                 except (TypeError, ValueError, AttributeError) as e:
                     return self.json(400, {"error": f"bad send: {e}"})
                 return self.json(200, {"ok": True, "seq": [e["seq"] for e in added]})
