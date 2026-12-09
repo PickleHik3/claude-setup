@@ -14,6 +14,7 @@ adds device driving for apps.
 |---|---|
 | `CLAUDE.md` | Global instructions: the two subagents, worktrees, review before merge |
 | `agents/code-reviewer.md` | Read-only reviewer on Opus, high effort: reviews a branch against its base, writes a report with a verdict and stamps it with `cx stamp` |
+| `agents/Explore.md` | Override of the built-in Explore agent on Haiku, medium effort; with `CLAUDE_CODE_SUBAGENT_MODEL=sonnet` (set by the installer) general-purpose and other built-ins without a model of their own run on Sonnet, while Plan keeps the main model. Both choices come from the model-performance ledger. Profiles that set `ANTHROPIC_BASE_URL` get neither |
 | `skills/pre-merge-review/` | Before a branch merges into the main working branch: review with `code-reviewer`, fix what holds up, merge |
 | `hooks/pkill-gate.py` | PreToolUse hook on `Bash`: denies `pkill -f PATTERN` and `pgrep -f PATTERN`, which match the shell running them (pkill kills it, pgrep always finds it); a bracket in the pattern (`'[l]ogcat'`) or a saved PID is the way round |
 | `hooks/wait-loop-gate.py` | PreToolUse hook on `Bash`: denies an `until`/`while` polling loop on `pgrep` or on `grep -q` with `sleep`, which never ends or outlives its job; use `run_in_background` or `timeout: 600000` |
