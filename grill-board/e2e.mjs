@@ -134,6 +134,19 @@ ok(rebound === 421, "refuses a request for another host name");
 ok((await fetch(`${board}/s/${sid}/?r=abc`)).status === 400, "a bad number is a 400");
 ok((await post(`/api/s/${sid}/send`, { round: 1, final: true, answers: [], skipped: [] })).status === 409, "refuses a round sent a second time");
 ok((await post(`/api/s/${sid}/send`, { round: 99, final: true, answers: [], skipped: [] })).status === 409, "refuses answers to a round not published");
+
+// grill snap: a picture of part of another page, served beside the rounds.
+const page = path.join(project, "snap-source.html");
+writeFileSync(page, '<!DOCTYPE html><body style="margin:0"><p>not this</p><div id="part" style="width:120px;height:60px;background:#1f6f5c"></div></body>');
+const snapped = execFileSync(grill, ["snap", folder, page, "--part", "#part", "--as", "Widget sizes"], { env }).toString();
+ok(snapped.includes('<img src="widget-sizes.png"'), "snap prints the <img> to paste");
+const served = await fetch(`${board}/s/${sid}/widget-sizes.png`);
+const png = Buffer.from(await served.arrayBuffer());
+ok(served.headers.get("content-type") === "image/png" && png.readUInt32BE(16) === 240 && png.readUInt32BE(20) === 120,
+  "the board serves the snap, only the part, at twice its size");
+let missed = 0;
+try { execFileSync(grill, ["snap", folder, page, "--part", "#nothing", "--as", "x"], { env, stdio: "pipe" }); } catch (e) { missed = e.status; }
+ok(missed !== 0, "snap fails when nothing matches the part");
 const left = waits.filter((p) => p.exitCode === null && p.signalCode === null).length;
 if (left) console.log(`(ended ${left} grill wait still listening)`);
 for (const p of waits) if (p.exitCode === null) p.kill();

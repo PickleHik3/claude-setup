@@ -3,6 +3,10 @@
 
     grill open  <folder> --title "Topic"   register .grill/<topic>/ and print the page link
     grill shot  <folder> [--round N]       screenshot next.html (or round N) at desktop and phone width
+    grill snap  <folder> <page> --part SEL --as NAME
+                                           a picture of one part of another page (a report, any
+                                           served page or local HTML file), saved as NAME.png in
+                                           the session folder for a round's <img>
     grill wait  <folder> [--say "line"]    publish next.html as the next round, then wait for the
                                            user's next send and print it
     grill settle <folder> [--reopen]       the spec is confirmed: fold the session away
@@ -18,6 +22,7 @@ nothing: the next one prints the same entries again.
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -207,6 +212,57 @@ def cmd_shot(a):
         print(png if png.exists() else f"failed: {png}")
 
 
+SNAP_JS = r"""
+const { execFileSync } = require("node:child_process");
+const path = require("node:path");
+const root = execFileSync("npm", ["root", "-g"]).toString().trim();
+const { chromium } = require(path.join(root, "playwright"));
+const [url, part, out, width] = process.argv.slice(1);
+(async () => {
+  const b = await chromium.launch();
+  try {
+    const p = await b.newPage({ viewport: { width: +width, height: 900 }, deviceScaleFactor: 2 });
+    await p.goto(url, { waitUntil: "load", timeout: 30000 });
+    await p.waitForTimeout(800);
+    const hit = p.locator(part);
+    const n = await hit.count();
+    if (!n) { console.error(`grill snap: nothing on the page matches ${part}`); process.exitCode = 3; return; }
+    await hit.first().scrollIntoViewIfNeeded();
+    await hit.first().screenshot({ path: out, animations: "disabled" });
+    if (n > 1) console.error(`grill snap: ${n} parts match; took the first. Narrow the selector for another.`);
+  } finally { await b.close(); }
+})().catch((e) => { console.error(`grill snap: ${e.message.split("\n")[0]}`); process.exitCode = 1; });
+"""
+
+
+def cmd_snap(a):
+    """A picture of one part of a page this machine has (a report, a Lavish page, any served page or
+    local HTML file), saved in the session folder, where the board serves it to the round."""
+    folder = folder_of(a.folder)
+    name = re.sub(r"[^a-z0-9-]+", "-", a.name.lower()).strip("-")
+    if not name:
+        sys.exit("grill snap: --as needs a name of letters, digits and dashes")
+    src = a.page
+    if not re.match(r"https?://", src):
+        local = Path(src).expanduser().resolve()
+        if not local.is_file():
+            sys.exit(f"grill snap: no such page or file: {src}")
+        src = local.as_uri()
+    if not shutil.which("node"):
+        sys.exit("grill snap: needs node and playwright (npm i -g playwright)")
+    out = folder / f"{name}.png"
+    try:
+        r = subprocess.run(["node", "-e", SNAP_JS, src, a.part, str(out), str(a.width)],
+                           capture_output=True, text=True, timeout=90)
+    except subprocess.TimeoutExpired:
+        sys.exit("grill snap: the page did not load in 90 s")
+    if r.stderr.strip():
+        print(r.stderr.strip(), file=sys.stderr)
+    if r.returncode or not out.is_file():
+        sys.exit(r.returncode or 1)
+    print(f'{out}\n<img src="{name}.png" alt="">')
+
+
 def cmd_forget(a):
     p = Path(a.folder).resolve()
     sid = p.name if not p.exists() and len(p.name) == 12 else None
@@ -230,10 +286,15 @@ def main():
     w = sub.add_parser("wait"); w.add_argument("folder"); w.add_argument("--say")
     s = sub.add_parser("settle"); s.add_argument("folder"); s.add_argument("--reopen", action="store_true")
     h = sub.add_parser("shot"); h.add_argument("folder"); h.add_argument("--round", type=int)
+    n = sub.add_parser("snap", help="a picture of part of a page, for a round")
+    n.add_argument("folder"); n.add_argument("page", help="a served address or a local HTML file")
+    n.add_argument("--part", required=True, help="CSS or Playwright selector of the part; the first match")
+    n.add_argument("--as", dest="name", required=True, help="file name, without .png")
+    n.add_argument("--width", type=int, default=412, help="page width in CSS px (412: phone)")
     f = sub.add_parser("forget"); f.add_argument("folder", help="the session folder, or the id grill list shows")
     sub.add_parser("list")
     a = p.parse_args()
-    {"open": cmd_open, "wait": cmd_wait, "settle": cmd_settle, "shot": cmd_shot, "forget": cmd_forget,
+    {"open": cmd_open, "wait": cmd_wait, "settle": cmd_settle, "shot": cmd_shot, "snap": cmd_snap, "forget": cmd_forget,
      "list": cmd_list}[a.cmd](a)
 
 

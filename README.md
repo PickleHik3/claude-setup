@@ -68,7 +68,8 @@ installer enables it) and, to open it from other devices, `tailscale serve --bg 
 http://127.0.0.1:4389`. The board answers only to loopback, a Tailscale name (`*.ts.net`) and the
 address in `GRILL_PUBLIC` (`~/.config/grill-board/env`, written by the installer); any other host
 name gets a 421 that says so. Without the board they fall back to questions in the terminal. `grill shot`
-needs Playwright (`npm i -g playwright`) or Chromium.
+needs Playwright (`npm i -g playwright`) or Chromium; `grill snap`, which brings a picture from another
+page (a report) into a round, needs Playwright.
 
 ## Android module
 

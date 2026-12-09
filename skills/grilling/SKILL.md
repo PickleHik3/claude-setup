@@ -44,7 +44,7 @@ What `grill wait` prints, one line each:
 - When the question builds on an earlier answer, say so in the question's own words, in one plain sentence: "You chose one reader, so a server is more than this needs." Do not add a "Rests on" line.
 - Don't write a design tree, a trail of earlier rounds, a progress line or a title. The board shows those.
 - Keep a round short: up to about six questions. The user answers one at a time, and a long deck loses them.
-- Links to other pages this machine serves are welcome: a report, a Lavish page, another session. `tailscale serve status` lists what is served and where. They open in a new tab.
+- Links to other pages this machine serves are welcome as further reading: a report, a Lavish page, another session. `tailscale serve status` lists what is served and where. They open in a new tab. A link never stands in for a picture: when what a question asks about is already drawn somewhere, the drawing goes in the card (see the table below).
 
 ## Visuals
 
@@ -59,12 +59,13 @@ Pick the medium by what is shown:
 
 | Shown | Medium |
 |---|---|
+| Something already drawn: a report, a Lavish page or an earlier round shows it | That drawing, in the card. `grill snap .grill/<topic> <page address or file> --part "<selector>" --as <name>` saves that part of the page as `<name>.png` in the session folder and prints the `<img>` to paste. Snap each part the question needs and caption it in your words; draw by hand only what the page does not show. A list of values is not a reason to drop the pictures for a table. |
 | An existing screen or state | A screenshot of the real thing. Run the app read-only if needed (for Android, the `android-control` skill). |
 | A phone or app screen that does not exist yet | HTML in a `.phone` frame, laid out at the screen's real size in dp (`style="--w:360;--h:780"`). Never a hand-drawn SVG of a phone screen: it breaks once the screen has more than a few parts. |
 | A layout or spatial idea that is not an app screen | Hand-written inline SVG: `viewBox`, `currentColor`, short labels, and a `<title>` on each part so a comment on it comes back with a name. |
 | A flow, a sequence, states, a data model | Mermaid in `<pre class="mermaid">`. |
 | Something the user should feel by trying | A small working prototype in `figure.visual.try`. The board badges it "Try it". |
-| Options against criteria, records | A table. |
+| Options against criteria, records that have no look of their own | A table. Things that have a look (screens, widgets, sizes, states) are pictured, one picture per row, even when the question is only "are these right?" |
 | Quantities | A chart, as inline SVG. |
 
 Tell the user what they can touch. The board's key explains each marker, so use the markers and nothing else:
@@ -77,7 +78,7 @@ Three rules keep a visual honest:
 
 - **Say what the diagram says.** Under every diagram, list each arrow as one sentence (`details.reads`). Read the list against what you know before you send the round: a missing arrow claims that no relationship exists.
 - **Show the assumption.** When a recommendation rests on a number or a switch you assumed (users, items per day, offline or not), put it on the page as a named control (`label.assume`) and write a short script that redraws the visual when it changes. The value the user leaves it at comes back with the answer.
-- **Look at it.** Run `grill shot .grill/<topic>` and read both PNGs it prints: `next.html` at desktop and phone width, every question shown. Fix anything clipped, overlapping or unreadable before you publish. A phone mockup gets a second look at phone width: it is where they break.
+- **Look at it.** Every card shows what it asks about: a question about how things look has their pictures, not a list of them. Run `grill shot .grill/<topic>` and read both PNGs it prints: `next.html` at desktop and phone width, every question shown. Fix anything clipped, overlapping or unreadable before you publish. A phone mockup gets a second look at phone width: it is where they break.
 
 ## Words on the page
 
