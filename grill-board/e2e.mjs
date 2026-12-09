@@ -1,0 +1,129 @@
+// End-to-end check of the grill board in a real browser (Playwright, installed globally).
+//   node grill-board/e2e.mjs <board url> <scratch project folder> <shots dir>
+// Each run makes a fresh session folder, <project>/.grill/e2e-<time>/, and goes the way the skill
+// does: next.html, published by `grill wait --say`. Round 1 is skills/grilling/round-sample.html,
+// answered by keyboard with a comment on a mockup part, then sent. Round 2 asks Q7 again: it must
+// arrive by itself, under its own line from Claude, with nothing carried over, and round 1 must
+// still open below it. A chat message mid-round must wake `grill wait` without closing the round.
+// Last, the board must refuse what it should: a folder outside .grill, a dot-path, a foreign Host.
+import { execFileSync, spawn } from "node:child_process";
+import { createRequire } from "node:module";
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+const globalRoot = execFileSync("npm", ["root", "-g"]).toString().trim();
+const { chromium } = createRequire(import.meta.url)(path.join(globalRoot, "playwright"));
+const [board, project, shots] = process.argv.slice(2);
+const folder = path.join(project, ".grill", `e2e-${Date.now()}`);
+mkdirSync(folder, { recursive: true });
+const here = path.dirname(new URL(import.meta.url).pathname);
+const grill = path.join(here, "..", "bin", "grill");
+const env = { ...process.env, GRILL_URL: board };
+const ok = (cond, what) => { if (!cond) { console.error(`FAIL: ${what}`); process.exitCode = 1; } else console.log(`ok: ${what}`); };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// `grill wait` in the background, the way the agent runs it: resolves to what it printed.
+const wait = (...args) => {
+  const p = spawn(grill, ["wait", folder, ...args], { env });
+  let out = "";
+  p.stdout.on("data", (d) => (out += d));
+  p.stderr.on("data", (d) => (out += d));
+  return new Promise((r) => p.on("exit", () => r(out)));
+};
+
+const opened = execFileSync(grill, ["open", folder, "--title", "Reading list app"], { env }).toString();
+const sid = /\/s\/([0-9a-f]+)\//.exec(opened)[1];
+copyFileSync(path.join(here, "..", "skills", "grilling", "round-sample.html"), path.join(folder, "next.html"));
+const round1 = wait("--say", "Round 1: where the list lives");
+await sleep(1500);
+ok(readFileSync(path.join(folder, "round-1.html"), "utf8").includes('data-q="Q3"'), "wait published next.html as round 1");
+
+const browser = await chromium.launch();
+for (const [name, viewport] of [["phone", { width: 412, height: 900 }], ["desktop", { width: 1280, height: 1000 }]]) {
+  const page = await browser.newPage({ viewport });
+  await page.goto(`${board}/s/${sid}/`);
+  await page.getByRole("button", { name: "Got it" }).click();
+  ok(await page.locator("form.decision:visible").count() === 1, `${name}: one question at a time`);
+  ok((await page.locator(".agent-line:visible").textContent()).includes("Round 1: where the list lives"), `${name}: round 1's line from Claude shows`);
+
+  // Q3: key 1, and a note.
+  await page.keyboard.press("1");
+  await page.locator("form.decision:visible .note").fill("keep it boring");
+  await page.locator("form.decision:visible .note").blur();
+  await page.keyboard.press("Enter");
+  // Q4: comment on the search field in the phone mockup, then pick 2.
+  await page.getByRole("button", { name: /Comment/ }).click();
+  await page.locator("#r1-search").click();
+  await page.locator(".c-pop textarea").fill("search should sit at the bottom");
+  await page.locator(".c-pop").getByRole("button", { name: "Add" }).click();
+  await page.locator(".c-hint").getByRole("button", { name: "Done" }).click();
+  await page.keyboard.press("2");
+  if (name === "desktop") await page.screenshot({ path: path.join(shots, `e2e-${name}-q4.png`) });
+  await page.keyboard.press("Enter");
+  // Q5: 1. Q6: tap the prototype (picks nothing), then 1. Q7: leave open.
+  await page.keyboard.press("1");
+  await page.keyboard.press("Enter");
+  await page.locator("#r1-row").click();
+  ok((await page.locator("#r1-row").textContent()).startsWith("✓"), `${name}: the Try it prototype answers taps`);
+  await page.keyboard.press("1");
+  await page.keyboard.press("ArrowRight"); // Enter would press the prototype's focused button
+  await page.keyboard.press("Enter");
+  ok(await page.locator("#review").isVisible(), `${name}: review after the last question`);
+  ok((await page.locator("#review h2").textContent()).includes("4 of 5"), `${name}: review counts 4 of 5`);
+  await page.screenshot({ path: path.join(shots, `e2e-${name}-review.png`), fullPage: name === "phone" });
+
+  if (name === "phone") { await page.close(); continue; } // the send is checked once, on desktop
+
+  await page.getByRole("button", { name: "Send round 1" }).click();
+  await page.locator(".done .check").waitFor();
+  await page.screenshot({ path: path.join(shots, `e2e-${name}-done.png`) });
+  const out = await round1;
+  console.log(out);
+  ok(out.includes("Q3 Storage: One SQLite file, synced. Note: keep it boring. Assumptions as set: items_per_day=20"), "wait prints Q3 with note and assumption");
+  ok(out.includes("Q4 List screen: Cards with covers"), "wait prints Q4");
+  ok(/Comment on 'Search field'.*search should sit at the bottom/.test(out), "wait prints the comment with its part");
+  ok(out.includes("Not answered: Q7"), "wait names the skipped question");
+
+  // Round 2 asks Q7 again. It arrives by itself, at its start, under its own line, empty.
+  const q7 = readFileSync(path.join(folder, "round-1.html"), "utf8").split("<!-- A DECISION with no visual")[1].split("<!-- THE SPEC")[0];
+  writeFileSync(path.join(folder, "next.html"), "<!-- A DECISION with no visual" + q7);
+  const round2 = wait("--say", "Round 2: the name");
+  await page.waitForFunction(() => JSON.parse(document.getElementById("grill-data").textContent).round === 2, null, { timeout: 8000 });
+  await page.locator(".agent-line:visible").waitFor({ timeout: 5000 });
+  ok((await page.locator(".agent-line:visible").textContent()).includes("Round 2: the name"), "round 2: its own line from Claude");
+  ok(await page.locator("form.decision[data-q=Q7] .note").inputValue() === "", "round 2: Q7's note starts empty");
+  ok(await page.locator("form.decision[data-q=Q7] input:checked").count() === 0, "round 2: no Q7 option starts picked");
+  ok(await page.evaluate(() => scrollY) < 50, "round 2: the page starts at the top");
+
+  // A chat message mid-round wakes the agent, and the round stays the user's.
+  await page.keyboard.press("1"); // half-answer the round first
+  await page.getByRole("button", { name: "Message Claude" }).click(); // hidden behind a button while a question shows
+  await page.locator(".chat textarea").fill("one more thing: dark mode");
+  await page.locator(".chat").getByRole("button", { name: "Send now" }).click();
+  const chatOut = await round2;
+  ok(chatOut.includes("Message: one more thing: dark mode"), "a chat message wakes grill wait");
+  const state = await (await fetch(`${board}/api/s/${sid}/state`)).json();
+  ok(state.turn === "you", "after a chat message the round is still the user's");
+
+  await page.locator(".earlier summary").first().click();
+  await page.waitForTimeout(800);
+  const frame = page.frameLocator(".earlier iframe");
+  ok((await frame.locator(".answers-was").textContent()).includes("keep it boring"), "round 1 still opens, with what was sent");
+  await page.screenshot({ path: path.join(shots, `e2e-${name}-round2.png`), fullPage: true });
+  await page.close();
+}
+await browser.close();
+
+// What the board must refuse.
+const post = (p, body, headers = {}) => fetch(board + p, { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body) });
+ok((await post("/api/open", { dir: os.homedir() })).status === 400, "refuses a folder that is not .grill/<topic>");
+ok((await fetch(`${board}/s/${sid}/.cursor`)).status === 404, "never serves a dot-path");
+ok((await post(`/api/s/${sid}/send`, { chat: "x" }, { Origin: "https://evil.example" })).status === 403, "refuses a post from a foreign origin");
+const { request } = await import("node:http");
+const u = new URL(board);
+const rebound = await new Promise((resolve) => {
+  request({ host: u.hostname, port: u.port, path: "/api/sessions", headers: { Host: "evil.example" } }, (res) => resolve(res.statusCode)).end();
+});
+ok(rebound === 421, "refuses a request for another host name");
+ok((await fetch(`${board}/s/${sid}/?r=abc`)).status === 400, "a bad number is a 400");

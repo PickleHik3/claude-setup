@@ -1,0 +1,148 @@
+<!-- A sample round: one of every block. A round file (next.html, published as round-N.html) holds only this: no <html>, <head>, <style>
+     or page script. The board adds the page around it (grill-board/static/). -->
+
+<!-- Optional: one or two sentences before the questions, when the round needs them. -->
+<p class="lead">Two questions on where the list lives, and one on its name. The reading list app is for one person on two devices.</p>
+
+<!-- A DECISION with one visual beside the question. data-q is the number, data-title the short
+     name. The recommended option comes first and carries data-rec. The board adds the number keys,
+     the "Recommended" badge, the Q tag and the note box. -->
+<form class="decision" data-q="Q3" data-title="Storage">
+  <figure class="visual">
+    <svg viewBox="0 0 420 150" role="img" aria-label="How a saved item reaches the other device">
+      <defs><marker id="r1-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+        <path d="M0 0l10 5-10 5z" fill="currentColor"/></marker></defs>
+      <g fill="none" stroke="currentColor" stroke-width="1.5">
+        <g id="r1-phone"><title>Phone</title><rect x="10" y="45" width="110" height="60" rx="10"/></g>
+        <g id="r1-store"><title>The one SQLite file</title><rect x="155" y="45" width="110" height="60" rx="10"/></g>
+        <g id="r1-laptop"><title>Laptop</title><rect x="300" y="45" width="110" height="60" rx="10"/></g>
+        <path id="r1-write" d="M120 75h35" marker-end="url(#r1-arrow)"><title>Phone writes to the file</title></path>
+        <path id="r1-read" d="M265 75h35" marker-end="url(#r1-arrow)"><title>Laptop reads the file</title></path>
+      </g>
+      <g font-size="14" text-anchor="middle" fill="currentColor">
+        <text x="65" y="80">Phone</text><text x="210" y="80">One file</text><text x="355" y="80">Laptop</text>
+      </g>
+    </svg>
+    <!-- A guess the recommendation rests on, as a control. Its value goes back with the answer. -->
+    <label class="assume">Items saved per day (my guess)
+      <input type="range" name="items_per_day" min="1" max="200" value="20"><output>20</output></label>
+    <details class="reads"><summary>What this diagram says</summary><ul>
+      <li>The phone writes each saved item to the one file.</li>
+      <li>The laptop reads items from that file.</li>
+    </ul></details>
+  </figure>
+  <div class="ask">
+    <h3>Where does the list live?</h3>
+    <p>You said one reader and two devices, so a server is more than this needs.</p>
+    <div class="options">
+      <label><input type="radio" name="answer" value="One SQLite file, synced" data-rec>
+        <strong>One SQLite file, synced</strong>
+        <small>One file to back up. Both devices writing offline can clash.</small></label>
+      <label><input type="radio" name="answer" value="A hosted database">
+        <strong>A hosted database</strong>
+        <small>No clashes. It needs a server and a login.</small></label>
+    </div>
+  </div>
+</form>
+
+<!-- A DECISION about a phone screen. The screen is HTML laid out at its real size in dp inside
+     .phone (--w and --h), never a hand-drawn SVG. .hot marks what the user could tap in the app. -->
+<form class="decision" data-q="Q4" data-title="List screen">
+  <figure class="visual">
+    <div class="phone" style="--w:360;--h:640">
+      <div class="screen" style="font-family:system-ui;padding:0">
+        <div style="padding:18px 16px 10px;font:600 20px system-ui">Reading list</div>
+        <div class="hot" id="r1-search" aria-label="Search field" style="margin:0 16px 10px;padding:10px 12px;border-radius:10px;background:#eee;color:#666">Search</div>
+        <div style="display:grid">
+          <div class="hot" aria-label="One row" style="padding:12px 16px;border-bottom:1px solid #e5e5e5"><b>The Design of Everyday Things</b><br><span style="color:#777">Saved 2 days ago</span></div>
+          <div style="padding:12px 16px;border-bottom:1px solid #e5e5e5"><b>Thinking in Systems</b><br><span style="color:#777">Saved last week</span></div>
+          <div style="padding:12px 16px;border-bottom:1px solid #e5e5e5"><b>A Pattern Language</b><br><span style="color:#777">Saved in May</span></div>
+        </div>
+        <div class="hot" aria-label="Add button" style="position:absolute;right:18px;bottom:22px;width:56px;height:56px;border-radius:16px;background:#1f6f5c;color:#fff;display:grid;place-items:center;font-size:28px">+</div>
+      </div>
+    </div>
+    <figcaption>Dashed: you can tap it in the app. Here it is only a picture.</figcaption>
+  </figure>
+  <div class="ask">
+    <h3>Does the list open on rows with dates?</h3>
+    <div class="options">
+      <label><input type="radio" name="answer" value="Rows with dates" data-rec>
+        <strong>Rows with dates</strong><small>Twelve items on one screen.</small></label>
+      <label><input type="radio" name="answer" value="Cards with covers">
+        <strong>Cards with covers</strong><small>Four items on one screen.</small></label>
+    </div>
+  </div>
+</form>
+
+<!-- A DECISION whose options are pictures: when the options look different from each other. -->
+<form class="decision pictures" data-q="Q5" data-title="Add button">
+  <div class="ask">
+    <h3>Where does the add button sit?</h3>
+    <div class="options">
+      <label><input type="radio" name="answer" value="Bottom right, floating" data-rec>
+        <figure><svg viewBox="0 0 200 120" role="img" aria-label="Floating button bottom right">
+          <g fill="none" stroke="currentColor" stroke-width="1.5"><rect x="4" y="4" width="192" height="112" rx="10"/>
+          <path d="M16 26h168M16 46h168M16 66h168"/><rect x="158" y="84" width="26" height="22" rx="6"/></g></svg></figure>
+        <strong>Bottom right, floating</strong><small>Under the thumb on a phone.</small></label>
+      <label><input type="radio" name="answer" value="In the top bar">
+        <figure><svg viewBox="0 0 200 120" role="img" aria-label="Button in the top bar">
+          <g fill="none" stroke="currentColor" stroke-width="1.5"><rect x="4" y="4" width="192" height="112" rx="10"/>
+          <path d="M4 24h192M16 46h168M16 66h168M16 86h168"/><rect x="170" y="8" width="18" height="12" rx="3"/></g></svg></figure>
+        <strong>In the top bar</strong><small>Out of the way. A stretch to reach.</small></label>
+    </div>
+  </div>
+</form>
+
+<!-- A PROTOTYPE the user can tap: class "visual try". The board badges it "Try it". -->
+<form class="decision" data-q="Q6" data-title="Swipe to archive">
+  <figure class="visual try">
+    <div style="max-width:320px;margin:30px auto 0;border:1px solid var(--line);border-radius:12px;overflow:hidden">
+      <button type="button" id="r1-row" onclick="this.textContent = this.textContent.startsWith('✓') ? 'Thinking in Systems' : '✓ Archived. Tap to undo.'"
+        style="all:unset;display:block;padding:14px 16px;cursor:pointer">Thinking in Systems</button>
+    </div>
+    <figcaption>Tap the row: it archives, and a second tap undoes it.</figcaption>
+  </figure>
+  <div class="ask">
+    <h3>Does one tap archive, with undo?</h3>
+    <div class="options">
+      <label><input type="radio" name="answer" value="Tap archives, tap again undoes" data-rec>
+        <strong>Tap archives, tap again undoes</strong></label>
+      <label><input type="radio" name="answer" value="Swipe left archives">
+        <strong>Swipe left archives</strong><small>Harder to do by mistake.</small></label>
+    </div>
+  </div>
+</form>
+
+<!-- A DECISION with no visual: wording, naming, a plain preference. -->
+<form class="decision plain" data-q="Q7" data-title="Name">
+  <div class="ask">
+    <h3>Is the app called Shelf?</h3>
+    <p>See the naming notes in <a href="https://example.ts.net/reports/naming/">the naming report</a>.</p>
+    <div class="options">
+      <label><input type="radio" name="answer" value="Shelf" data-rec>
+        <strong>Shelf</strong><small>Short, and free on both stores (checked today).</small></label>
+      <label><input type="radio" name="answer" value="Later">
+        <strong>Later</strong><small>Says what it is for. <span class="unsure">Not checked: store names.</span></small></label>
+    </div>
+  </div>
+</form>
+
+<!-- THE SPEC, the last round, once the frontier is empty: a <div class="spec"> arranged by how the
+     thing works, then one confirm decision. Here it sits in a <template> so it does not draw. -->
+<template>
+<div class="spec">
+  <section><h3>How a saved item travels</h3><pre class="mermaid">flowchart LR; Phone-->File-->Laptop</pre>
+    <details class="reads"><summary>What this diagram says</summary><ul><li>...</li></ul></details></section>
+  <div class="cols">
+    <section><h3>Decisions</h3><table><tr><th>Part</th><th>Choice</th><th>Why</th></tr></table></section>
+    <section><h3>Not decided, on purpose</h3><table>...</table></section>
+  </div>
+</div>
+<form class="decision plain" data-q="Confirm" data-title="Spec">
+  <div class="ask"><h3>Is this the spec?</h3>
+    <div class="options">
+      <label><input type="radio" name="answer" value="Yes, this is the spec" data-rec><strong>Yes, this is the spec</strong></label>
+      <label><input type="radio" name="answer" value="Change something"><strong>Change something</strong><small>Say what in the note, or comment on the part.</small></label>
+    </div></div>
+</form>
+</template>

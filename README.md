@@ -27,7 +27,8 @@ adds device driving for apps.
 | `bin/claude-memory-link` | Shares auto-memory across every `~/.claude*` home whose models are Anthropic's: one copy per project in `~/.claude-memory/`, symlinked into each home; run by a SessionStart hook the installer adds |
 | `docs/usage-tracking.md` | What is measured, how cost is computed, its limits |
 | `skills/wrap-up/` | `/wrap-up`: land or park a session's branches and remove its worktrees |
-| `skills/grilling/`, `grill-me/`, `grill-with-docs/` | Fork of mattpocock's grilling: the interview runs on one web page served by Lavish (`lavish-axi`), each question beside its visual, ending as a visual spec; `grilling/page.html` is the page's layout |
+| `skills/grilling/`, `grill-me/`, `grill-with-docs/` | Fork of mattpocock's grilling: the interview runs on the grill board, one question at a time beside its visual, ending as a visual spec; `grilling/round-sample.html` shows every block a round can use |
+| `grill-board/`, `bin/grill`, `systemd/grill-board.service` | The grill board: one site that lists every grilling session (your turn first, settled ones folded) and serves each session's rounds from `<project>/.grill/<topic>/round-N.html`. A long-lived Python service on 127.0.0.1:4389, reached over `tailscale serve` on 4390; `grill open/wait/settle/shot/list` is the agent's side. `node grill-board/e2e.mjs` checks a round end to end in Playwright |
 | `fish/claude-images.fish` | Sets `CLAUDE_CODE_FORCE_TERMINAL_IMAGES=1` in herdr-core shells, where Claude Code's image check fails though the clients draw pictures |
 | `bin/agent-tidy`, `systemd/agent-tidy.*` | Daily cleanup of merged agent worktrees (dry run unless `--apply`; timer off by default) |
 | `android/` | Optional module, see below |
@@ -61,8 +62,12 @@ The agent-tidy timer is off by default: `systemctl --user enable --now agent-tid
 `claude plugin install mattpocock-skills@claude-plugins-official` when `claude` is on your PATH,
 and prints the command if that fails.
 
-The grilling skills also need `lavish-axi` on your PATH (`npm i -g lavish-axi`); without it they
-fall back to questions in the terminal.
+The grilling skills need the grill board running (`systemctl --user status grill-board`; the
+installer enables it) and, to open it from other devices, `tailscale serve --bg --https=4390
+http://127.0.0.1:4389`. The board answers only to loopback, a Tailscale name (`*.ts.net`) and the
+address in `GRILL_PUBLIC` (`~/.config/grill-board/env`, written by the installer); any other host
+name gets a 421 that says so. Without the board they fall back to questions in the terminal. `grill shot`
+needs Playwright (`npm i -g playwright`) or Chromium.
 
 ## Android module
 
