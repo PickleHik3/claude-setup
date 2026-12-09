@@ -210,6 +210,13 @@ function show(i, { scroll = true } = {}) {
   if (scroll && deck) scrollToRound();
 }
 
+// Keep the current dot in sight in the phone's row of dots, and fade the side that hides more.
+function centreDot() {
+  const row = dots[0]?.parentElement, cur = dots[Math.min(index, dots.length - 1)];
+  if (!row || !cur) return;
+  if (row.scrollWidth > row.clientWidth) row.scrollLeft = cur.offsetLeft - row.offsetLeft - (row.clientWidth - cur.offsetWidth) / 2;
+  edges(row);
+}
 function edges(row) {
   row.classList.toggle("more-l", row.scrollLeft > 2);
   row.classList.toggle("more-r", row.scrollLeft + row.clientWidth < row.scrollWidth - 2);
@@ -224,11 +231,7 @@ function refresh() {
     d.classList.toggle("current", deck && k === index);
   });
   if (countEl) countEl.textContent = `${n} of ${forms.length}`;
-  const row = dots[0]?.parentElement, cur = dots[index];
-  if (row && cur && row.scrollWidth > row.clientWidth) { // keep the current dot in sight; fade the side with more
-    row.scrollLeft = cur.offsetLeft - row.offsetLeft - (row.clientWidth - cur.offsetWidth) / 2;
-    edges(row);
-  }
+  centreDot();
   if (nextBtn) {
     const here = index < forms.length && answered(all[index]);
     nextBtn.textContent = index >= forms.length ? "Send" : index === forms.length - 1 ? "Review →" : here ? "Next →" : "Skip →";
@@ -260,6 +263,8 @@ if (open && forms.length) {
     dockEl = el("nav", { class: "dock" }, el("div", { class: "dots" }, el("div", { class: "dotrow" }, dots), countEl));
   }
   doneCard.after(dockEl); // fixed to the screen's foot on a phone, right under the card on a desktop
+  const row = dockEl.querySelector(".dotrow");
+  if (row && "ResizeObserver" in window) new ResizeObserver(() => centreDot()).observe(row); // a turned phone
   main.addEventListener("input", (e) => {
     if (!e.target.closest("form.decision")) return;
     save();
@@ -622,6 +627,7 @@ if (!D.embed) {
   main.append(rail, box, talk);
   main.classList.add("framed");
   stage = box;
+  centreDot(); // moving the dock resets the row's scroll
 }
 
 // ---- Mermaid: drawn when its card shows (a hidden card has no size to lay out in) -------------
