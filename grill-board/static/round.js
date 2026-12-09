@@ -32,6 +32,15 @@ const post = (path, body) =>
 const fragment = [...app.childNodes];
 const main = el("main", { class: "round", id: "round" });
 main.append(...fragment);
+let stage = main; // after arrange(): the column the round lives in
+// The library loads as the page loads, so the first diagram card does not wait for the download.
+const mermaidReady = main.querySelector(".mermaid")
+  ? import("https://cdn.jsdelivr.net/npm/mermaid@11.15.0/dist/mermaid.esm.min.mjs").then(({ default: m }) => {
+    m.initialize({ startOnLoad: false, theme: matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "neutral" });
+    return m;
+  })
+  : null;
+let drawing = Promise.resolve(); // one drawing at a time: two at once can each see the other's half-made SVG
 app.replaceChildren();
 const forms = [...main.querySelectorAll("form.decision")];
 
@@ -48,7 +57,7 @@ if (!D.embed) {
     el("a", { class: "back", href: "/" }, "← ", el("span", {}, "All sessions")),
     el("div", { class: "title" }, el("h1", {}, D.title),
       el("div", { class: "sub" }, D.round ? `Round ${D.round}${isCurrent ? "" : ` of ${D.current}`}` : "Waiting for round 1")),
-    forms.length && open ? viewBtn : null, isCurrent && D.turn !== "settled" ? chatBtn : null, commentBtn, helpBtn);
+    forms.length && open ? viewBtn : null, chatBtn, commentBtn, helpBtn);
   app.append(bar);
   app.commentBtn = commentBtn;
   app.helpBtn = helpBtn;
@@ -74,7 +83,7 @@ const legend = el("section", { class: "legend", hidden: true },
     el("li", {}, el("div", { class: "eg comment" }), el("span", {}, "💬 Comment: tap any part of the page and leave a note on that part.")),
     el("li", {}, el("div", { class: "eg mail" }), el("span", {}, "✉ Message: write to Claude about anything, at any time."))),
   el("div", { class: "legend-actions" },
-    el("button", { class: "btn close", type: "button", onclick: () => { legend.hidden = true; localStorage.setItem("grill:legend-seen", "1"); } }, "Got it"),
+    el("button", { class: "btn close", type: "button", onclick: (e) => { legend.hidden = true; localStorage.setItem("grill:legend-seen", "1"); e.currentTarget.blur(); } }, "Got it"),
     el("button", { class: "btn view-toggle", type: "button", onclick: () => app.viewBtn?.click() },
       viewAll ? "One question at a time" : "Show all questions at once")));
 if (!D.embed) {
@@ -169,13 +178,17 @@ const review = el("section", { class: "panel review", id: "review" });
 const doneCard = el("section", { class: "panel done", hidden: true });
 let index = Math.min(draft.index || 0, forms.length);
 let dots = [];
+let qitems = []; // the round's questions, in the side column on wide screens
+let dockEl = null;
 let nextBtn, backBtn, countEl;
 
 const last = forms.at(-1);
 if (last) last.after(review, doneCard); else main.append(review, doneCard);
 
 function scrollToRound() {
-  const top = (forms[0] || main).getBoundingClientRect().top + scrollY - 80;
+  // The first card starts at the top of the page, with the round's intro; later ones at their own top.
+  const target = index === 0 ? null : deck && index >= forms.length ? review : forms[index];
+  const top = target ? target.getBoundingClientRect().top + scrollY - 80 : 0;
   scrollTo({ top: Math.max(0, top), behavior: reduced ? "auto" : "smooth" });
 }
 
@@ -187,6 +200,9 @@ function show(i, { scroll = true } = {}) {
     forms.forEach((f, k) => f.classList.toggle("showing", k === index));
     review.hidden = index !== forms.length;
     main.classList.toggle("on-card", index < forms.length);
+    document.body.classList.toggle("on-review", index >= forms.length);
+    main.classList.toggle("past-first", index > 0); // a phone shows the round's intro with the first card only
+    if (index < forms.length) drawDiagrams(forms[index]);
   }
   refresh();
   // Focus left on a card that is now hidden would swallow the next key.
@@ -197,7 +213,7 @@ function show(i, { scroll = true } = {}) {
 function refresh() {
   const all = forms.map(read);
   const n = all.filter(answered).length;
-  dots.forEach((d, k) => {
+  for (const list of [dots, qitems]) list.forEach((d, k) => {
     if (k < forms.length) d.classList.toggle("answered", answered(all[k]));
     d.classList.toggle("current", deck && k === index);
   });
@@ -217,15 +233,22 @@ if (open && forms.length) {
     onclick: () => (deck ? show(k) : forms[k].scrollIntoView({ behavior: reduced ? "auto" : "smooth" })) },
     (f.dataset.q || String(k + 1)).replace(/^Q/, "")));
   dots.push(el("button", { class: "dot review", type: "button", onclick: () => (deck ? show(forms.length) : review.scrollIntoView()) }, "Send"));
+  const jump = (k) => (deck ? show(k) : (forms[k] || review).scrollIntoView({ behavior: reduced ? "auto" : "smooth" }));
+  qitems = forms.map((f, k) => el("button", { class: "qitem", type: "button", onclick: () => jump(k) },
+    el("span", { class: "qn" }, f.dataset.q || String(k + 1)), el("span", { class: "qt" }, f.dataset.title || f.querySelector("h3")?.textContent || "")));
+  qitems.push(el("button", { class: "qitem review", type: "button", onclick: () => jump(forms.length) },
+    el("span", { class: "qn" }, "✓"), el("span", { class: "qt" }, "Review and send")));
   countEl = el("span", { class: "count" });
   if (deck) {
-    backBtn = el("button", { class: "btn", type: "button", onclick: () => show(index - 1) }, "←");
-    nextBtn = el("button", { class: "btn", type: "button", onclick: () => (index >= forms.length ? send() : show(index + 1)) }, "Next →");
-    document.body.append(el("nav", { class: "dock" }, backBtn, el("div", { class: "dots" }, dots, countEl), nextBtn));
+    backBtn = el("button", { class: "btn", type: "button", "aria-label": "Back" }, "←");
+    backBtn.onclick = () => show(index - 1);
+    nextBtn = el("button", { class: "btn next", type: "button", onclick: () => (index >= forms.length ? send() : show(index + 1)) }, "Next →");
+    dockEl = el("nav", { class: "dock" }, backBtn, el("div", { class: "dots" }, dots, countEl), nextBtn);
     main.classList.add("deck-mode");
   } else {
-    document.body.append(el("nav", { class: "dock" }, el("div", { class: "dots" }, dots, countEl)));
+    dockEl = el("nav", { class: "dock" }, el("div", { class: "dots" }, dots, countEl));
   }
+  doneCard.after(dockEl); // fixed to the screen's foot on a phone, right under the card on a desktop
   main.addEventListener("input", (e) => {
     if (!e.target.closest("form.decision")) return;
     save();
@@ -268,17 +291,13 @@ function renderReview(all) {
     el("span", {}, el("button", { class: "x", type: "button", title: "Remove", onclick: (e) => {
       e.stopPropagation(); draft.comments.splice(k, 1); save(); markComments(); refresh(); } }, "×"),
     el("span", { class: "a" }, c.label), el("span", { class: "nb" }, c.text))))) : null;
-  const chat = el("textarea", { class: "note", rows: "2", placeholder: "Anything else for Claude? (optional)" });
-  chat.value = draft.chat || "";
-  chat.addEventListener("input", () => { draft.chat = chat.value; save(); });
-  const sendBtn = el("button", { class: "btn primary big", type: "button", onclick: send, disabled: n === 0 && !draft.comments.length && !draft.chat.trim() },
+  const sendBtn = el("button", { class: "btn primary big", type: "button", onclick: send, disabled: n === 0 && !draft.comments.length && !(draft.chat || "").trim() },
     `Send round ${D.round}`);
-  const focused = review.contains(document.activeElement) && document.activeElement.tagName === "TEXTAREA";
-  if (focused) return; // do not rebuild under the reader's typing
-  review.replaceChildren(el("h2", {}, n === forms.length ? "All answered. Ready to send?" : `${n} of ${forms.length} answered`),
-    list, comments, chat, el("div", { style: "margin-top:16px" }, sendBtn),
+  // replaceChildren writes a null as the text "null": only real nodes go in.
+  review.replaceChildren(...[el("h2", {}, n === forms.length ? "All answered. Ready to send?" : `${n} of ${forms.length} answered`),
+    list, comments, el("div", { class: "send-row" }, sendBtn),
     n < forms.length ? el("p", { class: "nb", style: "margin-top:10px;color:var(--soft)" },
-      "Unanswered questions come back next round.") : null);
+      "Unanswered questions come back next round.") : null].filter(Boolean));
 }
 
 let sentHere = false; // this tab sent the round (another tab or device may also have)
@@ -307,6 +326,7 @@ async function send() {
 }
 
 async function showDone(sentCount) {
+  for (const b of qitems) b.disabled = true; // a sent round does not open its review again
   forms.forEach((f) => { f.classList.remove("showing"); f.style.display = "none"; });
   review.hidden = true;
   main.classList.remove("deck-mode");
@@ -320,7 +340,7 @@ async function showDone(sentCount) {
     others.length ? el("div", { class: "next" }, el("a", { class: "btn primary", href: others[0].url, style: "display:inline-flex;align-items:center;text-decoration:none" },
       `Next: ${others[0].title} →`)) : null,
     el("p", { style: "margin-top:14px" }, el("button", { class: "btn", type: "button", onclick: () => {
-      forms.forEach((f) => (f.style.display = "")); doneCard.hidden = true; lockForms(); } }, "Look at this round again")));
+      forms.forEach((f) => (f.style.display = "")); doneCard.hidden = true; lockForms(); drawDiagrams(main); } }, "Look at this round again")));
   doneCard.hidden = false;
   scrollTo({ top: 0, behavior: reduced ? "auto" : "smooth" });
 }
@@ -384,13 +404,14 @@ if (!D.embed) {
   };
   app.commentBtn.onclick = () => setMode(!document.body.classList.contains("commenting"));
   main.addEventListener("pointerover", (e) => {
-    if (!document.body.classList.contains("commenting") || e.target.closest(".c-hint, .legend")) return;
+    if (!document.body.classList.contains("commenting") || e.target.closest(".c-hint, .legend, .dock, .qlist, .talk")) return;
     hover?.classList.remove("c-hover");
     hover = pick(e.target);
     hover.classList.add("c-hover");
   });
   main.addEventListener("click", (e) => {
-    if (!document.body.classList.contains("commenting") || e.target.closest(".c-hint, .legend, .c-pop")) return;
+    // The page's own controls keep working in comment mode: only the round's content takes comments.
+    if (!document.body.classList.contains("commenting") || e.target.closest(".c-hint, .legend, .c-pop, .dock, .qlist, .talk")) return;
     e.preventDefault(); e.stopPropagation();
     const target = pick(e.target);
     pop?.remove();
@@ -427,23 +448,65 @@ function toast(text) {
   document.body.append(t);
   setTimeout(() => t.remove(), 2200);
 }
-if (!D.embed && isCurrent && D.turn !== "settled") {
-  const box = el("textarea", { class: "note", rows: "1", placeholder: "Message Claude now, about anything" });
-  const btn = el("button", { class: "btn", type: "button", onclick: async () => {
+// The conversation sidebar: Claude's lines, the round's intro, your messages, each send; the
+// message box sits at its foot. Beside the round on a wide screen, a drawer from the right otherwise.
+const talk = D.embed ? null : el("aside", { class: "talk", "aria-label": "Conversation with Claude" });
+let refreshThread = async () => {};
+if (talk) {
+  const canWrite = isCurrent && D.turn !== "settled";
+  const list = el("div", { class: "thread", "aria-live": "polite" });
+  const closeBtn = el("button", { class: "tool talk-close", type: "button", "aria-label": "Close" }, "×");
+  talk.append(el("header", {}, el("h2", {}, "Conversation"), closeBtn), list);
+  const box = el("textarea", { class: "note", rows: "2", placeholder: "Message Claude, about anything" });
+  const sendMsg = async () => {
     const text = box.value.trim();
     if (!text) return;
-    try { await post(`/api/s/${D.id}/send`, { round: D.round, chat: text }); box.value = ""; toast("Sent to Claude"); }
-    catch (err) { alert(`Not sent: ${err.message}`); }
-  } }, "Send now");
-  app.chatBtn.onclick = () => {
-    main.classList.add("chat-open");
-    box.scrollIntoView({ block: "center", behavior: reduced ? "auto" : "smooth" });
-    box.focus({ preventScroll: true });
+    btn.disabled = true;
+    try { await post(`/api/s/${D.id}/send`, { round: D.round, chat: text }); box.value = ""; await refreshThread(); }
+    catch (err) { alert(`Not sent: ${err.message}. Your message is still in the box.`); }
+    finally { btn.disabled = false; }
   };
-  main.append(el("section", { class: "panel chat-panel", style: "margin-top:28px" },
-    el("h2", { style: "font-size:1rem;margin:0 0 4px" }, "Message Claude"),
-    el("p", { style: "color:var(--soft);font-size:.9rem;margin:0" }, "Goes straight away, apart from this round's answers."),
-    el("div", { class: "chat" }, box, btn)));
+  const btn = el("button", { class: "btn primary", type: "button", onclick: sendMsg }, "Send");
+  box.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendMsg(); } });
+  if (canWrite) talk.append(el("div", { class: "composer" }, box, el("div", { class: "composer-row" },
+    el("span", { class: "hint" }, "Enter sends · goes now, apart from the round's answers"), btn)));
+  const intro = [...main.querySelectorAll(":scope > .lead")].map((n) => n.cloneNode(true));
+  let seen = -1;
+  refreshThread = async () => {
+    const entries = await fetch(`/api/s/${D.id}/thread`).then((r) => r.json()).catch(() => null);
+    if (!entries) return;
+    const last = entries.at(-1)?.seq ?? 0;
+    if (last === seen) return;
+    const fresh = seen >= 0 && entries.some((e) => e.seq > seen && e.kind === "agent");
+    seen = last;
+    const said = entries.filter((e) => e.kind === "agent" && e.round === D.round).at(-1);
+    const items = [];
+    for (const e of entries) {
+      if (e.kind === "send") { items.push(el("div", { class: "t-mark" }, `Round ${e.round} sent`)); continue; }
+      const mine = e.kind === "chat";
+      const bubble = el("div", { class: `t-msg ${mine ? "me" : "claude"}` },
+        el("b", {}, mine ? "You" : "Claude", e.round ? el("small", {}, ` · round ${e.round}`) : null),
+        el("p", {}, e.text || ""));
+      if (e === said) bubble.append(...intro.map((n) => n.cloneNode(true)));
+      items.push(bubble);
+    }
+    if (!said && intro.length && isCurrent) items.push(el("div", { class: "t-msg claude" }, el("b", {}, "Claude"), ...intro.map((n) => n.cloneNode(true))));
+    if (!items.length) items.push(el("p", { class: "t-empty" }, "Nothing said yet. Write to Claude below at any time."));
+    list.replaceChildren(...items);
+    list.scrollTop = list.scrollHeight;
+    if (fresh && !document.body.classList.contains("talk-open") && app.chatBtn) app.chatBtn.classList.add("unread");
+  };
+  const openTalk = () => {
+    document.body.classList.add("talk-open");
+    app.chatBtn?.classList.remove("unread");
+    list.scrollTop = list.scrollHeight;
+    if (canWrite) box.focus({ preventScroll: true });
+  };
+  closeBtn.onclick = () => document.body.classList.remove("talk-open");
+  document.body.append(el("div", { class: "talk-scrim", onclick: closeBtn.onclick }));
+  if (app.chatBtn) app.chatBtn.onclick = () => (document.body.classList.contains("talk-open") ? closeBtn.onclick() : openTalk());
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") document.body.classList.remove("talk-open"); });
+  refreshThread();
 }
 
 // ---- Earlier rounds, readable for comparing ----------------------------------------------------
@@ -481,7 +544,7 @@ if ((D.embed || !isCurrent || D.turn !== "you") && D.round) {
     const lines = entries.map((e) => e.kind === "answer" ? `${e.q} ${e.title}: ${e.picked.join(" + ") || "(no pick)"}${e.note ? ` · “${e.note}”` : ""}`
       : e.kind === "comment" ? `💬 ${e.label}: ${e.text}` : `✉ ${e.text}`);
     const box = el("div", { class: "answers-was" }, el("h3", {}, "What you sent"), el("ul", {}, lines.map((l) => el("li", {}, l))));
-    main.prepend(box);
+    stage.prepend(box);
   });
 }
 
@@ -493,6 +556,7 @@ if (!D.embed && isCurrent && !shot) {
     if (!s) return;
     document.title = (s.turn === "you" && document.hidden ? "● " : "") + D.title;
     showLead(s);
+    refreshThread();
     const changed = s.round !== D.current || s.sig !== D.sig || s.turn !== D.turn;
     if (!changed) return;
     if (s.turn === "claude" && D.turn === "you" && s.round === D.current && s.sig === D.sig) {
@@ -505,7 +569,7 @@ if (!D.embed && isCurrent && !shot) {
       if (banner) return;
       banner = el("div", { class: "banner" }, el("span", {}, "Claude changed this round. Your answers are kept."),
         el("button", { class: "btn", type: "button", onclick: () => location.reload() }, "Show it"));
-      main.prepend(banner);
+      stage.prepend(banner);
       return;
     }
     if (unsent && s.round !== D.current) {
@@ -517,7 +581,7 @@ if (!D.embed && isCurrent && !shot) {
           sessionStorage.setItem("grill:arrived", String(s.round)); location.reload(); } }, "Send them, then go"),
         " ", el("button", { class: "btn", type: "button", onclick: () => {
           sessionStorage.setItem("grill:arrived", String(s.round)); location.reload(); } }, "Go without sending")));
-      main.prepend(banner);
+      stage.prepend(banner);
       return;
     }
     if (s.round !== D.current) sessionStorage.setItem("grill:arrived", String(s.round));
@@ -534,9 +598,47 @@ if (arrived && Number(arrived) === D.round) {
   toast(`Round ${D.round} is here`);
 }
 
-// ---- Mermaid, only when the round has a diagram ------------------------------------------------
-if (main.querySelector(".mermaid")) {
-  const { default: mermaid } = await import("https://cdn.jsdelivr.net/npm/mermaid@11.15.0/dist/mermaid.esm.min.mjs");
-  mermaid.initialize({ startOnLoad: false, theme: matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "neutral" });
-  await mermaid.run({ querySelector: ".mermaid" });
+// ---- Layout: on a wide screen, a side column with the round's questions, Claude's line, the
+// lead and the key; the card fills the rest. On a phone the column stacks above the card.
+if (!D.embed) {
+  const rail = el("aside", { class: "rail" });
+  const leads = [...main.querySelectorAll(":scope > .lead")];
+  const box = el("div", { class: "stage" });
+  box.append(...[...main.childNodes].filter((n) => n !== lead && !leads.includes(n))); // the key stays above the card
+  if (qitems.length) rail.append(el("nav", { class: "qlist", "aria-label": "This round's questions" },
+    el("h2", {}, `Round ${D.round}`), qitems));
+  rail.append(lead, ...leads);
+  main.append(rail, box, talk);
+  main.classList.add("framed");
+  stage = box;
 }
+
+// ---- Mermaid: drawn when its card shows (a hidden card has no size to lay out in) -------------
+function drawDiagrams(scope) {
+  drawing = drawing.then(() => drawNow(scope)).catch((err) => console.warn(err));
+  return drawing;
+}
+async function drawNow(scope) {
+  const todo = [...scope.querySelectorAll(".mermaid:not([data-processed]):not(.mermaid-failed)")]
+    .filter((n) => n.offsetParent !== null || shot);
+  if (!todo.length || !mermaidReady) return;
+  const mermaidLib = await mermaidReady;
+  for (const node of todo) {
+    node.dataset.src ??= node.textContent;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        node.removeAttribute("data-processed");
+        node.textContent = node.dataset.src;
+        await mermaidLib.run({ nodes: [node], suppressErrors: false });
+        break;
+      } catch (err) {
+        if (attempt === 0) { await new Promise((r) => setTimeout(r, 400)); continue; }
+        console.warn("diagram did not draw", err);
+        node.classList.add("mermaid-failed");
+        node.textContent = node.dataset.src;
+        node.before(el("p", { class: "unsure" }, "This diagram did not draw. Its text is below; comment on it if it matters."));
+      }
+    }
+  }
+}
+drawDiagrams(main);

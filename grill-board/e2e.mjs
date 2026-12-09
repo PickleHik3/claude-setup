@@ -24,8 +24,10 @@ const ok = (cond, what) => { if (!cond) { console.error(`FAIL: ${what}`); proces
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // `grill wait` in the background, the way the agent runs it: resolves to what it printed.
+const waits = []; // ended at the close: a wait still listening for answers would keep this script alive
 const wait = (...args) => {
   const p = spawn(grill, ["wait", folder, ...args], { env });
+  waits.push(p);
   let out = "";
   p.stdout.on("data", (d) => (out += d));
   p.stderr.on("data", (d) => (out += d));
@@ -98,11 +100,14 @@ for (const [name, viewport] of [["phone", { width: 412, height: 900 }], ["deskto
 
   // A chat message mid-round wakes the agent, and the round stays the user's.
   await page.keyboard.press("1"); // half-answer the round first
-  await page.getByRole("button", { name: "Message Claude" }).click(); // hidden behind a button while a question shows
-  await page.locator(".chat textarea").fill("one more thing: dark mode");
-  await page.locator(".chat").getByRole("button", { name: "Send now" }).click();
+  await page.getByRole("button", { name: "Message Claude" }).click(); // the conversation: a drawer below 1400px
+  await page.locator(".talk .composer textarea").fill("one more thing: dark mode");
+  await page.locator(".talk .composer").getByRole("button", { name: "Send" }).click();
   const chatOut = await round2;
   ok(chatOut.includes("Message: one more thing: dark mode"), "a chat message wakes grill wait");
+  await page.waitForTimeout(600);
+  ok((await page.locator(".talk .t-msg.me").last().innerText()).includes("dark mode"), "the message shows in the conversation");
+  await page.keyboard.press("Escape"); // close the drawer before using the page behind it
   const state = await (await fetch(`${board}/api/s/${sid}/state`)).json();
   ok(state.turn === "you", "after a chat message the round is still the user's");
 
@@ -127,3 +132,9 @@ const rebound = await new Promise((resolve) => {
 });
 ok(rebound === 421, "refuses a request for another host name");
 ok((await fetch(`${board}/s/${sid}/?r=abc`)).status === 400, "a bad number is a 400");
+ok((await post(`/api/s/${sid}/send`, { round: 1, final: true, answers: [], skipped: [] })).status === 409, "refuses a round sent a second time");
+ok((await post(`/api/s/${sid}/send`, { round: 99, final: true, answers: [], skipped: [] })).status === 409, "refuses answers to a round not published");
+const left = waits.filter((p) => p.exitCode === null && p.signalCode === null).length;
+if (left) console.log(`(ended ${left} grill wait still listening)`);
+for (const p of waits) if (p.exitCode === null) p.kill();
+process.exit();
