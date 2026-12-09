@@ -128,7 +128,7 @@ main.round { max-width: 1180px; margin: 0 auto; padding: 20px 16px 150px; }
   /* The deck's controls sit right under the card, the width of the card. */
   .framed .dock { position: sticky; bottom: 14px; left: auto; right: auto; margin: 16px 0 22px;
     border: 1px solid var(--line); border-radius: 16px; padding: 10px 12px; box-shadow: 0 6px 24px rgb(0 0 0 / .08); }
-  .framed .dock .dot { display: none; } /* the left column lists the questions; the count stays */
+  .framed .dock .dotrow { display: none; } /* the left column lists the questions; the count stays */
   .framed .dock .count { font-size: .9rem; }
 }
 @media (min-width: 1400px) {
@@ -174,7 +174,16 @@ main.round { max-width: 1180px; margin: 0 auto; padding: 20px 16px 150px; }
 .dock { position: fixed; left: 0; right: 0; bottom: 0; z-index: 20; display: flex; align-items: center; gap: 12px;
   justify-content: space-between; padding: 10px 16px calc(10px + env(safe-area-inset-bottom));
   background: color-mix(in srgb, var(--card) 94%, transparent); backdrop-filter: blur(10px); border-top: 1px solid var(--line); }
-.dots { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; justify-content: center; flex: 1; min-width: 0; }
+/* One row of dots that never wraps (it scrolls sideways when a round has many questions), the
+   count on its own line under it. */
+.dots { display: flex; flex-direction: column; align-items: center; gap: 4px; flex: 1; min-width: 0; }
+.dotrow { display: flex; gap: 6px; align-items: center; max-width: 100%; overflow-x: auto; padding: 6px 6px;
+  scrollbar-width: none; }
+.dotrow::-webkit-scrollbar { display: none; }
+.dotrow.more-r { mask-image: linear-gradient(to right, #000 80%, transparent); }
+.dotrow.more-l { mask-image: linear-gradient(to left, #000 80%, transparent); }
+.dotrow.more-l.more-r { mask-image: linear-gradient(to right, transparent, #000 20%, #000 80%, transparent); }
+.dot { flex: none; }
 .shot .dock { display: none; }
 .dot { width: 30px; height: 30px; border-radius: 50%; border: 2px solid var(--line); background: var(--card);
   font: 700 .68rem var(--mono); color: var(--soft); display: grid; place-items: center; cursor: pointer; padding: 0; }
@@ -201,12 +210,20 @@ main.round { max-width: 1180px; margin: 0 auto; padding: 20px 16px 150px; }
 .deck-mode .decision.showing { animation: enter .22s var(--ease); }
 @keyframes enter { from { opacity: 0; transform: translateY(6px); } }
 .visual { position: relative; margin: 0; padding: 20px; border-right: 1px solid var(--line);
-  display: flex; flex-direction: column; gap: 12px; justify-content: center;
+  display: flex; flex-direction: column; gap: 12px; justify-content: flex-start;
   background: color-mix(in srgb, var(--paper) 60%, var(--card)); }
 .visual img { border-radius: 10px; outline: 1px solid var(--line); display: block; margin: 0 auto; }
 .visual figcaption { font-size: .86rem; color: var(--soft); }
 .visual pre { font: 13px/1.4 var(--mono); margin: 0; overflow-x: auto; }
 .visual.try { outline: 2px solid var(--accent); outline-offset: -8px; border-radius: var(--radius) 0 0 var(--radius); }
+/* Picture beside the question only when the card has the room for both; above it otherwise.
+   After the .visual rules on purpose: a container query adds no specificity. */
+.stage { container-type: inline-size; }
+@container (max-width: 820px) {
+  .decision { grid-template-columns: minmax(0, 1fr); }
+  .visual { border-right: 0; border-bottom: 1px solid var(--line); }
+  .visual.try { border-radius: var(--radius) var(--radius) 0 0; }
+}
 .badge { position: absolute; top: 14px; left: 14px; z-index: 2; font: 700 .66rem/1 var(--mono); letter-spacing: .06em;
   text-transform: uppercase; padding: 5px 8px; border-radius: 6px; background: var(--accent); color: var(--accent-ink); }
 .ask { padding: 22px 22px 20px; display: flex; flex-direction: column; gap: 12px; }
@@ -358,7 +375,8 @@ main.round { max-width: 1180px; margin: 0 auto; padding: 20px 16px 150px; }
   .topbar .back span { display: none; }
   .tool .label { display: none; }
   .tool.view { display: none; } /* in the key instead, so the title keeps its room */
-  .dot { width: 26px; height: 26px; }
+  .dot { width: 28px; height: 28px; }
+  .dotrow { gap: 5px; }
   .dot.review { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
