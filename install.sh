@@ -3,8 +3,8 @@
 #   ./install.sh [--android]
 # The config directory is $CLAUDE_CONFIG_DIR when set, else ~/.claude. Run it once per profile:
 #   CLAUDE_CONFIG_DIR=~/.claude_work ./install.sh
-# Touches only that directory, ~/.local/bin, ~/.config/systemd/user, ~/.config/fish/conf.d and
-# ~/.config/ad.
+# Touches only that directory, ~/.local/bin, ~/.config/systemd/user, ~/.config/fish/conf.d,
+# ~/.config/grill-board, git's global excludes file and ~/.config/ad.
 # Existing real files are moved aside to <name>.bak before a link replaces them.
 # CLAUDE_SETUP_NO_SYSTEM=1 skips the plugin install and systemctl (for testing).
 set -euo pipefail
@@ -54,6 +54,16 @@ link hooks/review-gate.py "$CLAUDE/hooks/review-gate.py"
 link systemd/agent-tidy.service "$UNITS/agent-tidy.service"
 link systemd/agent-tidy.timer "$UNITS/agent-tidy.timer"
 link systemd/herdr-tb.service "$UNITS/herdr-tb.service"
+# The grill board: one site for every grilling session (grill-board/, skills/grilling).
+link bin/grill "$HOME/.local/bin/grill"
+link grill-board/server.py "$HOME/.local/bin/grill-board"
+link systemd/grill-board.service "$UNITS/grill-board.service"
+# A grilling session's folder (.grill/) lives in the project but never belongs in its git history.
+EXCLUDES="$(git config --global core.excludesFile 2>/dev/null || true)"
+EXCLUDES="${EXCLUDES/#\~/$HOME}"
+EXCLUDES="${EXCLUDES:-${XDG_CONFIG_HOME:-$HOME/.config}/git/ignore}"
+mkdir -p "$(dirname "$EXCLUDES")"
+grep -qxF '.grill/' "$EXCLUDES" 2>/dev/null || { echo '.grill/' >> "$EXCLUDES"; echo "added .grill/ to $EXCLUDES"; }
 
 # 2. Merge the settings this setup needs, keeping every other key.
 SETTINGS="$CLAUDE/settings.json"
@@ -159,6 +169,20 @@ if [ "${CLAUDE_SETUP_NO_SYSTEM:-}" != 1 ]; then
   if command -v systemctl >/dev/null 2>&1; then
     systemctl --user daemon-reload || echo "systemctl --user daemon-reload failed (no user session?)"
     # herdr-tb runs only where herdr-nightglass is checked out (the machine the agents run on).
+    # The grill board is reached over Tailscale at https://<this machine>:4390, proxied to 4389.
+    GRILL_ENV="$HOME/.config/grill-board/env"
+    if [ ! -f "$GRILL_ENV" ] && command -v tailscale >/dev/null 2>&1; then
+      host="$(tailscale status --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))' 2>/dev/null || true)"
+      if [ -n "$host" ]; then
+        mkdir -p "$(dirname "$GRILL_ENV")"
+        echo "GRILL_PUBLIC=https://$host:4390" > "$GRILL_ENV"; echo "wrote $GRILL_ENV"
+      fi
+    fi
+    systemctl --user enable --now grill-board.service || echo "grill-board: run  systemctl --user enable --now grill-board.service"
+    systemctl --user try-restart grill-board.service || true
+    if command -v tailscale >/dev/null 2>&1 && ! tailscale serve status 2>/dev/null | grep -q ':4390'; then
+      echo "grill-board: to open it from other devices, run  tailscale serve --bg --https=4390 http://127.0.0.1:4389"
+    fi
     if [ -f "$HOME/Projects/herdr-nightglass/tools/herdr-tb/herdr-tb.mjs" ]; then
       systemctl --user enable --now herdr-tb.service || echo "herdr-tb: run  systemctl --user enable --now herdr-tb.service"
     fi

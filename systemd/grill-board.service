@@ -1,0 +1,11 @@
+[Unit]
+Description=grill-board: one site for every grilling session (skills/grilling)
+
+[Service]
+# GRILL_PUBLIC: the address the user opens it at (tailscale serve), written by install.sh.
+EnvironmentFile=-%h/.config/grill-board/env
+ExecStart=/usr/bin/python3 %h/.local/bin/grill-board
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

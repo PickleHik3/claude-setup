@@ -1,0 +1,542 @@
+// grill-board round page. The server sends one round's fragment inside #app; this script builds
+// the page around it: top bar, the key, the deck (one question at a time), review, send, the
+// "round done" card, comment mode, the chat box, earlier rounds, and live updates.
+const D = JSON.parse(document.getElementById("grill-data").textContent);
+const app = document.getElementById("app");
+const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+const draftKey = `grill:${D.id}:r${D.round}`; // per round: a note never follows you into the next one
+const isCurrent = D.round === D.current;
+const open = isCurrent && D.turn === "you";
+// `grill shot`: every question, no key, no done card, no live link (or the page never settles).
+const shot = new URLSearchParams(location.search).has("shot");
+const viewAll = D.view === "all" || D.embed || shot || localStorage.getItem("grill:view") === "all";
+if (shot) document.body.classList.add("shot"); // a full-page shot: the fixed bar would land mid-page
+
+const el = (tag, attrs = {}, ...kids) => {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") n.className = v;
+    else if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
+    else if (v !== false && v != null) n.setAttribute(k, v === true ? "" : v);
+  }
+  for (const kid of kids.flat()) if (kid != null) n.append(kid.nodeType ? kid : document.createTextNode(kid));
+  return n;
+};
+const post = (path, body) =>
+  fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).then((r) => {
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    return r.json();
+  });
+
+// ---- Frame the fragment ------------------------------------------------------------------------
+const fragment = [...app.childNodes];
+const main = el("main", { class: "round", id: "round" });
+main.append(...fragment);
+app.replaceChildren();
+const forms = [...main.querySelectorAll("form.decision")];
+
+if (!D.embed) {
+  const commentBtn = el("button", { class: "tool", type: "button", "aria-pressed": "false", "aria-label": "Comment on a part", title: "Comment on any part" },
+    "💬", el("span", { class: "label" }, "Comment"), el("span", { class: "n" }));
+  const helpBtn = el("button", { class: "tool", type: "button", "aria-label": "How this page works", title: "How this page works" }, "?");
+  const chatBtn = el("button", { class: "tool", type: "button", "aria-label": "Message Claude", title: "Message Claude about anything" },
+    "✉", el("span", { class: "label" }, "Message"));
+  const viewBtn = el("button", { class: "tool view", type: "button", "aria-label": viewAll ? "One question at a time" : "Show all questions", title: "One question at a time, or all of them" },
+    el("span", { class: "label" }, viewAll ? "One at a time" : "Show all"), viewAll ? "▭" : "☰");
+  viewBtn.onclick = () => { localStorage.setItem("grill:view", viewAll ? "deck" : "all"); location.reload(); };
+  const bar = el("header", { class: "topbar" },
+    el("a", { class: "back", href: "/" }, "← ", el("span", {}, "All sessions")),
+    el("div", { class: "title" }, el("h1", {}, D.title),
+      el("div", { class: "sub" }, D.round ? `Round ${D.round}${isCurrent ? "" : ` of ${D.current}`}` : "Waiting for round 1")),
+    forms.length && open ? viewBtn : null, isCurrent && D.turn !== "settled" ? chatBtn : null, commentBtn, helpBtn);
+  app.append(bar);
+  app.commentBtn = commentBtn;
+  app.helpBtn = helpBtn;
+  app.chatBtn = chatBtn;
+  app.viewBtn = forms.length && open ? viewBtn : null;
+}
+app.append(main);
+
+// Links to other pages (reports, other sessions) open beside this one.
+for (const a of main.querySelectorAll("a[href]")) {
+  if (/^https?:/.test(a.getAttribute("href"))) { a.target = "_blank"; a.rel = "noopener"; }
+}
+
+// ---- The key -------------------------------------------------------------------------------------
+const legend = el("section", { class: "legend", hidden: true },
+  el("h2", {}, "How this page works"),
+  el("ul", {},
+    el("li", {}, el("div", { class: "eg pick" }), el("span", {}, "Tap a card to pick it. Number keys 1–9 pick too. Enter goes to the next question.")),
+    el("li", {}, el("div", { class: "eg write" }), el("span", {}, "Dashed box: write anything. A note alone counts as an answer.")),
+    el("li", {}, el("div", { class: "eg slider" }), el("span", {}, "Amber control: a guess I made. Move it and the picture follows.")),
+    el("li", {}, el("div", { class: "eg hot" }), el("span", {}, "Dashed outline in a mockup: a part you could tap in the real app. The mockup itself does nothing.")),
+    el("li", {}, el("div", { class: "eg try" }), el("span", {}, "Try it frame: a working prototype. Tap around inside it.")),
+    el("li", {}, el("div", { class: "eg comment" }), el("span", {}, "💬 Comment: tap any part of the page and leave a note on that part.")),
+    el("li", {}, el("div", { class: "eg mail" }), el("span", {}, "✉ Message: write to Claude about anything, at any time."))),
+  el("div", { class: "legend-actions" },
+    el("button", { class: "btn close", type: "button", onclick: () => { legend.hidden = true; localStorage.setItem("grill:legend-seen", "1"); } }, "Got it"),
+    el("button", { class: "btn view-toggle", type: "button", onclick: () => app.viewBtn?.click() },
+      viewAll ? "One question at a time" : "Show all questions at once")));
+if (!D.embed) {
+  main.prepend(legend);
+  if (!localStorage.getItem("grill:legend-seen") && forms.length && !shot) legend.hidden = false;
+  app.helpBtn.onclick = () => { legend.hidden = !legend.hidden; if (!legend.hidden) legend.scrollIntoView({ block: "nearest" }); };
+}
+
+// ---- What Claude said about this round -----------------------------------------------------------
+// `grill wait --say` posts the line after the round is published, so it can arrive after the page
+// loads: it is drawn again on every live update, and only above the round it was said about.
+const lead = el("div", { class: "agent-line", hidden: true });
+legend.after(lead);
+const showLead = (s) => {
+  const mine = s && s.agent_line && s.agent_round === D.round;
+  if (mine) lead.replaceChildren(el("b", {}, "Claude"), el("span", {}, s.agent_line));
+  lead.hidden = !mine;
+};
+if (!D.embed && isCurrent) fetch(`/api/s/${D.id}/state`).then((r) => r.json()).then(showLead).catch(() => {});
+
+// ---- Decorate each decision ----------------------------------------------------------------------
+for (const form of forms) {
+  form.addEventListener("submit", (e) => e.preventDefault());
+  const q = form.dataset.q || form.dataset.lavishQuestion || "";
+  form.dataset.q = q;
+  const ask = form.querySelector(".ask") || form;
+  if (!ask.querySelector(".tag")) ask.prepend(el("span", { class: "tag" }, [q, form.dataset.title].filter(Boolean).join(" · ")));
+  [...form.querySelectorAll(".options label")].forEach((label, i) => {
+    const input = label.querySelector("input");
+    if (!input) return;
+    if (i < 9) label.prepend(el("span", { class: "key", "aria-hidden": "true" }, String(i + 1)));
+    if (input.hasAttribute("data-rec") && !label.querySelector(".rec")) {
+      (label.querySelector("strong") || label).append(el("span", { class: "rec" }, "Recommended"));
+    }
+  });
+  if (!form.querySelector(".note")) {
+    ask.append(el("textarea", { class: "note", name: "note", rows: "2", placeholder: "Or say it in your own words" }));
+  }
+  const visual = form.querySelector(".visual");
+  if (visual?.classList.contains("try")) visual.prepend(el("span", { class: "badge" }, "Try it · taps work"));
+}
+// Assumption sliders show their value; the fragment's own script redraws the picture.
+for (const range of main.querySelectorAll(".assume input[type=range]")) {
+  const out = range.parentElement.querySelector("output");
+  if (out) range.addEventListener("input", () => { out.value = range.value; });
+}
+
+// Phone frames: lay the screen out at its real size, then scale it to the frame.
+const fit = (phone) => {
+  const w = parseFloat(getComputedStyle(phone).getPropertyValue("--w")) || 360;
+  phone.style.setProperty("--s", String(phone.clientWidth / w));
+};
+const ro = new ResizeObserver((items) => items.forEach((i) => fit(i.target)));
+main.querySelectorAll(".phone").forEach((p) => { fit(p); ro.observe(p); });
+
+// ---- Answers and the draft -----------------------------------------------------------------------
+const read = (form) => ({
+  q: form.dataset.q,
+  title: form.dataset.title || "",
+  picked: [...form.querySelectorAll(".options input:checked")].map((i) => i.value),
+  note: (form.querySelector(".note")?.value || "").trim(),
+  assumptions: Object.fromEntries([...form.querySelectorAll(".assume [name]")]
+    .map((i) => [i.name, i.type === "checkbox" ? String(i.checked) : i.value])),
+});
+const answered = (a) => a.picked.length > 0 || a.note !== "";
+let draft = { answers: {}, comments: [], index: 0, chat: "" };
+try { draft = { ...draft, ...JSON.parse(localStorage.getItem(draftKey) || "{}") }; } catch {}
+const save = () => {
+  for (const f of forms) draft.answers[f.dataset.q] = read(f);
+  localStorage.setItem(draftKey, JSON.stringify(draft));
+};
+// Restore this round's own draft only. Values are set directly: no events fire.
+if (open) {
+  for (const f of forms) {
+    const a = draft.answers[f.dataset.q];
+    if (!a) continue;
+    for (const i of f.querySelectorAll(".options input")) i.checked = a.picked.includes(i.value);
+    const note = f.querySelector(".note");
+    if (note) note.value = a.note || "";
+    for (const i of f.querySelectorAll(".assume [name]")) {
+      if (!(i.name in (a.assumptions || {}))) continue;
+      if (i.type === "checkbox") i.checked = a.assumptions[i.name] === "true";
+      else { i.value = a.assumptions[i.name]; i.dispatchEvent(new Event("input", { bubbles: true })); }
+    }
+  }
+}
+const dirty = () => open && (forms.some((f) => answered(read(f))) || draft.comments.length > 0);
+
+// ---- The deck ----------------------------------------------------------------------------------
+const deck = open && forms.length && !viewAll;
+const review = el("section", { class: "panel review", id: "review" });
+const doneCard = el("section", { class: "panel done", hidden: true });
+let index = Math.min(draft.index || 0, forms.length);
+let dots = [];
+let nextBtn, backBtn, countEl;
+
+const last = forms.at(-1);
+if (last) last.after(review, doneCard); else main.append(review, doneCard);
+
+function scrollToRound() {
+  const top = (forms[0] || main).getBoundingClientRect().top + scrollY - 80;
+  scrollTo({ top: Math.max(0, top), behavior: reduced ? "auto" : "smooth" });
+}
+
+function show(i, { scroll = true } = {}) {
+  index = Math.max(0, Math.min(i, forms.length));
+  draft.index = index;
+  save();
+  if (deck) {
+    forms.forEach((f, k) => f.classList.toggle("showing", k === index));
+    review.hidden = index !== forms.length;
+    main.classList.toggle("on-card", index < forms.length);
+  }
+  refresh();
+  // Focus left on a card that is now hidden would swallow the next key.
+  if (deck && document.activeElement?.closest("form.decision:not(.showing)")) document.activeElement.blur();
+  if (scroll && deck) scrollToRound();
+}
+
+function refresh() {
+  const all = forms.map(read);
+  const n = all.filter(answered).length;
+  dots.forEach((d, k) => {
+    if (k < forms.length) d.classList.toggle("answered", answered(all[k]));
+    d.classList.toggle("current", deck && k === index);
+  });
+  if (countEl) countEl.textContent = `${n} of ${forms.length}`;
+  if (nextBtn) {
+    const here = index < forms.length && answered(all[index]);
+    nextBtn.textContent = index >= forms.length ? "Send" : index === forms.length - 1 ? "Review →" : here ? "Next →" : "Skip →";
+    nextBtn.classList.toggle("primary", index >= forms.length || here);
+  }
+  if (backBtn) backBtn.disabled = index === 0;
+  renderReview(all);
+  if (app.commentBtn) app.commentBtn.querySelector(".n").textContent = draft.comments.length ? String(draft.comments.length) : "";
+}
+
+if (open && forms.length) {
+  dots = forms.map((f, k) => el("button", { class: "dot", type: "button", title: `${f.dataset.q} ${f.dataset.title || ""}`,
+    onclick: () => (deck ? show(k) : forms[k].scrollIntoView({ behavior: reduced ? "auto" : "smooth" })) },
+    (f.dataset.q || String(k + 1)).replace(/^Q/, "")));
+  dots.push(el("button", { class: "dot review", type: "button", onclick: () => (deck ? show(forms.length) : review.scrollIntoView()) }, "Send"));
+  countEl = el("span", { class: "count" });
+  if (deck) {
+    backBtn = el("button", { class: "btn", type: "button", onclick: () => show(index - 1) }, "←");
+    nextBtn = el("button", { class: "btn", type: "button", onclick: () => (index >= forms.length ? send() : show(index + 1)) }, "Next →");
+    document.body.append(el("nav", { class: "dock" }, backBtn, el("div", { class: "dots" }, dots, countEl), nextBtn));
+    main.classList.add("deck-mode");
+  } else {
+    document.body.append(el("nav", { class: "dock" }, el("div", { class: "dots" }, dots, countEl)));
+  }
+  main.addEventListener("input", (e) => {
+    if (!e.target.closest("form.decision")) return;
+    save();
+    const k = forms.indexOf(e.target.closest("form.decision"));
+    if (e.target.matches(".options input") && dots[k]) {
+      dots[k].classList.remove("pop"); void dots[k].offsetWidth; dots[k].classList.add("pop");
+    }
+    refresh();
+  });
+  // Keys: 1-9 pick, Enter or → next, ← back. Never while typing.
+  document.addEventListener("keydown", (e) => {
+    if (e.target.closest("textarea, input[type=text], input[type=number], select, .c-pop") || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (document.body.classList.contains("commenting")) return;
+    if (!deck) return;
+    const form = forms[index];
+    if (/^[1-9]$/.test(e.key) && form) {
+      const input = form.querySelectorAll(".options input")[Number(e.key) - 1];
+      if (!input) return;
+      input.checked = input.type === "checkbox" ? !input.checked : true;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      e.preventDefault();
+    } else if (e.key === "Enter" || e.key === "ArrowRight") {
+      if (e.key === "Enter" && e.target.closest("button, a")) return;
+      if (index >= forms.length) return;
+      show(index + 1); e.preventDefault();
+    } else if (e.key === "ArrowLeft") { show(index - 1); e.preventDefault(); }
+  });
+}
+
+function renderReview(all) {
+  if (!open || !forms.length) { review.hidden = true; return; }
+  const n = all.filter(answered).length;
+  const list = el("ul", { class: "review-list" }, all.map((a, k) => el("li", {
+    class: answered(a) ? "" : "skip", onclick: () => (deck ? show(k) : forms[k].scrollIntoView()) },
+  el("span", { class: "q" }, a.q),
+  el("span", {}, el("span", { class: "a" }, answered(a) ? (a.picked.join(" + ") || "Your note") : "Not answered yet: tap to answer"),
+    a.note ? el("span", { class: "nb" }, `“${a.note.length > 140 ? a.note.slice(0, 140) + "…" : a.note}”`) : null))));
+  const comments = draft.comments.length ? el("ul", { class: "review-list" }, draft.comments.map((c, k) => el("li", {},
+    el("span", { class: "q" }, "💬"),
+    el("span", {}, el("button", { class: "x", type: "button", title: "Remove", onclick: (e) => {
+      e.stopPropagation(); draft.comments.splice(k, 1); save(); markComments(); refresh(); } }, "×"),
+    el("span", { class: "a" }, c.label), el("span", { class: "nb" }, c.text))))) : null;
+  const chat = el("textarea", { class: "note", rows: "2", placeholder: "Anything else for Claude? (optional)" });
+  chat.value = draft.chat || "";
+  chat.addEventListener("input", () => { draft.chat = chat.value; save(); });
+  const sendBtn = el("button", { class: "btn primary big", type: "button", onclick: send, disabled: n === 0 && !draft.comments.length && !draft.chat.trim() },
+    `Send round ${D.round}`);
+  const focused = review.contains(document.activeElement) && document.activeElement.tagName === "TEXTAREA";
+  if (focused) return; // do not rebuild under the reader's typing
+  review.replaceChildren(el("h2", {}, n === forms.length ? "All answered. Ready to send?" : `${n} of ${forms.length} answered`),
+    list, comments, chat, el("div", { style: "margin-top:16px" }, sendBtn),
+    n < forms.length ? el("p", { class: "nb", style: "margin-top:10px;color:var(--soft)" },
+      "Unanswered questions come back next round.") : null);
+}
+
+let sentHere = false; // this tab sent the round (another tab or device may also have)
+async function send() {
+  const all = forms.map(read);
+  const body = {
+    round: D.round, final: true,
+    answers: all.filter(answered), skipped: all.filter((a) => !answered(a)).map((a) => a.q),
+    comments: draft.comments, chat: draft.chat || "",
+  };
+  try {
+    sentHere = true;
+    await post(`/api/s/${D.id}/send`, body);
+  } catch (err) {
+    sentHere = false;
+    alert(`Not sent: ${err.message}. Your answers are still here.`);
+    return false;
+  }
+  localStorage.removeItem(draftKey);
+  draft = { answers: {}, comments: [], index: 0, chat: "" };
+  if (app.commentBtn) app.commentBtn.querySelector(".n").textContent = "";
+  main.classList.remove("on-card");
+  document.querySelector(".dock")?.remove();
+  showDone(body.answers.length);
+  return true;
+}
+
+async function showDone(sentCount) {
+  forms.forEach((f) => { f.classList.remove("showing"); f.style.display = "none"; });
+  review.hidden = true;
+  main.classList.remove("deck-mode");
+  const s = await fetch(`/api/s/${D.id}/state`).then((r) => r.json()).catch(() => ({ decided: D.decided }));
+  const others = await fetch("/api/sessions").then((r) => r.json()).then((j) => j.sessions.filter((x) => x.turn === "you" && x.id !== D.id)).catch(() => []);
+  doneCard.replaceChildren(
+    el("div", { class: "check" }, "✓"),
+    el("h2", {}, sentCount != null ? `Round ${D.round} sent` : `Round ${D.round} is with Claude`),
+    el("div", { class: "stat" }, el("b", {}, String(s.decided)), "decisions made so far"),
+    el("p", { style: "margin:0 auto;color:var(--soft)" }, "Claude is writing the next round. This page shows it by itself."),
+    others.length ? el("div", { class: "next" }, el("a", { class: "btn primary", href: others[0].url, style: "display:inline-flex;align-items:center;text-decoration:none" },
+      `Next: ${others[0].title} →`)) : null,
+    el("p", { style: "margin-top:14px" }, el("button", { class: "btn", type: "button", onclick: () => {
+      forms.forEach((f) => (f.style.display = "")); doneCard.hidden = true; lockForms(); } }, "Look at this round again")));
+  doneCard.hidden = false;
+  scrollTo({ top: 0, behavior: reduced ? "auto" : "smooth" });
+}
+
+function lockForms() {
+  for (const f of forms) for (const i of f.querySelectorAll("input, textarea, select")) if (!i.closest(".assume")) i.disabled = true;
+}
+
+if (open && forms.length) show(index, { scroll: false });
+else if (!D.embed && isCurrent && D.turn === "claude" && forms.length && !shot) { showDone(null); }
+else if (!D.embed && D.turn === "settled") {
+  lockForms(); review.hidden = true;
+  main.prepend(el("div", { class: "agent-line" }, el("b", {}, "Settled"), el("span", {}, "This spec is confirmed. Nothing to answer.")));
+} else if (!isCurrent || D.embed) { lockForms(); review.hidden = true; }
+else { review.hidden = true; }
+
+// ---- Comment mode --------------------------------------------------------------------------------
+const labelOf = (n) => {
+  const own = n.querySelector?.(":scope > title")?.textContent || n.getAttribute?.("aria-label") || n.getAttribute?.("data-name") || n.getAttribute?.("alt");
+  const text = (n.textContent || "").replace(/\s+/g, " ").trim();
+  return (own || text.slice(0, 70) || n.id || n.tagName.toLowerCase()).trim();
+};
+const pathOf = (n) => {
+  const parts = [];
+  for (let x = n; x && x !== main && parts.length < 4; x = x.parentElement) {
+    if (x.id) { parts.unshift("#" + x.id); break; }
+    const sib = x.parentElement ? [...x.parentElement.children].filter((c) => c.tagName === x.tagName) : [];
+    parts.unshift(x.tagName.toLowerCase() + (sib.length > 1 ? `:nth-of-type(${sib.indexOf(x) + 1})` : ""));
+  }
+  const q = n.closest("form.decision")?.dataset.q;
+  return (q ? q + " " : "") + parts.join(" > ");
+};
+// A shape inside an SVG says little alone: climb to the nearest part with a name.
+const pick = (n) => {
+  let x = n;
+  for (let k = 0; k < 4 && x && x !== main; k++, x = x.parentElement) {
+    if (x.id || x.querySelector?.(":scope > title") || x.getAttribute?.("aria-label") || !(x instanceof SVGElement)) return x;
+  }
+  return n;
+};
+function markComments() {
+  main.querySelectorAll(".c-done").forEach((n) => n.classList.remove("c-done"));
+  for (const c of draft.comments) {
+    const sel = c.target.replace(/^Q\S*\s/, "");
+    try { main.querySelector(sel)?.classList.add("c-done"); } catch {}
+  }
+}
+if (!D.embed) {
+  let hover = null;
+  let pop = null;
+  const hint = el("div", { class: "c-hint", hidden: true }, el("span", {}, "Tap any part to comment on it."),
+    el("button", { class: "btn", type: "button", onclick: () => setMode(false) }, "Done"));
+  main.prepend(hint);
+  const setMode = (on) => {
+    document.body.classList.toggle("commenting", on);
+    app.commentBtn.setAttribute("aria-pressed", String(on));
+    hint.hidden = !on;
+    hover?.classList.remove("c-hover");
+    pop?.remove(); pop = null;
+    if (!on && document.activeElement?.closest(".c-hint, .topbar")) document.activeElement.blur(); // keys go back to the deck
+  };
+  app.commentBtn.onclick = () => setMode(!document.body.classList.contains("commenting"));
+  main.addEventListener("pointerover", (e) => {
+    if (!document.body.classList.contains("commenting") || e.target.closest(".c-hint, .legend")) return;
+    hover?.classList.remove("c-hover");
+    hover = pick(e.target);
+    hover.classList.add("c-hover");
+  });
+  main.addEventListener("click", (e) => {
+    if (!document.body.classList.contains("commenting") || e.target.closest(".c-hint, .legend, .c-pop")) return;
+    e.preventDefault(); e.stopPropagation();
+    const target = pick(e.target);
+    pop?.remove();
+    const label = labelOf(target);
+    const box = el("textarea", { class: "note", rows: "3", placeholder: "What about this part?" });
+    const add = async () => {
+      const text = box.value.trim();
+      if (!text) return;
+      const c = { label, target: pathOf(target), text };
+      if (open) { draft.comments.push(c); save(); markComments(); refresh(); }
+      else {
+        try { await post(`/api/s/${D.id}/send`, { round: D.round, comments: [c] }); toast("Comment sent"); }
+        catch (err) { alert(`Not sent: ${err.message}`); return; }
+      }
+      pop.remove(); pop = null;
+    };
+    box.addEventListener("keydown", (k) => { if (k.key === "Enter" && (k.metaKey || k.ctrlKey)) add(); if (k.key === "Escape") { pop.remove(); pop = null; } });
+    pop = el("div", { class: "c-pop" }, el("div", { class: "on" }, "On: ", el("b", {}, label)), box,
+      el("div", { class: "row" }, el("button", { class: "btn", type: "button", onclick: () => { pop.remove(); pop = null; } }, "Cancel"),
+        el("button", { class: "btn primary", type: "button", onclick: add }, open ? "Add" : "Send")));
+    document.body.append(pop);
+    const x = Math.min(e.clientX, innerWidth - pop.offsetWidth - 12);
+    const y = Math.min(e.clientY + 12, innerHeight - pop.offsetHeight - 12);
+    pop.style.left = `${Math.max(12, x)}px`; pop.style.top = `${Math.max(12, y)}px`;
+    box.focus();
+  }, true);
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") setMode(false); });
+  markComments();
+}
+
+// ---- Chat: a message to Claude at any time -----------------------------------------------------
+function toast(text) {
+  const t = el("div", { class: "banner", style: "position:fixed;left:50%;transform:translateX(-50%);top:70px;color:var(--accent);background:var(--card)" }, text);
+  document.body.append(t);
+  setTimeout(() => t.remove(), 2200);
+}
+if (!D.embed && isCurrent && D.turn !== "settled") {
+  const box = el("textarea", { class: "note", rows: "1", placeholder: "Message Claude now, about anything" });
+  const btn = el("button", { class: "btn", type: "button", onclick: async () => {
+    const text = box.value.trim();
+    if (!text) return;
+    try { await post(`/api/s/${D.id}/send`, { round: D.round, chat: text }); box.value = ""; toast("Sent to Claude"); }
+    catch (err) { alert(`Not sent: ${err.message}`); }
+  } }, "Send now");
+  app.chatBtn.onclick = () => {
+    main.classList.add("chat-open");
+    box.scrollIntoView({ block: "center", behavior: reduced ? "auto" : "smooth" });
+    box.focus({ preventScroll: true });
+  };
+  main.append(el("section", { class: "panel chat-panel", style: "margin-top:28px" },
+    el("h2", { style: "font-size:1rem;margin:0 0 4px" }, "Message Claude"),
+    el("p", { style: "color:var(--soft);font-size:.9rem;margin:0" }, "Goes straight away, apart from this round's answers."),
+    el("div", { class: "chat" }, box, btn)));
+}
+
+// ---- Earlier rounds, readable for comparing ----------------------------------------------------
+if (!D.embed && D.rounds.length > 1) {
+  const others = D.rounds.filter((r) => r !== D.round).sort((a, b) => b - a);
+  main.append(el("section", { class: "earlier" }, el("h2", {}, isCurrent ? "Earlier rounds" : "Other rounds"),
+    others.map((r) => {
+      const d = el("details", {}, el("summary", {}, el("b", {}, `R${r}`), `Round ${r}`));
+      d.addEventListener("toggle", () => {
+        if (!d.open || d.querySelector("iframe")) return;
+        const frame = el("iframe", { src: `?r=${r}&embed=1`, title: `Round ${r}`, loading: "lazy" });
+        frame.addEventListener("load", () => {
+          const doc = frame.contentDocument;
+          const size = () => { frame.style.height = doc.documentElement.scrollHeight + "px"; };
+          size(); new ResizeObserver(size).observe(doc.body);
+        });
+        d.append(frame);
+      });
+      return d;
+    })));
+}
+
+// In a frame, or for a round that is done: show what the user sent for it.
+if ((D.embed || !isCurrent || D.turn !== "you") && D.round) {
+  fetch(`/api/s/${D.id}/answers?r=${D.round}`).then((r) => r.json()).then((entries) => {
+    if (!entries.length) return;
+    for (const e of entries) {
+      if (e.kind !== "answer") continue;
+      const f = forms.find((x) => x.dataset.q === e.q);
+      if (!f) continue;
+      for (const i of f.querySelectorAll(".options input")) i.checked = e.picked.includes(i.value);
+      const note = f.querySelector(".note");
+      if (note) note.value = e.note || "";
+    }
+    const lines = entries.map((e) => e.kind === "answer" ? `${e.q} ${e.title}: ${e.picked.join(" + ") || "(no pick)"}${e.note ? ` · “${e.note}”` : ""}`
+      : e.kind === "comment" ? `💬 ${e.label}: ${e.text}` : `✉ ${e.text}`);
+    const box = el("div", { class: "answers-was" }, el("h3", {}, "What you sent"), el("ul", {}, lines.map((l) => el("li", {}, l))));
+    main.prepend(box);
+  });
+}
+
+// ---- Live: a new or rewritten round arrives by itself ------------------------------------------
+if (!D.embed && isCurrent && !shot) {
+  let banner = null;
+  const check = async () => {
+    const s = await fetch(`/api/s/${D.id}/state`).then((r) => r.json()).catch(() => null);
+    if (!s) return;
+    document.title = (s.turn === "you" && document.hidden ? "● " : "") + D.title;
+    showLead(s);
+    const changed = s.round !== D.current || s.sig !== D.sig || s.turn !== D.turn;
+    if (!changed) return;
+    if (s.turn === "claude" && D.turn === "you" && s.round === D.current && s.sig === D.sig) {
+      // The round was sent. From another tab or device: this copy must not send it a second time.
+      if (!sentHere) { sentHere = true; localStorage.removeItem(draftKey); document.querySelector(".dock")?.remove(); showDone(null); }
+      return;
+    }
+    const unsent = dirty() && !sentHere;
+    if (unsent && s.round === D.current) {
+      if (banner) return;
+      banner = el("div", { class: "banner" }, el("span", {}, "Claude changed this round. Your answers are kept."),
+        el("button", { class: "btn", type: "button", onclick: () => location.reload() }, "Show it"));
+      main.prepend(banner);
+      return;
+    }
+    if (unsent && s.round !== D.current) {
+      // A new round came while this one holds answers not yet sent: never drop them silently.
+      if (banner) return;
+      banner = el("div", { class: "banner" }, el("span", {}, `Round ${s.round} is here. Your answers on this round are not sent yet.`),
+        el("span", {}, el("button", { class: "btn primary", type: "button", onclick: async () => {
+          if (!(await send())) return; // not sent: stay, with the answers
+          sessionStorage.setItem("grill:arrived", String(s.round)); location.reload(); } }, "Send them, then go"),
+        " ", el("button", { class: "btn", type: "button", onclick: () => {
+          sessionStorage.setItem("grill:arrived", String(s.round)); location.reload(); } }, "Go without sending")));
+      main.prepend(banner);
+      return;
+    }
+    if (s.round !== D.current) sessionStorage.setItem("grill:arrived", String(s.round));
+    location.reload();
+  };
+  const es = new EventSource("/events");
+  es.onmessage = check;
+  document.addEventListener("visibilitychange", check);
+}
+const arrived = sessionStorage.getItem("grill:arrived");
+if (arrived && Number(arrived) === D.round) {
+  sessionStorage.removeItem("grill:arrived");
+  scrollTo({ top: 0 });
+  toast(`Round ${D.round} is here`);
+}
+
+// ---- Mermaid, only when the round has a diagram ------------------------------------------------
+if (main.querySelector(".mermaid")) {
+  const { default: mermaid } = await import("https://cdn.jsdelivr.net/npm/mermaid@11.15.0/dist/mermaid.esm.min.mjs");
+  mermaid.initialize({ startOnLoad: false, theme: matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "neutral" });
+  await mermaid.run({ querySelector: ".mermaid" });
+}
