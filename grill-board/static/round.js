@@ -210,6 +210,12 @@ function show(i, { scroll = true } = {}) {
   if (scroll && deck) scrollToRound();
 }
 
+function edges(row) {
+  row.classList.toggle("more-l", row.scrollLeft > 2);
+  row.classList.toggle("more-r", row.scrollLeft + row.clientWidth < row.scrollWidth - 2);
+}
+document.addEventListener("scroll", (e) => { if (e.target.classList?.contains("dotrow")) edges(e.target); }, true);
+
 function refresh() {
   const all = forms.map(read);
   const n = all.filter(answered).length;
@@ -218,6 +224,11 @@ function refresh() {
     d.classList.toggle("current", deck && k === index);
   });
   if (countEl) countEl.textContent = `${n} of ${forms.length}`;
+  const row = dots[0]?.parentElement, cur = dots[index];
+  if (row && cur && row.scrollWidth > row.clientWidth) { // keep the current dot in sight; fade the side with more
+    row.scrollLeft = cur.offsetLeft - row.offsetLeft - (row.clientWidth - cur.offsetWidth) / 2;
+    edges(row);
+  }
   if (nextBtn) {
     const here = index < forms.length && answered(all[index]);
     nextBtn.textContent = index >= forms.length ? "Send" : index === forms.length - 1 ? "Review →" : here ? "Next →" : "Skip →";
@@ -243,10 +254,10 @@ if (open && forms.length) {
     backBtn = el("button", { class: "btn", type: "button", "aria-label": "Back" }, "←");
     backBtn.onclick = () => show(index - 1);
     nextBtn = el("button", { class: "btn next", type: "button", onclick: () => (index >= forms.length ? send() : show(index + 1)) }, "Next →");
-    dockEl = el("nav", { class: "dock" }, backBtn, el("div", { class: "dots" }, dots, countEl), nextBtn);
+    dockEl = el("nav", { class: "dock" }, backBtn, el("div", { class: "dots" }, el("div", { class: "dotrow" }, dots), countEl), nextBtn);
     main.classList.add("deck-mode");
   } else {
-    dockEl = el("nav", { class: "dock" }, el("div", { class: "dots" }, dots, countEl));
+    dockEl = el("nav", { class: "dock" }, el("div", { class: "dots" }, el("div", { class: "dotrow" }, dots), countEl));
   }
   doneCard.after(dockEl); // fixed to the screen's foot on a phone, right under the card on a desktop
   main.addEventListener("input", (e) => {
