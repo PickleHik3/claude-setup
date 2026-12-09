@@ -32,6 +32,19 @@ link() { # <repo path> <target>
 # 1. Core links.
 link CLAUDE.md "$CLAUDE/CLAUDE.md"
 link agents/code-reviewer.md "$CLAUDE/agents/code-reviewer.md"
+# Explore on Haiku and every other subagent without its own model on Sonnet (section 2), from the
+# model-performance ledger. Only in a profile whose models are Anthropic's: a profile that points
+# ANTHROPIC_BASE_URL elsewhere maps haiku and sonnet to other providers' models, so it keeps the
+# built-ins on its own main model.
+ANTHROPIC_MODELS="$(python3 -c 'import json,sys
+try: env=json.load(open(sys.argv[1])).get("env",{})
+except Exception: env={}
+print(0 if env.get("ANTHROPIC_BASE_URL") else 1)' "$CLAUDE/settings.json")"
+if [ "$ANTHROPIC_MODELS" = 1 ]; then
+  link agents/Explore.md "$CLAUDE/agents/Explore.md"
+else
+  echo "skipped agents/Explore.md: $CLAUDE/settings.json sets ANTHROPIC_BASE_URL"
+fi
 link skills/wrap-up "$CLAUDE/skills/wrap-up"
 link skills/pre-merge-review "$CLAUDE/skills/pre-merge-review"
 link skills/grilling "$CLAUDE/skills/grilling"
@@ -114,6 +127,11 @@ for event in ("SessionEnd", "SubagentStop"):
         entries.append({"hooks": [{"type": "command",
                                    "command": 'python3 "%s/hooks/usage-collect.py"' % config_dir,
                                    "timeout": 60}]})
+# Built-in subagents without a model of their own (general-purpose, the claude catch-all) run on
+# Sonnet; Explore keeps its Haiku file and Plan keeps the main model. Anthropic-backed profiles
+# only (see section 1). An existing value is kept.
+if not data.get("env", {}).get("ANTHROPIC_BASE_URL"):
+    data.setdefault("env", {}).setdefault("CLAUDE_CODE_SUBAGENT_MODEL", "sonnet")
 # Share auto-memory across every Anthropic-backed ~/.claude* home (bin/claude-memory-link): each
 # session start folds in memory dirs that appeared since and links them. Silent and always exits
 # 0, so its output never reaches the session's context. An existing entry is kept as it is.
