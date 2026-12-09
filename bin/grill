@@ -216,19 +216,23 @@ SNAP_JS = r"""
 const { execFileSync } = require("node:child_process");
 const path = require("node:path");
 const root = execFileSync("npm", ["root", "-g"]).toString().trim();
-const { chromium } = require(path.join(root, "playwright"));
+let chromium;
+try { ({ chromium } = require(path.join(root, "playwright"))); }
+catch { console.error("grill snap: needs playwright: npm i -g playwright"); process.exit(4); }
 const [url, part, out, width] = process.argv.slice(1);
 (async () => {
   const b = await chromium.launch();
   try {
     const p = await b.newPage({ viewport: { width: +width, height: 900 }, deviceScaleFactor: 2 });
     await p.goto(url, { waitUntil: "load", timeout: 30000 });
-    await p.waitForTimeout(800);
+    await p.waitForLoadState("networkidle", { timeout: 5000 }).catch(() => {}); // late drawings (Mermaid, scripts)
+    await p.waitForTimeout(500);
     const hit = p.locator(part);
     const n = await hit.count();
     if (!n) { console.error(`grill snap: nothing on the page matches ${part}`); process.exitCode = 3; return; }
-    await hit.first().scrollIntoViewIfNeeded();
-    await hit.first().screenshot({ path: out, animations: "disabled" });
+    await hit.first().scrollIntoViewIfNeeded({ timeout: 5000 });
+    await hit.first().screenshot({ path: out, animations: "disabled", timeout: 10000 });
+    console.log(Math.round((await hit.first().boundingBox()).width)); // the part's width in CSS px
     if (n > 1) console.error(`grill snap: ${n} parts match; took the first. Narrow the selector for another.`);
   } finally { await b.close(); }
 })().catch((e) => { console.error(`grill snap: ${e.message.split("\n")[0]}`); process.exitCode = 1; });
@@ -243,6 +247,8 @@ def cmd_snap(a):
     if not name:
         sys.exit("grill snap: --as needs a name of letters, digits and dashes")
     src = a.page
+    if src.startswith("file://"):
+        src = src[len("file://"):]
     if not re.match(r"https?://", src):
         local = Path(src).expanduser().resolve()
         if not local.is_file():
@@ -260,7 +266,10 @@ def cmd_snap(a):
         print(r.stderr.strip(), file=sys.stderr)
     if r.returncode or not out.is_file():
         sys.exit(r.returncode or 1)
-    print(f'{out}\n<img src="{name}.png" alt="">')
+    # Shot at twice the size for sharp screens; shown at the part's own width, so two snaps keep one scale.
+    width = (r.stdout.strip().splitlines() or [""])[-1]
+    size = f' width="{width}"' if width.isdigit() else ""
+    print(f'{out}\n<img src="{name}.png"{size} alt="">')
 
 
 def cmd_forget(a):
