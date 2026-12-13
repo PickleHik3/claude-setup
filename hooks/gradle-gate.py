@@ -4,7 +4,9 @@
 Denied: a command word that is `gradlew` by basename (`./gradlew`, `/abs/wt/gradlew`, `../gradlew`)
 or `gradlew` run by a shell (`sh ./gradlew build`), anywhere in a chain, unless its only arguments
 are `--version -v --help -h --status`. Also denied: `--stop` passed to gradlew or gradle-slot
-(it kills every session's daemons mid-build). Allowed: `gradle-slot ...` and `gradlew` appearing
+(it kills every session's daemons mid-build). Also denied: a unit-test task (`test`,
+`testDebugUnitTest`, `:app:testDebugUnitTest`) through gradle-slot with no `--tests` filter, unless
+`FULL_SUITE=1` stands before it: a whole suite takes minutes, one class seconds. Allowed: `gradle-slot ...` and `gradlew` appearing
 only as an argument (`git add gradlew`, `cat gradlew`). Heredoc bodies and comments are data;
 assignments and wrappers (`VAR=x`, `env`, `nice`, `timeout N`, ...) before a command are skipped;
 a string handed to another shell (`bash -c '...'`, `ssh host '...'`) is checked the same way.
@@ -132,15 +134,26 @@ def base_of(word):
     return word.rsplit("/", 1)[-1]
 
 
+TEST_TASK = re.compile(r"test(\w*UnitTest)?")
+
+
+def unfiltered_tests(args):
+    """True when args name a unit-test task and no --tests filter (gradle-slot --run is a command)."""
+    if "--run" in args or any(a == "--tests" or a.startswith("--tests=") for a in args):
+        return False
+    return any(not a.startswith("-") and TEST_TASK.fullmatch(a.rsplit(":", 1)[-1]) for a in args)
+
+
 def scan(command, found):
-    """Add "stop" and/or "gradlew" to found for each offending command in command."""
+    """Add "stop", "gradlew" and/or "suite" to found for each offending command in command."""
     tokens = tokenize(command)
     starts, runner, wrapping = True, False, False
+    full_suite = False
     i = 0
     while i < len(tokens):
         t = tokens[i]
         if t in SEPARATORS:
-            starts, runner, wrapping = True, False, False
+            starts, runner, wrapping, full_suite = True, False, False, False
             i += 1
             continue
         word = unquote(t)
@@ -155,6 +168,7 @@ def scan(command, found):
             i += 2 if word in WRAPPER_VALUE_OPTS else 1
             continue
         if ASSIGN.match(word):
+            full_suite = full_suite or word == "FULL_SUITE=1"
             i += 1
             continue
         if base in LEADERS:
@@ -183,6 +197,8 @@ def scan(command, found):
             judge(args, found)
         elif base in ("gradle-slot", "gradle") and "--stop" in args:
             found.add("stop")
+        elif base == "gradle-slot" and not full_suite and unfiltered_tests(args):
+            found.add("suite")
         i += 1
 
 
@@ -203,6 +219,12 @@ SLOT_REASON = (
     "all sessions. Time spent queued counts toward the Bash tool's 10-minute limit, so run long "
     "builds and suites with run_in_background. `gradle-slot --status` shows who holds the slots; "
     "do not kill a build because it looks slow, check --status first.")
+SUITE_REASON = (
+    "Run the tests you touched, not a whole suite: add `--tests '<class or package pattern>'` "
+    "(one Robolectric class takes about 10 s; a module's suite takes minutes and holds a build slot "
+    "the other sessions are waiting for). For a whole suite on purpose, prefix the command with "
+    "`FULL_SUITE=1` or use the repo's suite script (termux-launcher: `scripts/full-suite.sh`), and "
+    "run it with run_in_background.")
 
 
 def main():
@@ -221,6 +243,8 @@ def main():
         reason = STOP_REASON
     elif "gradlew" in found and shutil.which("gradle-slot"):
         reason = SLOT_REASON
+    elif "suite" in found:
+        reason = SUITE_REASON
     else:
         return
     json.dump({"hookSpecificOutput": {
