@@ -104,7 +104,7 @@ The session is done when the frontier is empty: every branch of the design tree 
 
 Act on the shared understanding only after the user confirms the spec. A change request reopens the affected branch as a new round. After the confirmation, run `grill settle .grill/<topic>`: the session folds into the board's Settled list, and the folder stays as the record.
 
-"Confirm and start building" is the go-ahead to build. `grill wait` says so under the answer. Settle the session and start the work in the same turn. Do not ask for a second confirmation, on the board or in the chat. "Confirm, but don't build yet": settle, then stop and wait for the user.
+"Confirm and start building" is the go-ahead to build. `grill wait` says so under the answer. Settle the session and start the work in the same turn. Do not ask for a second confirmation, on the board or in the chat. A note or comment can come with it: a small fix goes into the work, and a change to the spec reopens that branch as a new round instead. "Confirm, but don't build yet": settle, then stop and wait for the user.
 
 ## Without the board
 

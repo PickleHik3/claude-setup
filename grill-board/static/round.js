@@ -353,11 +353,20 @@ async function send() {
   return true;
 }
 
-// The build button: pick the build option, and send the round now, with no review step.
+// The build button: pick the build option, and send the round now, with no review step. A note
+// or comments go with it only after the user saw them on the review step.
 async function build(form) {
+  if (document.body.classList.contains("commenting")) return; // comment mode: the tap is for a comment
+  const btn = form.querySelector(".btn.build");
+  if (btn.disabled) return;
   for (const i of form.querySelectorAll(".options input")) i.checked = i.hasAttribute("data-build");
   save();
-  if (!(await send())) refresh();
+  if (forms.some((f) => read(f).note) || draft.comments.length || (draft.chat || "").trim()) { show(forms.length); return; }
+  btn.disabled = true;
+  if (await send()) return;
+  btn.disabled = false;
+  for (const i of form.querySelectorAll(".options input[data-build]")) i.checked = false; // not sent: no hidden go-ahead left behind
+  save(); refresh();
 }
 
 async function showDone(sentCount) {
@@ -385,7 +394,7 @@ async function showDone(sentCount) {
 }
 
 function lockForms() {
-  for (const f of forms) for (const i of f.querySelectorAll("input, textarea, select")) if (!i.closest(".assume")) i.disabled = true;
+  for (const f of forms) for (const i of f.querySelectorAll("input, textarea, select, .btn.build")) if (!i.closest(".assume")) i.disabled = true;
 }
 
 if (open && forms.length) show(index, { scroll: false });

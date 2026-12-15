@@ -138,6 +138,12 @@ for (const [name, viewport] of [["phone", { width: 412, height: 900 }], ["deskto
   const btn = page.locator("form.decision[data-q=Confirm] .btn.build");
   ok(await btn.isVisible() && (await btn.textContent()) === "Confirm and start building", "spec: the confirm card shows the build button");
   ok(await page.locator("form.decision[data-q=Confirm] .options label:visible").count() === 2, "spec: the build option itself is hidden");
+  await page.getByRole("button", { name: /Comment/ }).click();
+  await btn.click();
+  await page.waitForTimeout(800);
+  ok((await (await fetch(`${board}/api/s/${specSid}/state`)).json()).turn === "you", "spec: in comment mode the build button does not send");
+  await page.keyboard.press("Escape");
+  await page.locator(".c-hint").getByRole("button", { name: "Done" }).click().catch(() => {});
   await page.keyboard.press("1");
   ok(await page.locator("form.decision[data-q=Confirm] input:checked").getAttribute("value") === "Yes, but don't build yet", "spec: key 1 picks the first visible option");
   await page.screenshot({ path: path.join(shots, "e2e-spec-confirm.png") });
