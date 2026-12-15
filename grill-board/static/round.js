@@ -35,7 +35,7 @@ main.append(...fragment);
 let stage = main; // after arrange(): the column the round lives in
 // The library loads as the page loads, so the first diagram card does not wait for the download.
 const mermaidReady = main.querySelector(".mermaid")
-  ? import("https://cdn.jsdelivr.net/npm/mermaid@11.15.0/dist/mermaid.esm.min.mjs").then(({ default: m }) => {
+  ? Promise.all([import("https://cdn.jsdelivr.net/npm/mermaid@11.15.0/dist/mermaid.esm.min.mjs"), document.fonts.ready]).then(([{ default: m }]) => {
     // Drawn in the board's own ink and type: a plate with an ink outline, never Mermaid's grey boxes.
     const css = getComputedStyle(document.documentElement);
     const v = (n) => css.getPropertyValue(n).trim();
@@ -133,7 +133,7 @@ for (const form of forms) {
   const q = form.dataset.q || form.dataset.lavishQuestion || "";
   form.dataset.q = q;
   const ask = form.querySelector(".ask") || form;
-  if (!ask.querySelector(".tag")) ask.prepend(el("span", { class: "tag", title: [q, form.dataset.title].filter(Boolean).join(" "), "aria-hidden": "true" }, short(q)));
+  if (!ask.querySelector(".tag")) ask.prepend(el("span", { class: "tag", title: [q, form.dataset.title].filter(Boolean).join(" "), }, short(q)));
   // The spec's confirm: its build option becomes one button that confirms the spec and starts the
   // work, so the user is not asked a second time. The option stays, hidden, and carries the answer.
   const buildLabel = q === "Confirm" && (open || shot) ? form.querySelector(".options input[data-build]")?.closest("label") : null;
@@ -318,7 +318,7 @@ if (open && forms.length) {
   // Keys: 1-9 pick, Enter or → next, ← back. Never while typing.
   document.addEventListener("keydown", (e) => {
     if (e.target.closest("textarea, input[type=text], input[type=number], select, .c-pop") || e.metaKey || e.ctrlKey || e.altKey) return;
-    if (document.body.classList.contains("commenting")) return;
+    if (document.body.classList.contains("commenting") || document.body.classList.contains("zooming")) return;
     if (!deck) return;
     const form = forms[index];
     if (/^[1-9]$/.test(e.key) && form) {
@@ -481,14 +481,14 @@ if (!D.embed) {
   };
   app.commentBtn.onclick = () => setMode(!document.body.classList.contains("commenting"));
   main.addEventListener("pointerover", (e) => {
-    if (!document.body.classList.contains("commenting") || e.target.closest(".c-hint, .legend, .dock, .qlist, .talk")) return;
+    if (!document.body.classList.contains("commenting") || e.target.closest(".c-hint, .legend, .dock, .qlist, .talk, .zoom")) return;
     hover?.classList.remove("c-hover");
     hover = pick(e.target);
     hover.classList.add("c-hover");
   });
   main.addEventListener("click", (e) => {
     // The page's own controls keep working in comment mode: only the round's content takes comments.
-    if (!document.body.classList.contains("commenting") || e.target.closest(".c-hint, .legend, .c-pop, .dock, .qlist, .talk")) return;
+    if (!document.body.classList.contains("commenting") || e.target.closest(".c-hint, .legend, .c-pop, .dock, .qlist, .talk, .zoom")) return;
     e.preventDefault(); e.stopPropagation();
     const target = pick(e.target);
     pop?.remove();
@@ -689,6 +689,10 @@ if (!D.embed) {
   main.classList.add("framed");
   stage = box;
   centreDot(); // moving the dock resets the row's scroll
+  // The slip's controls are fixed to the screen on a wide one: they step aside once earlier rounds fill its top half.
+  const earlierEl = document.querySelector(".earlier");
+  if (earlierEl && "IntersectionObserver" in window) new IntersectionObserver(([e]) => document.body.classList.toggle("by-earlier", e.isIntersecting),
+    { rootMargin: "0px 0px -50% 0px" }).observe(earlierEl);
 }
 
 // ---- Mermaid: drawn when its card shows (a hidden card has no size to lay out in) -------------

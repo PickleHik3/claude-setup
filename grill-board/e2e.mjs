@@ -157,6 +157,15 @@ for (const [name, viewport] of [["phone", { width: 412, height: 900 }], ["deskto
   ok(!specOut.includes("don't build yet"), "spec: the build button sends only the build option");
   await page.close();
 }
+// An earlier round, in its frame at phone width: the picture stacks above the slip, never squeezed out.
+{
+  const page = await browser.newPage({ viewport: { width: 392, height: 800 } });
+  await page.goto(`${board}/s/${sid}/?r=1&embed=1`);
+  await page.waitForTimeout(800);
+  const w = await page.locator("form.decision[data-q=Q3] .visual").evaluate((n) => n.getBoundingClientRect().width);
+  ok(w > 392 / 2, `an earlier round at phone width keeps its picture (${Math.round(w)}px wide)`);
+  await page.close();
+}
 await browser.close();
 
 // What the board must refuse.

@@ -94,7 +94,8 @@ main.round { max-width: var(--page); margin: 0 auto; padding: 16px 12px 150px; }
 @media (min-width: 1100px) {
   .topbar { padding-left: max(24px, calc((100% - var(--page)) / 2 + 24px)); padding-right: max(24px, calc((100% - var(--page)) / 2 + 24px)); }
   main.round { padding: 20px 24px 60px; }
-  main.round.framed > .rail { display: none; }
+  main.round.framed:has(form.decision) > .rail { display: none; }
+  main.round.framed:not(:has(form.decision)) .slip-lead { display: none; }
   .slip-lead { display: block; }
   .stage > :first-child { margin-top: 0; }
 }
@@ -203,8 +204,10 @@ main.round { max-width: var(--page); margin: 0 auto; padding: 16px 12px 150px; }
 /* The exhibit: white, flat, the picture as large as it fits. */
 .visual { position: relative; margin: 0; padding: 28px; background: var(--plate); border: 1px solid var(--line);
   border-radius: 6px; display: flex; flex-direction: column; gap: 14px; justify-content: center; }
-.visual > svg, .visual > img, .visual .mermaid svg { display: block; margin: 0 auto; width: 100%; max-width: 880px;
-  max-height: calc(100vh - 300px); }
+.visual > svg, .visual > img, .visual .mermaid svg { display: block; margin: 0 auto; width: 100%; max-width: 880px; }
+/* Fit the screen only on a live page: in an earlier round's frame 100vh is the frame, which sizes to
+   its content, and a full-page shot should show the picture whole. */
+body:not(.embed):not(.shot) .visual > :is(svg, img), body:not(.embed):not(.shot) .visual .mermaid svg { max-height: calc(100vh - 300px); }
 .visual .mermaid svg { max-width: min(100%, 880px) !important; height: auto; }
 .visual img { width: auto; border-radius: 4px; outline: 1px solid var(--line); }
 .visual figcaption { font-size: .86rem; color: var(--soft); text-align: center; max-width: 68ch; margin: 0 auto; }
@@ -305,8 +308,9 @@ main.round { max-width: var(--page); margin: 0 auto; padding: 16px 12px 150px; }
     width: auto; max-width: 760px; margin: 0 auto; }
   body:not(.on-review) .deck-mode:has(.decision.showing.pictures) .dock,
   body:not(.on-review) .deck-mode:has(.spec ~ .decision.showing.plain) .dock { max-width: none; }
-  .on-review .deck-mode .dock { position: sticky; bottom: 16px; max-width: 760px; margin: 0 auto;
+  .on-review .deck-mode .dock, main.round.framed:not(.deck-mode) .dock { position: sticky; bottom: 16px; max-width: 760px; margin: 0 auto;
     border: 1px solid var(--line); border-radius: 6px; }
+  body.by-earlier:not(.on-review) .deck-mode:has(.decision.showing:not(.plain):not(.pictures)) .dock { visibility: hidden; } /* scrolled to earlier rounds */
 }
 
 /* The card is too narrow for the exhibit beside the slip: the exhibit goes on top, at a height
@@ -318,18 +322,25 @@ main.round { max-width: var(--page); margin: 0 auto; padding: 16px 12px 150px; }
   .visual { padding: 16px 12px; border-radius: 6px 6px 0 0; border-bottom: 0; }
   .ask { border-radius: 0 0 2px 2px; }
   .decision.plain .ask, .decision.pictures .ask { border-radius: 2px; }
-  .visual > svg, .visual > img, .visual .mermaid svg { max-height: 34vh; }
+  body:not(.embed):not(.shot) .visual > :is(svg, img), body:not(.embed):not(.shot) .visual .mermaid svg { max-height: 34vh; }
   .phone { width: min(100%, 340px, calc(40vh * var(--w) / var(--h))); }
   .deck-mode .zoom { display: inline-flex; align-self: flex-end; min-height: 36px; margin-top: -6px;
     padding: 0 12px; align-items: center; border-radius: 8px; border: 1px solid var(--line); background: var(--plate);
     font-size: .82rem; font-weight: 600; cursor: pointer; }
 }
-/* An enlarged exhibit fills the screen until it is closed. */
-.visual.zoomed { position: fixed; inset: 0; z-index: 50; border-radius: 0; border: 0; padding: 56px 16px 24px; overflow: auto;
-  justify-content: flex-start; }
+/* An earlier round opens in a frame with no .stage: the frame's own width decides. */
+@media (max-width: 820px) {
+  .embed .decision { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .embed .visual { padding: 16px 12px; border-radius: 6px 6px 0 0; border-bottom: 0; }
+  .embed .ask { border-radius: 0 0 2px 2px; }
+  .embed .decision:is(.plain, .pictures) .ask { border-radius: 2px; }
+}
+/* An enlarged exhibit fills the screen under the top bar (Comment stays in reach) until it is closed. */
+.visual.zoomed { position: fixed; inset: var(--top) 0 0 0; z-index: 19; border-radius: 0; border: 0; padding: 56px 16px 100px;
+  overflow: auto; justify-content: flex-start; }
 .visual.zoomed > svg, .visual.zoomed > img, .visual.zoomed .mermaid svg { max-height: none; }
 .visual.zoomed .phone { width: min(100%, 360px); }
-.visual.zoomed .zoom { display: inline-flex; position: fixed; top: 10px; right: 10px; z-index: 51; margin: 0; }
+.visual.zoomed .zoom { display: inline-flex; position: fixed; top: calc(var(--top) + 10px); right: 10px; z-index: 21; margin: 0; }
 .zooming { overflow: hidden; }
 
 /* ---- The spec: the last round ------------------------------------------------------------ */
