@@ -18,8 +18,12 @@ claude.mainBranch` names it). Before a branch lands there, it gets one review.
    findings. Run it in the background and carry on checking the change meanwhile.
 3. **Fix.** Check each P0 and P1 finding against the code; fix the ones that hold. P2 and P3 are
    judgement calls: fix them when cheap, otherwise mention them to the user. After fixes, review
-   again (step 2). Once a second review raises only new edge cases, stop and give the user the
-   findings: merging over a `fix-first` verdict is the user's decision.
+   again (step 2) as a **second round**: name the commit the first round stamped and its report,
+   say which finding each new commit answers, and ask for `git diff <stamped>..HEAD` only. A
+   second round costs about a third of a first, so a one-line follow-up gets one too, docs
+   included: every round on release notes has found a false line. Once a second review raises
+   only new edge cases, stop and give the user the findings: merging over a `fix-first` verdict
+   is the user's decision.
 4. **Merge** with the project's merge command (`scripts/merge-gated.sh <branch>` in
    termux-launcher, `git merge --no-ff <branch>` elsewhere), then tell the user what landed and
    what is still owed.
