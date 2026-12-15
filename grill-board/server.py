@@ -245,6 +245,7 @@ class Store:
                     "picked": [str(p)[:500] for p in a.get("picked") or []][:20],
                     "note": str(a.get("note", ""))[:8000],
                     "assumptions": {str(k)[:60]: str(v)[:200] for k, v in (a.get("assumptions") or {}).items()},
+                    **({"build": True} if a.get("build") is True else {}),  # the spec's "confirm and build"
                 }))
             for c in body.get("comments") or []:
                 added.append(self._append(sid, {

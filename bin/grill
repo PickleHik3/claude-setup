@@ -107,6 +107,8 @@ def describe(e):
             s += f". Note: {e['note']}"
         if e.get("assumptions"):
             s += ". Assumptions as set: " + ", ".join(f"{a}={b}" for a, b in e["assumptions"].items())
+        if e.get("build"):
+            s += ".\n  Spec confirmed, with the go-ahead to build: run grill settle and start the work. Do not ask again."
         return s
     if k == "comment":
         where = e.get("label") or e.get("target") or "the page"
