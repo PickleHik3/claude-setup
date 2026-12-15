@@ -49,6 +49,13 @@ for (const [name, viewport] of [["phone", { width: 412, height: 900 }], ["deskto
   ok(await page.locator("form.decision:visible").count() === 1, `${name}: one question at a time`);
   ok((await page.locator(".agent-line:visible, .topbar .said:visible").first().textContent()).includes("Round 1: where the list lives"), `${name}: round 1's line from Claude shows`);
 
+  if (name === "phone") { // Enlarge, then Next in the dock: the enlarged picture closes and the page scrolls again.
+    await page.locator("form.decision.showing .zoom").click();
+    await page.locator(".dock .btn.next").click();
+    ok(!(await page.evaluate(() => document.body.classList.contains("zooming") || !!document.querySelector(".visual.zoomed"))),
+      "phone: Next while a picture is enlarged closes it");
+    await page.locator(".dock").getByRole("button", { name: "Back" }).click();
+  }
   // Q3: key 1, and a note.
   await page.keyboard.press("1");
   await page.locator("form.decision:visible .note").fill("keep it boring");

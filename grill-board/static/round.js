@@ -232,6 +232,7 @@ function scrollToRound() {
 }
 
 function show(i, { scroll = true } = {}) {
+  main.querySelectorAll(".visual.zoomed").forEach((v) => zoom(v, false)); // a tap on Next or a dot while enlarged
   index = Math.max(0, Math.min(i, forms.length));
   draft.index = index;
   save();
