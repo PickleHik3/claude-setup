@@ -118,6 +118,39 @@ for (const [name, viewport] of [["phone", { width: 412, height: 900 }], ["deskto
   await page.screenshot({ path: path.join(shots, `e2e-${name}-round2.png`), fullPage: true });
   await page.close();
 }
+
+// The spec round: one button confirms the spec and starts the work, with no review step.
+{
+  const specFolder = path.join(project, ".grill", `e2e-spec-${Date.now()}`);
+  mkdirSync(specFolder, { recursive: true });
+  const specSid = /\/s\/([0-9a-f]+)\//.exec(execFileSync(grill, ["open", specFolder, "--title", "Spec check"], { env }).toString())[1];
+  const sample = readFileSync(path.join(here, "..", "skills", "grilling", "round-sample.html"), "utf8");
+  writeFileSync(path.join(specFolder, "next.html"), sample.slice(sample.lastIndexOf("<template>") + "<template>".length, sample.lastIndexOf("</template>")));
+  const specWait = spawn(grill, ["wait", specFolder, "--say", "The spec"], { env });
+  waits.push(specWait);
+  let specOut = "";
+  specWait.stdout.on("data", (d) => (specOut += d));
+  const specDone = new Promise((r) => specWait.on("exit", r));
+  await sleep(1500);
+  const page = await browser.newPage({ viewport: { width: 1280, height: 1000 } });
+  await page.goto(`${board}/s/${specSid}/`);
+  await page.getByRole("button", { name: "Got it" }).click().catch(() => {});
+  const btn = page.locator("form.decision[data-q=Confirm] .btn.build");
+  ok(await btn.isVisible() && (await btn.textContent()) === "Confirm and start building", "spec: the confirm card shows the build button");
+  ok(await page.locator("form.decision[data-q=Confirm] .options label:visible").count() === 2, "spec: the build option itself is hidden");
+  await page.keyboard.press("1");
+  ok(await page.locator("form.decision[data-q=Confirm] input:checked").getAttribute("value") === "Yes, but don't build yet", "spec: key 1 picks the first visible option");
+  await page.screenshot({ path: path.join(shots, "e2e-spec-confirm.png") });
+  await btn.click();
+  await page.locator(".done .check").waitFor();
+  ok((await page.locator(".done h2").textContent()) === "Spec confirmed", "spec: the done card says the spec is confirmed");
+  await page.screenshot({ path: path.join(shots, "e2e-spec-done.png") });
+  await specDone;
+  console.log(specOut);
+  ok(specOut.includes("Confirm Spec: Yes, build it") && specOut.includes("go-ahead to build"), "spec: wait prints the build go-ahead");
+  ok(!specOut.includes("don't build yet"), "spec: the build button sends only the build option");
+  await page.close();
+}
 await browser.close();
 
 // What the board must refuse.

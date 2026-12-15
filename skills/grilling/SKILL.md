@@ -98,10 +98,13 @@ The session is done when the frontier is empty: every branch of the design tree 
 
 - Write it to `next.html` like any round.
 - Arrange it by how the thing works, not by question number: the flow or structure first, then the parts. Put it in `<div class="spec">`, one `section` per part, before one confirm decision (`data-q="Confirm"`). `round-sample.html` ends with the shape.
+- Copy the confirm decision from `round-sample.html` as it is. Its first option carries `data-build`: the board shows it as one button, "Confirm and start building", that sends the round at once.
 - Every decision appears in a visual form: a diagram, a table, a mockup, a chart. Do not invent a picture for a decision that has no shape; give it a table row.
 - List what was left undecided on purpose.
 
 Act on the shared understanding only after the user confirms the spec. A change request reopens the affected branch as a new round. After the confirmation, run `grill settle .grill/<topic>`: the session folds into the board's Settled list, and the folder stays as the record.
+
+"Confirm and start building" is the go-ahead to build. `grill wait` says so under the answer. Settle the session and start the work in the same turn. Do not ask for a second confirmation, on the board or in the chat. "Confirm, but don't build yet": settle, then stop and wait for the user.
 
 ## Without the board
 

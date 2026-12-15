@@ -199,6 +199,9 @@ main.round { max-width: 1180px; margin: 0 auto; padding: 20px 16px 150px; }
 .btn:disabled { opacity: .45; cursor: default; }
 .btn:active:not(:disabled) { transform: scale(.97); }
 .btn.big { min-height: 60px; font-size: 1.1rem; padding: 0 28px; }
+/* The spec's confirm: one button confirms and starts the work; the other options sit under "or". */
+.options .btn.build { width: 100%; }
+.options .or { max-width: none; margin: 2px 0; text-align: center; color: var(--soft); font-size: .9rem; }
 
 /* ---- One decision ------------------------------------------------------------------------- */
 .decision { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); background: var(--card);
@@ -206,6 +209,7 @@ main.round { max-width: 1180px; margin: 0 auto; padding: 20px 16px 150px; }
 .decision > * { min-width: 0; }
 .decision.plain, .decision.pictures { grid-template-columns: minmax(0, 1fr); }
 .decision.plain { max-width: 760px; }
+.spec ~ .decision.plain { max-width: none; } /* the spec's confirm lines up with the spec above it */
 .deck-mode .decision:not(.showing) { display: none; }
 .deck-mode .decision.showing { animation: enter .22s var(--ease); }
 @keyframes enter { from { opacity: 0; transform: translateY(6px); } }

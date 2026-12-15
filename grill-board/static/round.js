@@ -111,7 +111,16 @@ for (const form of forms) {
   form.dataset.q = q;
   const ask = form.querySelector(".ask") || form;
   if (!ask.querySelector(".tag")) ask.prepend(el("span", { class: "tag" }, [q, form.dataset.title].filter(Boolean).join(" · ")));
-  [...form.querySelectorAll(".options label")].forEach((label, i) => {
+  // The spec's confirm: its build option becomes one button that confirms the spec and starts the
+  // work, so the user is not asked a second time. The option stays, hidden, and carries the answer.
+  const buildLabel = q === "Confirm" && (open || shot) ? form.querySelector(".options input[data-build]")?.closest("label") : null;
+  if (buildLabel) {
+    buildLabel.hidden = true;
+    buildLabel.parentElement.prepend(el("button", { class: "btn primary big build", type: "button", onclick: () => build(form) },
+      buildLabel.querySelector("strong")?.textContent.trim() || "Confirm and start building"),
+      el("p", { class: "or" }, "or"));
+  }
+  [...form.querySelectorAll(".options label:not([hidden])")].forEach((label, i) => {
     const input = label.querySelector("input");
     if (!input) return;
     if (i < 9) label.prepend(el("span", { class: "key", "aria-hidden": "true" }, String(i + 1)));
@@ -144,6 +153,7 @@ const read = (form) => ({
   q: form.dataset.q,
   title: form.dataset.title || "",
   picked: [...form.querySelectorAll(".options input:checked")].map((i) => i.value),
+  build: !!form.querySelector(".options input[data-build]:checked"),
   note: (form.querySelector(".note")?.value || "").trim(),
   assumptions: Object.fromEntries([...form.querySelectorAll(".assume [name]")]
     .map((i) => [i.name, i.type === "checkbox" ? String(i.checked) : i.value])),
@@ -242,14 +252,16 @@ function refresh() {
   if (app.commentBtn) app.commentBtn.querySelector(".n").textContent = draft.comments.length ? String(draft.comments.length) : "";
 }
 
+// A question's mark in a dot or the side list: its number, or a word's first letter ("Confirm": C).
+const mark = (q, k, keepQ) => !q ? String(k + 1) : /^Q?\d+$/.test(q) ? (keepQ ? q : q.replace(/^Q/, "")) : q[0];
 if (open && forms.length) {
   dots = forms.map((f, k) => el("button", { class: "dot", type: "button", title: `${f.dataset.q} ${f.dataset.title || ""}`,
     onclick: () => (deck ? show(k) : forms[k].scrollIntoView({ behavior: reduced ? "auto" : "smooth" })) },
-    (f.dataset.q || String(k + 1)).replace(/^Q/, "")));
+    mark(f.dataset.q, k, false)));
   dots.push(el("button", { class: "dot review", type: "button", onclick: () => (deck ? show(forms.length) : review.scrollIntoView()) }, "Send"));
   const jump = (k) => (deck ? show(k) : (forms[k] || review).scrollIntoView({ behavior: reduced ? "auto" : "smooth" }));
   qitems = forms.map((f, k) => el("button", { class: "qitem", type: "button", onclick: () => jump(k) },
-    el("span", { class: "qn" }, f.dataset.q || String(k + 1)), el("span", { class: "qt" }, f.dataset.title || f.querySelector("h3")?.textContent || "")));
+    el("span", { class: "qn" }, mark(f.dataset.q, k, true)), el("span", { class: "qt" }, f.dataset.title || f.querySelector("h3")?.textContent || "")));
   qitems.push(el("button", { class: "qitem review", type: "button", onclick: () => jump(forms.length) },
     el("span", { class: "qn" }, "✓"), el("span", { class: "qt" }, "Review and send")));
   countEl = el("span", { class: "count" });
@@ -281,7 +293,7 @@ if (open && forms.length) {
     if (!deck) return;
     const form = forms[index];
     if (/^[1-9]$/.test(e.key) && form) {
-      const input = form.querySelectorAll(".options input")[Number(e.key) - 1];
+      const input = form.querySelectorAll(".options label:not([hidden]) input")[Number(e.key) - 1];
       if (!input) return;
       input.checked = input.type === "checkbox" ? !input.checked : true;
       input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -341,18 +353,29 @@ async function send() {
   return true;
 }
 
+// The build button: pick the build option, and send the round now, with no review step.
+async function build(form) {
+  for (const i of form.querySelectorAll(".options input")) i.checked = i.hasAttribute("data-build");
+  save();
+  if (!(await send())) refresh();
+}
+
 async function showDone(sentCount) {
   for (const b of qitems) b.disabled = true; // a sent round does not open its review again
   forms.forEach((f) => { f.classList.remove("showing"); f.style.display = "none"; });
   review.hidden = true;
   main.classList.remove("deck-mode");
   const s = await fetch(`/api/s/${D.id}/state`).then((r) => r.json()).catch(() => ({ decided: D.decided }));
+  const sent = await fetch(`/api/s/${D.id}/answers?r=${D.round}`).then((r) => r.json()).catch(() => []);
+  const built = sent.some((e) => e.kind === "answer" && e.build);
   const others = await fetch("/api/sessions").then((r) => r.json()).then((j) => j.sessions.filter((x) => x.turn === "you" && x.id !== D.id)).catch(() => []);
   doneCard.replaceChildren(
     el("div", { class: "check" }, "✓"),
-    el("h2", {}, sentCount != null ? `Round ${D.round} sent` : `Round ${D.round} is with Claude`),
-    el("div", { class: "stat" }, el("b", {}, String(s.decided)), "decisions made so far"),
-    el("p", { style: "margin:0 auto;color:var(--soft)" }, "Claude is writing the next round. This page shows it by itself."),
+    el("h2", {}, built ? "Spec confirmed" : sentCount != null ? `Round ${D.round} sent` : `Round ${D.round} is with Claude`),
+    el("div", { class: "stat" }, el("b", {}, String(s.decided)), `${s.decided === 1 ? "decision" : "decisions"} ${built ? "in the spec" : "made so far"}`),
+    el("p", { style: "margin:0 auto;color:var(--soft)" }, built
+      ? "Claude is starting the work now. Follow it in the terminal."
+      : "Claude is writing the next round. This page shows it by itself."),
     others.length ? el("div", { class: "next" }, el("a", { class: "btn primary", href: others[0].url, style: "display:inline-flex;align-items:center;text-decoration:none" },
       `Next: ${others[0].title} →`)) : null,
     el("p", { style: "margin-top:14px" }, el("button", { class: "btn", type: "button", onclick: () => {
