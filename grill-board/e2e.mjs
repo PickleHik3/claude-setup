@@ -47,8 +47,15 @@ for (const [name, viewport] of [["phone", { width: 412, height: 900 }], ["deskto
   await page.goto(`${board}/s/${sid}/`);
   await page.getByRole("button", { name: "Got it" }).click();
   ok(await page.locator("form.decision:visible").count() === 1, `${name}: one question at a time`);
-  ok((await page.locator(".agent-line:visible").textContent()).includes("Round 1: where the list lives"), `${name}: round 1's line from Claude shows`);
+  ok((await page.locator(".agent-line:visible, .topbar .said:visible").first().textContent()).includes("Round 1: where the list lives"), `${name}: round 1's line from Claude shows`);
 
+  if (name === "phone") { // Enlarge, then Next in the dock: the enlarged picture closes and the page scrolls again.
+    await page.locator("form.decision.showing .zoom").click();
+    await page.locator(".dock .btn.next").click();
+    ok(!(await page.evaluate(() => document.body.classList.contains("zooming") || !!document.querySelector(".visual.zoomed"))),
+      "phone: Next while a picture is enlarged closes it");
+    await page.locator(".dock").getByRole("button", { name: "Back" }).click();
+  }
   // Q3: key 1, and a note.
   await page.keyboard.press("1");
   await page.locator("form.decision:visible .note").fill("keep it boring");
@@ -92,8 +99,8 @@ for (const [name, viewport] of [["phone", { width: 412, height: 900 }], ["deskto
   writeFileSync(path.join(folder, "next.html"), "<!-- A DECISION with no visual" + q7);
   const round2 = wait("--say", "Round 2: the name");
   await page.waitForFunction(() => JSON.parse(document.getElementById("grill-data").textContent).round === 2, null, { timeout: 8000 });
-  await page.locator(".agent-line:visible").waitFor({ timeout: 5000 });
-  ok((await page.locator(".agent-line:visible").textContent()).includes("Round 2: the name"), "round 2: its own line from Claude");
+  await page.locator(".agent-line:visible, .topbar .said:visible").first().waitFor({ timeout: 5000 });
+  ok((await page.locator(".agent-line:visible, .topbar .said:visible").first().textContent()).includes("Round 2: the name"), "round 2: its own line from Claude");
   ok(await page.locator("form.decision[data-q=Q7] .note").inputValue() === "", "round 2: Q7's note starts empty");
   ok(await page.locator("form.decision[data-q=Q7] input:checked").count() === 0, "round 2: no Q7 option starts picked");
   ok(await page.evaluate(() => scrollY) < 50, "round 2: the page starts at the top");
@@ -155,6 +162,15 @@ for (const [name, viewport] of [["phone", { width: 412, height: 900 }], ["deskto
   console.log(specOut);
   ok(specOut.includes("Confirm Spec: Yes, build it") && specOut.includes("go-ahead to build"), "spec: wait prints the build go-ahead");
   ok(!specOut.includes("don't build yet"), "spec: the build button sends only the build option");
+  await page.close();
+}
+// An earlier round, in its frame at phone width: the picture stacks above the slip, never squeezed out.
+{
+  const page = await browser.newPage({ viewport: { width: 392, height: 800 } });
+  await page.goto(`${board}/s/${sid}/?r=1&embed=1`);
+  await page.waitForTimeout(800);
+  const w = await page.locator("form.decision[data-q=Q3] .visual").evaluate((n) => n.getBoundingClientRect().width);
+  ok(w > 392 / 2, `an earlier round at phone width keeps its picture (${Math.round(w)}px wide)`);
   await page.close();
 }
 await browser.close();

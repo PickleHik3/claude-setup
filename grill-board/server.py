@@ -296,6 +296,8 @@ def page_shell(v, body, *, embed=False, view="", rnd=0):
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{t}</title>
 <link rel="icon" href="/static/icon.svg">
+<link rel="preload" href="/static/fonts/newsreader.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/static/fonts/atkinson-next.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/static/board.css">
 </head>
 <body class="{'embed' if embed else ''}">
@@ -386,8 +388,8 @@ class Handler(BaseHTTPRequestHandler):
         parts = [unquote(p) for p in url.path.split("/") if p]
         if not parts:
             return self.reply(200, (STATIC / "home.html").read_bytes())
-        if parts[0] == "static" and len(parts) == 2:
-            return self.static(STATIC, parts[1])
+        if parts[0] == "static" and len(parts) >= 2:  # static/fonts/... too; static() refuses dot-parts and ../
+            return self.static(STATIC, "/".join(parts[1:]))
         if parts == ["health"]:
             return self.json(200, {"app": "grill-board", "rev": STORE.rev, "public": PUBLIC[0] if PUBLIC else ""})
         if parts == ["api", "sessions"]:
