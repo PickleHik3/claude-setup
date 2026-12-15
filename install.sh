@@ -81,9 +81,9 @@ grep -qxF '.grill/' "$EXCLUDES" 2>/dev/null || { echo '.grill/' >> "$EXCLUDES"; 
 # 2. Merge the settings this setup needs, keeping every other key.
 SETTINGS="$CLAUDE/settings.json"
 [ -f "$SETTINGS" ] || echo '{}' > "$SETTINGS"
-python3 - "$SETTINGS" "$CLAUDE" <<'PY'
+python3 - "$SETTINGS" "$CLAUDE" "$ANDROID" <<'PY'
 import json, shutil, sys
-path, config_dir = sys.argv[1], sys.argv[2]
+path, config_dir, android = sys.argv[1], sys.argv[2], sys.argv[3] == "1"
 with open(path) as f:
     text = f.read()
 data = json.loads(text) if text.strip() else {}
@@ -117,6 +117,20 @@ if not any("review-gate.py" in h.get("command", "") for entry in pre for h in en
                 "hooks": [{"type": "command",
                            "command": 'python3 "%s/hooks/review-gate.py"' % config_dir,
                            "timeout": 10}]})
+# Raw adb to a device another session holds the `ad` lease on is denied (hooks/device-lease-gate.py).
+# Fails open. With the Android module only.
+if android and not any("device-lease-gate.py" in h.get("command", "") for entry in pre for h in entry.get("hooks", [])):
+    pre.append({"matcher": "^Bash$",
+                "hooks": [{"type": "command",
+                           "command": 'python3 "%s/hooks/device-lease-gate.py"' % config_dir,
+                           "timeout": 10}]})
+# The machine's date and time before every prompt. A session otherwise guesses the clock, and a
+# hand-over or a memory note then carries the wrong time. One short line of context a turn.
+prompts = data["hooks"].setdefault("UserPromptSubmit", [])
+if not any("+Now: " in h.get("command", "") for entry in prompts for h in entry.get("hooks", [])):
+    prompts.append({"hooks": [{"type": "command",
+                               "command": "date '+Now: %A %Y-%m-%d %H:%M %Z'",
+                               "timeout": 5}]})
 # Collect usage after every session and subagent (docs/usage-tracking.md). The hook always exits 0
 # and collects every profile, so it is the same whichever profile's session ends. An entry whose
 # command already names usage-collect.py is kept as it is, so a re-run adds no second one.
@@ -159,6 +173,7 @@ if [ "$ANDROID" = 1 ]; then
   link android/agents/device-checker.md "$CLAUDE/agents/device-checker.md"
   link android/skills/android-control "$CLAUDE/skills/android-control"
   link android/rules/android.md "$CLAUDE/rules/android.md"
+  link hooks/device-lease-gate.py "$CLAUDE/hooks/device-lease-gate.py"
   for u in "$R"/android/systemd/*; do link "android/systemd/$(basename "$u")" "$UNITS/$(basename "$u")"; done
   if [ ! -f "$HOME/.config/ad/targets" ]; then
     mkdir -p "$HOME/.config/ad"
