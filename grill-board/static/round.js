@@ -36,7 +36,16 @@ let stage = main; // after arrange(): the column the round lives in
 // The library loads as the page loads, so the first diagram card does not wait for the download.
 const mermaidReady = main.querySelector(".mermaid")
   ? import("https://cdn.jsdelivr.net/npm/mermaid@11.15.0/dist/mermaid.esm.min.mjs").then(({ default: m }) => {
-    m.initialize({ startOnLoad: false, theme: matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "neutral" });
+    // Drawn in the board's own ink and type: a plate with an ink outline, never Mermaid's grey boxes.
+    const css = getComputedStyle(document.documentElement);
+    const v = (n) => css.getPropertyValue(n).trim();
+    m.initialize({ startOnLoad: false, theme: "base", themeVariables: {
+      darkMode: matchMedia("(prefers-color-scheme: dark)").matches, fontFamily: v("--sans"), fontSize: "16px",
+      background: v("--plate"), primaryColor: v("--plate"), primaryBorderColor: v("--ink"), primaryTextColor: v("--ink"),
+      secondaryColor: v("--accent-soft"), tertiaryColor: v("--stage"), lineColor: v("--soft"), textColor: v("--ink"),
+      noteBkgColor: v("--pad"), noteBorderColor: v("--pad-edge"), noteTextColor: v("--ink"),
+      actorBkg: v("--plate"), actorBorder: v("--ink"), actorTextColor: v("--ink"), signalColor: v("--soft"), signalTextColor: v("--ink"),
+      edgeLabelBackground: v("--plate"), clusterBkg: v("--stage"), clusterBorder: v("--line") } });
     return m;
   })
   : null;
@@ -56,7 +65,8 @@ if (!D.embed) {
   const bar = el("header", { class: "topbar" },
     el("a", { class: "back", href: "/" }, "← ", el("span", {}, "All sessions")),
     el("div", { class: "title" }, el("h1", {}, D.title),
-      el("div", { class: "sub" }, D.round ? `Round ${D.round}${isCurrent ? "" : ` of ${D.current}`}` : "Waiting for round 1")),
+      el("div", { class: "sub" }, el("span", { class: "rnd" }, D.round ? `Round ${D.round}${isCurrent ? "" : ` of ${D.current}`}` : "Waiting for round 1"),
+        app.said = el("span", { class: "said" }))),
     forms.length && open ? viewBtn : null, chatBtn, commentBtn, helpBtn);
   app.append(bar);
   app.commentBtn = commentBtn;
@@ -76,7 +86,7 @@ const legend = el("section", { class: "legend", hidden: true },
   el("h2", {}, "How this page works"),
   el("ul", {},
     el("li", {}, el("div", { class: "eg pick" }), el("span", {}, "Tap a card to pick it. Number keys 1–9 pick too. Enter goes to the next question.")),
-    el("li", {}, el("div", { class: "eg write" }), el("span", {}, "Dashed box: write anything. A note alone counts as an answer.")),
+    el("li", {}, el("div", { class: "eg write" }), el("span", {}, "Ruled lines: write anything. A note alone counts as an answer.")),
     el("li", {}, el("div", { class: "eg slider" }), el("span", {}, "Amber control: a guess I made. Move it and the picture follows.")),
     el("li", {}, el("div", { class: "eg hot" }), el("span", {}, "Dashed outline in a mockup: a part you could tap in the real app. The mockup itself does nothing.")),
     el("li", {}, el("div", { class: "eg try" }), el("span", {}, "Try it frame: a working prototype. Tap around inside it.")),
@@ -101,16 +111,29 @@ const showLead = (s) => {
   const mine = s && s.agent_line && s.agent_round === D.round;
   if (mine) lead.replaceChildren(el("b", {}, "Claude"), el("span", {}, s.agent_line));
   lead.hidden = !mine;
+  if (app.said) { app.said.textContent = mine ? s.agent_line : ""; app.said.title = app.said.textContent; }
 };
 if (!D.embed && isCurrent) fetch(`/api/s/${D.id}/state`).then((r) => r.json()).then(showLead).catch(() => {});
 
 // ---- Decorate each decision ----------------------------------------------------------------------
+// A question's mark in the slip's margin, a dot or the side list: its number, or a word's first letter.
+const short = (q, keepQ) => !q ? "" : /^Q?\d+$/.test(q) ? (keepQ ? q : q.replace(/^Q/, "")) : q[0];
+const zoom = (visual, on) => {
+  visual.classList.toggle("zoomed", on);
+  document.body.classList.toggle("zooming", on);
+  const b = visual.querySelector(":scope > .zoom");
+  if (b) b.textContent = on ? "Close" : "Enlarge";
+  if (on) drawDiagrams(visual);
+};
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") main.querySelectorAll(".visual.zoomed").forEach((v) => zoom(v, false));
+});
 for (const form of forms) {
   form.addEventListener("submit", (e) => e.preventDefault());
   const q = form.dataset.q || form.dataset.lavishQuestion || "";
   form.dataset.q = q;
   const ask = form.querySelector(".ask") || form;
-  if (!ask.querySelector(".tag")) ask.prepend(el("span", { class: "tag" }, [q, form.dataset.title].filter(Boolean).join(" · ")));
+  if (!ask.querySelector(".tag")) ask.prepend(el("span", { class: "tag", title: [q, form.dataset.title].filter(Boolean).join(" "), "aria-hidden": "true" }, short(q)));
   // The spec's confirm: its build option becomes one button that confirms the spec and starts the
   // work, so the user is not asked a second time. The option stays, hidden, and carries the answer.
   const buildLabel = q === "Confirm" && (open || shot) ? form.querySelector(".options input[data-build]")?.closest("label") : null;
@@ -132,7 +155,13 @@ for (const form of forms) {
     ask.append(el("textarea", { class: "note", name: "note", rows: "2", placeholder: "Or say it in your own words" }));
   }
   const visual = form.querySelector(".visual");
-  if (visual?.classList.contains("try")) visual.prepend(el("span", { class: "badge" }, "Try it · taps work"));
+  if (visual?.classList.contains("try")) visual.prepend(el("span", { class: "badge" }, "Try it: taps work"));
+  else if (visual && !D.embed) visual.append(el("button", { class: "zoom", type: "button", onclick: () => zoom(visual, !visual.classList.contains("zoomed")) }, "Enlarge"));
+}
+{
+  const leads = [...main.querySelectorAll(":scope > .lead")];
+  const first = forms[0]?.querySelector(".ask");
+  if (leads.length && first && !D.embed) first.querySelector(".tag").after(el("div", { class: "slip-lead" }, leads.map((n) => n.cloneNode(true))));
 }
 // Assumption sliders show their value; the fragment's own script redraws the picture.
 for (const range of main.querySelectorAll(".assume input[type=range]")) {
@@ -244,7 +273,7 @@ function refresh() {
   centreDot();
   if (nextBtn) {
     const here = index < forms.length && answered(all[index]);
-    nextBtn.textContent = index >= forms.length ? "Send" : index === forms.length - 1 ? "Review →" : here ? "Next →" : "Skip →";
+    nextBtn.textContent = index >= forms.length ? "Send" : index === forms.length - 1 ? "Review" : here ? "Next" : "Skip";
     nextBtn.classList.toggle("primary", index >= forms.length || here);
   }
   if (backBtn) backBtn.disabled = index === 0;
@@ -253,7 +282,7 @@ function refresh() {
 }
 
 // A question's mark in a dot or the side list: its number, or a word's first letter ("Confirm": C).
-const mark = (q, k, keepQ) => !q ? String(k + 1) : /^Q?\d+$/.test(q) ? (keepQ ? q : q.replace(/^Q/, "")) : q[0];
+const mark = (q, k, keepQ) => short(q, keepQ) || String(k + 1);
 if (open && forms.length) {
   dots = forms.map((f, k) => el("button", { class: "dot", type: "button", title: `${f.dataset.q} ${f.dataset.title || ""}`,
     onclick: () => (deck ? show(k) : forms[k].scrollIntoView({ behavior: reduced ? "auto" : "smooth" })) },
@@ -268,7 +297,7 @@ if (open && forms.length) {
   if (deck) {
     backBtn = el("button", { class: "btn", type: "button", "aria-label": "Back" }, "←");
     backBtn.onclick = () => show(index - 1);
-    nextBtn = el("button", { class: "btn next", type: "button", onclick: () => (index >= forms.length ? send() : show(index + 1)) }, "Next →");
+    nextBtn = el("button", { class: "btn next", type: "button", onclick: () => (index >= forms.length ? send() : show(index + 1)) }, "Next");
     dockEl = el("nav", { class: "dock" }, backBtn, el("div", { class: "dots" }, el("div", { class: "dotrow" }, dots), countEl), nextBtn);
     main.classList.add("deck-mode");
   } else {
@@ -386,7 +415,7 @@ async function showDone(sentCount) {
       ? "Claude is starting the work now. Follow it in the terminal."
       : "Claude is writing the next round. This page shows it by itself."),
     others.length ? el("div", { class: "next" }, el("a", { class: "btn primary", href: others[0].url, style: "display:inline-flex;align-items:center;text-decoration:none" },
-      `Next: ${others[0].title} →`)) : null,
+      `Next: ${others[0].title}`)) : null,
     el("p", { style: "margin-top:14px" }, el("button", { class: "btn", type: "button", onclick: () => {
       forms.forEach((f) => (f.style.display = "")); doneCard.hidden = true; lockForms(); drawDiagrams(main); } }, "Look at this round again")));
   doneCard.hidden = false;
@@ -517,7 +546,7 @@ if (talk) {
   const btn = el("button", { class: "btn primary", type: "button", onclick: sendMsg }, "Send");
   box.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendMsg(); } });
   if (canWrite) talk.append(el("div", { class: "composer" }, box, el("div", { class: "composer-row" },
-    el("span", { class: "hint" }, "Enter sends · goes now, apart from the round's answers"), btn)));
+    el("span", { class: "hint" }, "Enter sends it now. Your answers wait for Send."), btn)));
   const intro = [...main.querySelectorAll(":scope > .lead")].map((n) => n.cloneNode(true));
   let seen = -1;
   refreshThread = async () => {
@@ -533,7 +562,7 @@ if (talk) {
       if (e.kind === "send") { items.push(el("div", { class: "t-mark" }, `Round ${e.round} sent`)); continue; }
       const mine = e.kind === "chat";
       const bubble = el("div", { class: `t-msg ${mine ? "me" : "claude"}` },
-        el("b", {}, mine ? "You" : "Claude", e.round ? el("small", {}, ` · round ${e.round}`) : null),
+        el("b", {}, mine ? "You" : "Claude", e.round ? el("small", {}, `Round ${e.round}`) : null),
         el("p", {}, e.text || ""));
       if (e === said) bubble.append(...intro.map((n) => n.cloneNode(true)));
       items.push(bubble);

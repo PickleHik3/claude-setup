@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Grilling</title>
 <link rel="icon" href="/static/icon.svg">
+<link rel="preload" href="/static/fonts/newsreader.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/static/board.css">
 </head>
 <body>
@@ -33,7 +34,7 @@ const card = (s) => {
   return `<a class="card ${s.turn}" href="${s.url}">
     <h2>${esc(s.title)}</h2>
     <span class="pill">${pill}</span>
-    <span class="meta">${esc(s.project)} · Round ${s.round || "–"} <span class="pips" aria-hidden="true">${pips}</span> · ${s.decided} decided · ${ago(s.updated)}</span>
+    <span class="meta"><span>${esc(s.project)}</span><span>Round ${s.round || "–"} <span class="pips" aria-hidden="true">${pips}</span></span><span>${s.decided} decided</span><span>${ago(s.updated)}</span></span>
     ${s.agent_line && s.turn !== "settled" ? `<span class="said">${esc(s.agent_line)}</span>` : ""}
   </a>`;
 };

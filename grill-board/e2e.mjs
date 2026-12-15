@@ -47,7 +47,7 @@ for (const [name, viewport] of [["phone", { width: 412, height: 900 }], ["deskto
   await page.goto(`${board}/s/${sid}/`);
   await page.getByRole("button", { name: "Got it" }).click();
   ok(await page.locator("form.decision:visible").count() === 1, `${name}: one question at a time`);
-  ok((await page.locator(".agent-line:visible").textContent()).includes("Round 1: where the list lives"), `${name}: round 1's line from Claude shows`);
+  ok((await page.locator(".agent-line:visible, .topbar .said:visible").first().textContent()).includes("Round 1: where the list lives"), `${name}: round 1's line from Claude shows`);
 
   // Q3: key 1, and a note.
   await page.keyboard.press("1");
@@ -92,8 +92,8 @@ for (const [name, viewport] of [["phone", { width: 412, height: 900 }], ["deskto
   writeFileSync(path.join(folder, "next.html"), "<!-- A DECISION with no visual" + q7);
   const round2 = wait("--say", "Round 2: the name");
   await page.waitForFunction(() => JSON.parse(document.getElementById("grill-data").textContent).round === 2, null, { timeout: 8000 });
-  await page.locator(".agent-line:visible").waitFor({ timeout: 5000 });
-  ok((await page.locator(".agent-line:visible").textContent()).includes("Round 2: the name"), "round 2: its own line from Claude");
+  await page.locator(".agent-line:visible, .topbar .said:visible").first().waitFor({ timeout: 5000 });
+  ok((await page.locator(".agent-line:visible, .topbar .said:visible").first().textContent()).includes("Round 2: the name"), "round 2: its own line from Claude");
   ok(await page.locator("form.decision[data-q=Q7] .note").inputValue() === "", "round 2: Q7's note starts empty");
   ok(await page.locator("form.decision[data-q=Q7] input:checked").count() === 0, "round 2: no Q7 option starts picked");
   ok(await page.evaluate(() => scrollY) < 50, "round 2: the page starts at the top");
