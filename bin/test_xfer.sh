@@ -24,4 +24,8 @@ check "get of a missing key fails" '! "$X" get nope "$T/out" 2>/dev/null'
 check "rm deletes a file and a folder" '"$X" rm drops/b.apk dir && [ "$("$X" ls | wc -l)" = 1 ]'
 check "--as with two paths is refused" '! "$X" put "$T/src/a.apk" "$T/src/a.apk" --as k 2>/dev/null'
 check "a missing config says how to set up" 'XFER_CONFIG="$T/none" "$X" ls 2>&1 | grep -q "xfer setup"'
+check "rm of an empty key is refused" '! "$X" rm "" 2>/dev/null && [ -f "$T/bucket/a.apk" ]'
+check "rm of / is refused" '! "$X" rm / 2>/dev/null && [ -f "$T/bucket/a.apk" ]'
+"$X" put "$T/src/a.apk" --as "odd[1].apk" >/dev/null
+check "a key with [ ] is a file, not a folder" '"$X" get "odd[1].apk" "$T/out" && cmp -s "$T/src/a.apk" "$T/out/odd[1].apk" && "$X" rm "odd[1].apk" && [ "$("$X" ls | wc -l)" = 1 ]'
 exit $fail

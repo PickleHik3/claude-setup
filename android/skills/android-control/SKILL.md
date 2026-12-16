@@ -24,8 +24,8 @@ $A help                   # every subcommand
 - a **named target** from `~/.config/ad/targets`, reached over Tailscale. `ad` connects
   it on demand and clears a stale `offline` entry.
 
-  Name each device in `~/.config/ad/targets` (copy `targets.example`); a line may add
-  `drop=SSH_ALIAS` for the drop install route (section 5).
+  Name each device in `~/.config/ad/targets` (copy `targets.example`); a target reached over
+  Tailscale needs `drop=SSH_ALIAS`, the ssh host of its Termux, for installs (section 5).
 
 - `emu`, `emu2`: the two local Android 16 emulators (`emulator-5554`, `-5556`), each a stock
   Pixel 7-like phone at 1080x2400 and 420 dpi with Google APIs. They are x86_64 and run arm64
@@ -224,7 +224,8 @@ or the phone, and so does the final look of every change.
   4. deletes the object and the device's copy.
 
   It prints `Success` like `adb install`; then do the usual launch and crash check. `--fresh` of
-  the Termux app itself works too: the APK is staged in `/data/local/tmp` before the uninstall.
+  the Termux app that carries the install is refused: uninstalling it wipes its ssh server and
+  keys. Update it without `--fresh`, or `$A clear PKG` for a first run.
   Emulators, USB devices and `via=` targets install over their own adb; a Tailscale target
   without `drop=` is refused. When the route fails, `ad` says why. The usual causes are `xfer`
   not set up on the host (`xfer ls` fails), Termux's ssh server down (start it with

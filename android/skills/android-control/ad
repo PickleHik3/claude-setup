@@ -528,19 +528,17 @@ sh_() { a shell "$@"; }
 # tailnet relays the phone (11-33 KB/s seen), while both ends reach R2 at their own speed. Upload
 # here -> the device's Termux curls a short-lived signed link over its own connection (ssh alias
 # from the target's drop= field) -> `pm install` reads it through run-as of the Termux app (a
-# debuggable/staging build), or from /sdcard when Termux has storage access. A fresh install of the
-# Termux app itself is staged in /data/local/tmp first, since uninstalling it takes the ssh server
-# and its copy with it. The object and the device copies are deleted afterwards.
+# debuggable/staging build), or from /sdcard when Termux has storage access. The object and the
+# device copy are deleted afterwards.
 drop_install() { # <apk> <ssh alias> <carrier pkg> [fresh]
   command -v xfer >/dev/null || die "drop: xfer is not installed here (install.sh links it; then xfer setup)"
-  local apk="$1" alias="$2" pkg="${3:-com.termux}" fresh="${4:-}" apkpkg size sha asset key home dir r out url t0 src stage=""
+  local apk="$1" alias="$2" pkg="${3:-com.termux}" fresh="${4:-}" apkpkg size sha asset key home dir r out url t0 src
   size="$(stat -c %s "$apk")"
   sha="$(sha256sum "$apk" | cut -c1-12)"
   asset="${TARGET}-${sha}-$(basename "$apk" | tr -c 'A-Za-z0-9._\n-' '_')"
   key="drops/$asset"
   echo "ad: drop: uploading $(basename "$apk") ($((size / 1048576)) MB) to R2 as $key" >&2
   xfer put "$apk" --as "$key" >/dev/null || die "drop: upload to R2 failed (does 'xfer ls' work?)"
-  url="$(xfer url "$key" 30m)" && [ -n "$url" ] || { xfer rm "$key" >/dev/null 2>&1; die "drop: could not sign a download link for $key"; }
   home="/data/data/$pkg/files/home"
   # Where the device keeps it: Termux's home (read back through run-as) or shared storage.
   if sh_ "run-as $pkg true" >/dev/null 2>&1; then dir="$home/drops"; else dir="/sdcard/Download/drops"; fi
@@ -550,6 +548,7 @@ drop_install() { # <apk> <ssh alias> <carrier pkg> [fresh]
   out=""
   t0=$SECONDS
   for r in 1 2; do   # a phone that just changed network fails its first call: retry once
+    url="$(xfer url "$key" 30m)" && [ -n "$url" ] || { out="could not sign a download link for $key"; continue; }
     out="$(ssh -o ConnectTimeout=20 "$alias" "$rbash" <<EOS 2>&1
 set -e
 mkdir -p '$dir' && cd '$dir'
@@ -566,19 +565,9 @@ EOS
   echo "ad: drop: device download took $((SECONDS - t0)) s; installing" >&2
   if [ "$dir" = "$home/drops" ]; then src="run-as $pkg cat '$dir/$asset'"; else src="cat '$dir/$asset'"; fi
   apkpkg="$(pkg_of_apk "$apk" 2>/dev/null || true)"
-  if [ -n "$fresh" ] && [ "$apkpkg" = "$pkg" ]; then
-    stage="/data/local/tmp/$asset"
-    sh_ "$src > '$stage'" >/dev/null 2>&1
-    [ "$(sh_ "stat -c %s '$stage'" 2>/dev/null | tr -d '\r')" = "$size" ] || { sh_ "rm -f '$stage'" >/dev/null 2>&1; xfer rm "$key" >/dev/null 2>&1; die "drop: could not stage $asset in /data/local/tmp"; }
-    ssh -o ConnectTimeout=20 "$alias" "$rbash" <<<"rm -f '$dir/$asset'" >/dev/null 2>&1 || true
-    sh_ pm uninstall "$pkg" >/dev/null 2>&1 || true
-    out="$(sh_ "pm install -r '$stage'" 2>&1 | tr -d '\r')"
-    sh_ "rm -f '$stage'" >/dev/null 2>&1 || true
-  else
-    [ -n "$fresh" ] && [ -n "$apkpkg" ] && { sh_ pm uninstall "$apkpkg" >/dev/null 2>&1 || true; }
-    out="$(sh_ "$src | pm install -r -S $size" 2>&1 | tr -d '\r')"
-    ssh -o ConnectTimeout=20 "$alias" "$rbash" <<<"rm -f '$dir/$asset'" >/dev/null 2>&1 || true
-  fi
+  [ -n "$fresh" ] && [ -n "$apkpkg" ] && { sh_ pm uninstall "$apkpkg" >/dev/null 2>&1 || true; }
+  out="$(sh_ "$src | pm install -r -S $size" 2>&1 | tr -d '\r')"
+  ssh -o ConnectTimeout=20 "$alias" "$rbash" <<<"rm -f '$dir/$asset'" >/dev/null 2>&1 || true
   xfer rm "$key" >/dev/null 2>&1 || true
   echo "$out"
   grep -q '^Success' <<<"$out" || die "drop: pm install did not succeed"
@@ -833,6 +822,10 @@ case "$cmd" in
     for x in "$@"; do case "$x" in --fresh) fresh=1 ;; *) die "install: unknown option $x" ;; esac; done
     [ -f "$apk" ] || die "install: no such file: $apk"
     alias="$(target_field "$TARGET" drop)"
+    # Uninstalling the carrier (the Termux app the drop goes through) would wipe its ssh server and
+    # keys, and the phone could take no further install until they are set up again by hand.
+    [ -n "$alias" ] && [ -n "$fresh" ] && [ "$(pkg_of_apk "$apk" 2>/dev/null)" = "$(target_field "$TARGET" drop_pkg | sed 's/^$/com.termux/')" ] \
+      && die "install --fresh would uninstall $TARGET's Termux, which carries the install (its ssh server and keys go with it). Update it without --fresh, or clear its data with: ad clear PKG"
     if [ -n "$alias" ]; then
       drop_install "$apk" "$alias" "$(target_field "$TARGET" drop_pkg)" "$fresh"
     elif [ -n "${TARGET:-}" ] && [ -z "$VIA" ] && (target_addr "$TARGET") >/dev/null 2>&1; then

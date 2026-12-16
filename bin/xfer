@@ -27,6 +27,10 @@ rc() {
     --transfers 4 --stats-one-line "$@"
 }
 progress() { [ -t 2 ] && echo --progress || true; }
+# A key names one object or a folder; never the bucket itself.
+checkkey() { case "$1" in ''|/|.|./|..|*/../*|../*) die "'$1' is not a key (xfer ls lists them)" ;; esac; }
+# True when KEY is a single object rather than a folder (prefix).
+isfile() { rc lsf "xfer:$1" --max-depth 1 2>/dev/null | grep -qxF -- "$(basename "$1")"; }
 
 cmd="${1:-help}"; shift || true
 case "$cmd" in
@@ -39,29 +43,29 @@ case "$cmd" in
     [ -z "$key" ] || [ ${#paths[@]} -eq 1 ] || die "--as takes one PATH"
     for p in "${paths[@]}"; do
       [ -e "$p" ] || die "no such file or folder: $p"
-      k="${key:-$(basename "$p")}"
+      k="${key:-$(basename "$p")}"; checkkey "$k"
       if [ -d "$p" ]; then rc copy $(progress) "$p" "xfer:$k"; else rc copyto $(progress) "$p" "xfer:$k"; fi
       echo "$k"
     done ;;
   get)
-    k="${1:?get needs a KEY (xfer ls lists them)}"; dest="${2:-.}"
+    k="${1:-}"; dest="${2:-.}"; checkkey "$k"
     # A key that is a single object lands as DEST/<base name>; a prefix lands as the folder DEST/<base name>/.
-    if rc lsf "xfer:$k" --max-depth 1 2>/dev/null | grep -qx "$(basename "$k")"; then
+    if isfile "$k"; then
       if [ -d "$dest" ]; then dest="$dest/$(basename "$k")"; fi
       rc copyto $(progress) "xfer:$k" "$dest"
     elif [ -n "$(rc lsf "xfer:$k" --max-depth 1 2>/dev/null | head -1)" ]; then
       rc copy $(progress) "xfer:$k" "$dest/$(basename "$k")"
     else
-      die "nothing at '$k' (xfer ls lists the keys)"
+      die "nothing at '$k', or R2 did not answer (xfer ls lists the keys)"
     fi ;;
   ls)   rc lsl "xfer:${1:-}" | sort -k2,3 ;;
   rm)
     [ $# -gt 0 ] || die "rm needs a KEY"
+    for k in "$@"; do checkkey "$k"; done
     for k in "$@"; do
-      if rc lsf "xfer:$k" --max-depth 1 2>/dev/null | grep -qx "$(basename "$k")"; then rc deletefile "xfer:$k"
-      else rc purge "xfer:$k"; fi
+      if isfile "$k"; then rc deletefile "xfer:$k"; else rc purge "xfer:$k"; fi
     done ;;
-  url)  rc link "xfer:${1:?url needs a KEY}" --expire "${2:-1h}" ;;
+  url)  checkkey "${1:-}"; rc link "xfer:$1" --expire "${2:-1h}" ;;
   setup)
     command -v rclone >/dev/null || die "rclone is not installed (pacman -S rclone, pkg install rclone)"
     [ -t 0 ] || die "setup asks for secrets: run it in a terminal"
@@ -101,15 +105,16 @@ EOF
     for h in "$@"; do
       # Any login shell (fish, bash, Termux): run a POSIX sh script on stdin. Termux keeps
       # commands in $PREFIX/bin; elsewhere ~/.local/bin.
-      if ssh -o ConnectTimeout=15 -o BatchMode=yes "$h" sh -s -- \
-           "$(base64 -w0 <"$self")" "$(base64 -w0 <"$CONF")" <<'EOS'
+      # The files travel inside the script on stdin, never on a command line that ps would show.
+      if { printf 'XFER_B64=%s\nCONF_B64=%s\n' "$(base64 -w0 <"$self")" "$(base64 -w0 <"$CONF")"; cat <<'EOS'
 set -e
 if [ -d /data/data/com.termux/files/usr/bin ]; then bin=/data/data/com.termux/files/usr/bin; else bin="$HOME/.local/bin"; fi
 mkdir -p "$bin" "$HOME/.config/xfer"; chmod 700 "$HOME/.config/xfer"
-echo "$1" | base64 -d >"$bin/xfer.new" && chmod 755 "$bin/xfer.new" && mv "$bin/xfer.new" "$bin/xfer"
-(umask 077; echo "$2" | base64 -d >"$HOME/.config/xfer/rclone.conf.new") && mv "$HOME/.config/xfer/rclone.conf.new" "$HOME/.config/xfer/rclone.conf"
-"$bin/xfer" ls >/dev/null && echo "ok: $bin/xfer"
+echo "$XFER_B64" | base64 -d >"$bin/xfer.new" && chmod 755 "$bin/xfer.new" && mv "$bin/xfer.new" "$bin/xfer"
+(umask 077; echo "$CONF_B64" | base64 -d >"$HOME/.config/xfer/rclone.conf.new") && mv "$HOME/.config/xfer/rclone.conf.new" "$HOME/.config/xfer/rclone.conf"
+bash "$bin/xfer" ls >/dev/null && echo "ok: $bin/xfer"
 EOS
+         } | ssh -o ConnectTimeout=15 -o BatchMode=yes "$h" sh -s
       then echo "$h: pushed"; else echo "$h: push failed" >&2; fail=1; fi
     done
     exit $fail ;;
