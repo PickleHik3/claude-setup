@@ -524,62 +524,52 @@ a() {
 }
 sh_() { a shell "$@"; }
 
-# Install an APK on a Tailscale target through the private GitHub repo $DROP_REPO instead of
-# pushing it over adb: the relay to a phone can crawl (11-33 KB/s seen on phone), while both ends
-# reach GitHub fast. Upload here → the device's Termux downloads it over its own connection (ssh
-# alias from the target's drop= field) → `pm install` reads it through run-as of the Termux app
-# (a debuggable/staging build), or from /sdcard when Termux has storage access. The asset and the
-# device copy are deleted afterwards. Needs `gh` logged in here; the device needs only curl: it
-# fetches a short-lived signed link resolved here, because `gh release download` on a phone ran
-# 4-8x slower than curl of the same link (0.55-1.1 vs 4-5 MB/s on pong, 2026-11-12).
-DROP_REPO="${AD_DROP_REPO:-}"   # a private GitHub repo you own, as OWNER/NAME; needed for drop= targets
-DROP_RELEASE="${AD_DROP_RELEASE:-inbox}"
-drop_install() {
-  [ -n "$DROP_REPO" ] || die "drop: set AD_DROP_REPO=OWNER/NAME (a private repo you own) or install with --direct"
-  local apk="$1" alias="$2" pkg="${3:-com.termux}" size sha asset tmp home dir r out id url t0
+# Install an APK on a Tailscale target through R2 (bin/xfer) instead of pushing it over adb: the
+# tailnet relays the phone (11-33 KB/s seen), while both ends reach R2 at their own speed. Upload
+# here -> the device's Termux curls a short-lived signed link over its own connection (ssh alias
+# from the target's drop= field) -> `pm install` reads it through run-as of the Termux app (a
+# debuggable/staging build), or from /sdcard when Termux has storage access. The object and the
+# device copy are deleted afterwards.
+drop_install() { # <apk> <ssh alias> <carrier pkg> [fresh]
+  command -v xfer >/dev/null || die "drop: xfer is not installed here (install.sh links it; then xfer setup)"
+  local apk="$1" alias="$2" pkg="${3:-com.termux}" fresh="${4:-}" apkpkg size sha asset key home dir r out url t0 src
   size="$(stat -c %s "$apk")"
   sha="$(sha256sum "$apk" | cut -c1-12)"
   asset="${TARGET}-${sha}-$(basename "$apk" | tr -c 'A-Za-z0-9._\n-' '_')"
-  tmp="$(mktemp -d)"; ln "$apk" "$tmp/$asset" 2>/dev/null || cp "$apk" "$tmp/$asset"
-  echo "ad: drop: uploading $(basename "$apk") ($((size / 1048576)) MB) to $DROP_REPO@$DROP_RELEASE as $asset" >&2
-  gh release upload "$DROP_RELEASE" "$tmp/$asset" --repo "$DROP_REPO" --clobber >/dev/null || { rm -rf "$tmp"; die "drop: upload to $DROP_REPO failed (gh auth status?)"; }
-  rm -rf "$tmp"
-  id="$(gh api "repos/$DROP_REPO/releases/tags/$DROP_RELEASE" --jq ".assets[] | select(.name == \"$asset\") | .id")"
-  [ -n "$id" ] || die "drop: uploaded $asset but cannot find it in $DROP_REPO@$DROP_RELEASE"
+  key="drops/$asset"
+  echo "ad: drop: uploading $(basename "$apk") ($((size / 1048576)) MB) to R2 as $key" >&2
+  xfer put "$apk" --as "$key" >/dev/null || die "drop: upload to R2 failed (does 'xfer ls' work?)"
   home="/data/data/$pkg/files/home"
   # Where the device keeps it: Termux's home (read back through run-as) or shared storage.
-  if sh_ "run-as $pkg true" >/dev/null 2>&1; then dir="$home/drops"; else dir="/sdcard/Download/device-drops"; fi
+  if sh_ "run-as $pkg true" >/dev/null 2>&1; then dir="$home/drops"; else dir="/sdcard/Download/drops"; fi
   # The ssh login shell may be fish (or any shell) with no Termux PATH: start bash through the
   # system sh, found next to $SHELL in Termux's prefix, with PATH, HOME and TMPDIR set.
   local rbash='/system/bin/sh -c '"'"'d=${SHELL%/*}; [ -x "$d/bash" ] || d=/data/data/com.termux/files/usr/bin; export PREFIX=${d%/bin}; export PATH=$d:$PATH TMPDIR=$PREFIX/tmp HOME=${HOME:-${PREFIX%/usr}/home}; exec "$d/bash" -s'"'"''
   out=""
   t0=$SECONDS
-  for r in 1 2; do   # a phone that just changed network fails its first GitHub call: retry once
-    # The signed link (valid a few minutes) is resolved per attempt; the token never leaves here.
-    url="$(curl -sS -o /dev/null -w '%{redirect_url}' -H "Authorization: Bearer $(gh auth token)" \
-      -H 'Accept: application/octet-stream' "https://api.github.com/repos/$DROP_REPO/releases/assets/$id")"
-    [ -n "$url" ] || { out="could not resolve a download link for asset $id"; continue; }
+  for r in 1 2; do   # a phone that just changed network fails its first call: retry once
+    url="$(xfer url "$key" 30m)" && [ -n "$url" ] || { out="could not sign a download link for $key"; continue; }
     out="$(ssh -o ConnectTimeout=20 "$alias" "$rbash" <<EOS 2>&1
 set -e
 mkdir -p '$dir' && cd '$dir'
-curl -fsS --max-time 600 -o '$asset' '$url'
+curl -fsS --retry 2 --max-time 900 -o '$asset' '$url'
 [ "\$(stat -c %s '$asset')" = '$size' ] && echo DROP_OK
 EOS
 )" && grep -q DROP_OK <<<"$out" && break
     [ "$r" = 1 ] && { echo "ad: drop: device download failed, retrying once" >&2; sleep 3; }
   done
   if ! grep -q DROP_OK <<<"$out"; then
-    gh release delete-asset "$DROP_RELEASE" "$asset" --repo "$DROP_REPO" -y >/dev/null 2>&1 || true
-    die "drop: the device could not fetch $asset over ssh '$alias':\n$out\nIf Termux has no run-as (release build) and no storage access, install over adb: ad install APK --direct"
+    xfer rm "$key" >/dev/null 2>&1 || true
+    case "$out" in "could not sign"*) die "drop: $out here (does 'xfer url $key' work?)" ;; esac
+    die "drop: the device could not fetch $key over ssh '$alias':\n$out\nIs Termux's ssh server up? A release build of Termux needs storage access (termux-setup-storage)."
   fi
   echo "ad: drop: device download took $((SECONDS - t0)) s; installing" >&2
-  if [ "$dir" = "$home/drops" ]; then
-    out="$(sh_ "run-as $pkg cat '$dir/$asset' | pm install -r -S $size" 2>&1 | tr -d '\r')"
-  else
-    out="$(sh_ "cat '$dir/$asset' | pm install -r -S $size" 2>&1 | tr -d '\r')"
-  fi
+  if [ "$dir" = "$home/drops" ]; then src="run-as $pkg cat '$dir/$asset'"; else src="cat '$dir/$asset'"; fi
+  apkpkg="$(pkg_of_apk "$apk" 2>/dev/null || true)"
+  [ -n "$fresh" ] && [ -n "$apkpkg" ] && { sh_ pm uninstall "$apkpkg" >/dev/null 2>&1 || true; }
+  out="$(sh_ "$src | pm install -r -S $size" 2>&1 | tr -d '\r')"
   ssh -o ConnectTimeout=20 "$alias" "$rbash" <<<"rm -f '$dir/$asset'" >/dev/null 2>&1 || true
-  gh release delete-asset "$DROP_RELEASE" "$asset" --repo "$DROP_REPO" -y >/dev/null 2>&1 || true
+  xfer rm "$key" >/dev/null 2>&1 || true
   echo "$out"
   grep -q '^Success' <<<"$out" || die "drop: pm install did not succeed"
 }
@@ -826,30 +816,38 @@ case "$cmd" in
     echo "$outdir: $n frames (f001.png ...), sheet.png = 12 evenly spaced frames, clip.mp4" ;;
 
   # --- apps --------------------------------------------------------------------------
-  install) # ad install app.apk [--fresh] [--direct]   (--fresh uninstalls first so the first-run flow shows)
-    # A target with a drop= field in $TARGETS installs through the device-drops repo (see
-    # drop_install); --direct, an emulator or a target without one pushes over adb.
-    apk="${1:?ad: install needs an APK}"; shift; fresh=""; direct=""
-    for x in "$@"; do case "$x" in --fresh) fresh=1 ;; --direct) direct=1 ;; *) die "install: unknown option $x" ;; esac; done
+  install) # ad install app.apk [--fresh]   (--fresh uninstalls first so the first-run flow shows)
+    # A Tailscale target installs through R2 (drop_install, its drop= field); emulators, USB devices
+    # and via= targets (adb on a host the APK reaches over scp) install over their own adb.
+    apk="${1:?ad: install needs an APK}"; shift; fresh=""
+    for x in "$@"; do case "$x" in --fresh) fresh=1 ;; *) die "install: unknown option $x" ;; esac; done
     [ -f "$apk" ] || die "install: no such file: $apk"
-    alias="$(target_field "$TARGET" drop)"; [ -n "$direct" ] && alias=""
-    if [ -n "$fresh" ]; then
-      pkg="$(pkg_of_apk "$apk" 2>/dev/null || true)"
-      # The drop route runs through the device's Termux: uninstalling that app first would take
-      # the ssh server and gh with it, so a fresh install of it goes over adb.
-      [ -n "$alias" ] && [ "$pkg" = "$(target_field "$TARGET" drop_pkg | sed 's/^$/com.termux/')" ] \
-        && die "install --fresh of $pkg would remove the drop carrier on $TARGET; use --fresh --direct"
-      [ -n "$pkg" ] && sh_ pm uninstall "$pkg" >/dev/null 2>&1 || true
+    alias="$(target_field "$TARGET" drop)"
+    # Uninstalling the carrier (the Termux app the drop goes through) would wipe its ssh server and
+    # keys, and the phone could take no further install until they are set up again by hand.
+    if [ -n "$alias" ] && [ -n "$fresh" ]; then
+      carrier="$(target_field "$TARGET" drop_pkg)"; carrier="${carrier:-com.termux}"
+      apkpkg="$(pkg_of_apk "$apk" 2>/dev/null || true)"
+      [ -n "$apkpkg" ] && [ "$apkpkg" = "$carrier" ] \
+        && die "install --fresh would uninstall $TARGET's $carrier, which carries the install (its ssh server and keys go with it). Update it without --fresh; check its first run on an emulator or a USB device"
     fi
-    if [ -n "$alias" ] && [ -z "$direct" ]; then
-      drop_install "$apk" "$alias" "$(target_field "$TARGET" drop_pkg)"
+    if [ -n "$alias" ]; then
+      drop_install "$apk" "$alias" "$(target_field "$TARGET" drop_pkg)" "$fresh"
+    elif [ -n "${TARGET:-}" ] && [ -z "$VIA" ] && (target_addr "$TARGET") >/dev/null 2>&1; then
+      die "install: $TARGET is reached over Tailscale, which relays it: add drop=SSH_ALIAS (its Termux) to its line in $TARGETS so the APK goes through R2"
     else
+      if [ -n "$fresh" ]; then pkg="$(pkg_of_apk "$apk" 2>/dev/null || true)"; [ -n "$pkg" ] && sh_ pm uninstall "$pkg" >/dev/null 2>&1 || true; fi
       a install -r --no-incremental "$apk"
     fi ;;
   open)    sh_ am start -W -a android.intent.action.VIEW -d "$1" | grep -E 'Status|Activity|Error' ;;  # deep link
   stop)    sh_ am force-stop "$1" ;;
   kill)    sh_ am kill "$1" ;;      # background process death; app must be in background
-  clear)   sh_ pm clear "$1" ;;     # first-run state, keeps the APK
+  clear)   # first-run state, keeps the APK; never the Termux app a Tailscale target's installs go through
+    if [ -n "$(target_field "${TARGET:-}" drop)" ]; then
+      carrier="$(target_field "$TARGET" drop_pkg)"
+      [ "$1" = "${carrier:-com.termux}" ] && die "clear $1 would wipe the ssh server and keys that $TARGET's installs go through; check its first run on an emulator or a USB device"
+    fi
+    sh_ pm clear "$1" ;;
   pkgs)    # ad pkgs [FILTER] [--all]
     f=-3; q=""; for x in "$@"; do [ "$x" = "--all" ] && f="" || q="$x"; done
     sh_ pm list packages $f | sed 's/package://' | tr -d '\r' | grep -i -- "$q" || true ;;

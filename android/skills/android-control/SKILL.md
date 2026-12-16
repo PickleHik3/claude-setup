@@ -1,6 +1,6 @@
 ---
 name: android-control
-description: Drive an Android device (a phone or tablet over Tailscale, the local emulator pool, any adb device) like a user, through `ad`: fast adb steps (tap, type, look, user conditions, logs), emulator boot, auto-connect by name, and goal-level checks handed to the `device-checker` subagent. Use when the user asks to run, test or drive an Android app or device, install an APK or a build on a device (installs on a networked phone can go through a drop repo, not adb push), reproduce an Android bug, check or review an app's UI, verify a UI change before they look at it (clipped pills, rough edges, polish), or take an Android screenshot or recording. Don't use for questions about adb or Android development that don't touch a device.
+description: Drive an Android device (a phone or tablet over Tailscale, the local emulator pool, any adb device) like a user, through `ad`: fast adb steps (tap, type, look, user conditions, logs), emulator boot, auto-connect by name, and goal-level checks handed to the `device-checker` subagent. Use when the user asks to run, test or drive an Android app or device, install an APK or a build on a device (installs on a networked phone go through R2, not adb push), reproduce an Android bug, check or review an app's UI, verify a UI change before they look at it (clipped pills, rough edges, polish), or take an Android screenshot or recording. Don't use for questions about adb or Android development that don't touch a device.
 ---
 
 # android-control
@@ -24,8 +24,8 @@ $A help                   # every subcommand
 - a **named target** from `~/.config/ad/targets`, reached over Tailscale. `ad` connects
   it on demand and clears a stale `offline` entry.
 
-  Name each device in `~/.config/ad/targets` (copy `targets.example`); a line may add
-  `drop=SSH_ALIAS` for the drop install route (section 5).
+  Name each device in `~/.config/ad/targets` (copy `targets.example`); a target reached over
+  Tailscale needs `drop=SSH_ALIAS`, the ssh host of its Termux, for installs (section 5).
 
 - `emu`, `emu2`: the two local Android 16 emulators (`emulator-5554`, `-5556`), each a stock
   Pixel 7-like phone at 1080x2400 and 420 dpi with Google APIs. They are x86_64 and run arm64
@@ -71,8 +71,8 @@ Every agent shares one adb server on port 5037. `ad` clears `ANDROID_ADB_SERVER_
 it unset when calling `adb` or Gradle yourself, so all agents see the same
 devices. Raw adb goes through `$A -s X adb ...`. To put a build on an emulator, Gradle can
 install it directly (`ANDROID_SERIAL=$($A -s X serial) gradle-slot installDebug`). For a named
-target, build the APK and hand it to `$A -s X install`, which uses the device-drops route
-(section 5); Gradle's install pushes over the Tailscale link.
+target, build the APK and hand it to `$A -s X install`, which goes through R2 (section 5);
+Gradle's install pushes over the Tailscale link.
 
 **Lease the device before you change anything on it.** Sessions from every account share these
 devices, so one driver at a time:
@@ -212,26 +212,26 @@ or the phone, and so does the final look of every change.
   uninstalls first so the first-run flow shows, and `$A clear PKG` resets without
   reinstalling. Check the ABI with `status`: an APK built for another ABI fails with
   `INSTALL_FAILED_NO_MATCHING_ABIS`. Phones are usually arm64; the emulators take x86_64 and arm64 builds (section 1).
-- **Installs on a phone can go through a drop repo.** The Tailscale relay to a phone can crawl
-  (11–33 KB/s seen), so a 58 MB `adb install` would have taken an hour and
-  dropped when the phone changed network. Both ends reach GitHub fast, though. So for a named
-  target whose line in `~/.config/ad/targets` carries `drop=SSH_ALIAS` (for example `drop=termux`),
+- **Installs on a Tailscale target go through R2.** The tailnet relays the phone (11–33 KB/s
+  seen), so a 58 MB `adb install` would take an hour and drop when the phone changed network,
+  while both ends reach Cloudflare R2 fast. So a named target reached over Tailscale carries
+  `drop=SSH_ALIAS` in `~/.config/ad/targets` (for example `drop=termux`), and
   `$A -s NAME install app.apk`:
-  1. uploads the APK to the private GitHub repo named by `AD_DROP_REPO` (`OWNER/NAME`, release `inbox`);
-  2. has the device's Termux `curl` it over ssh, at its own connection's speed, from a short-lived
-     signed link resolved on the host (`gh release download` on a phone ran 4–8x slower);
+  1. uploads the APK with `xfer` (key `drops/...`);
+  2. has the device's Termux `curl` a 30-minute signed link over ssh, at its own connection's speed;
   3. runs `pm install` on it, read back through `run-as com.termux` (a staging or debug build
      of the Termux app) or from `/sdcard` when Termux has storage access;
-  4. deletes the asset and the device's copy.
+  4. deletes the object and the device's copy.
 
-  It prints `Success` like `adb install`; then do the usual launch and crash check. Emulators,
-  and targets without a `drop=` field, install over adb as before. `--direct` forces adb for
-  one install, and is also how you `--fresh` the Termux app itself (the drop route runs
-  through it). When the drop route fails, `ad` says why. The usual causes are no `gh` login on
-  the host, Termux's ssh server down (start it with `$A -s NAME runas com.termux /data/data/com.termux/files/usr/bin/sshd` on a staging
-  build), or a release build with neither run-as nor storage access. Use the same repo by hand
-  for any other large file in either direction. Assets are private and deleted after use;
-  GitHub documents no bandwidth cap on release assets (files up to 2 GiB).
+  It prints `Success` like `adb install`; then do the usual launch and crash check. `--fresh` and
+  `clear` of the Termux app that carries the install are refused: either wipes its ssh server and
+  keys. Update it without `--fresh`, and check its first run on an emulator or a USB device.
+  Emulators, USB devices and `via=` targets install over their own adb; a Tailscale target
+  without `drop=` is refused. When the route fails, `ad` says why. The usual causes are `xfer`
+  not set up on the host (`xfer ls` fails), Termux's ssh server down (start it with
+  `$A -s NAME runas com.termux /data/data/com.termux/files/usr/bin/sshd` on a staging build), or a
+  release build of Termux with neither run-as nor storage access. For any other file, in either
+  direction, use `xfer` (see CLAUDE.md).
 - **Entry points:** `$A open "myapp://path"` fires a deep link. `$A kill PKG` simulates
   process death in the background, and `$A stop PKG` force-stops the app.
 - **User conditions** (dark mode, large fonts, Arabic RTL, offline, permissions, process

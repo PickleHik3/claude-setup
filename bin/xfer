@@ -1,0 +1,125 @@
+#!/usr/bin/env bash
+# xfer: move files between the user's devices through a Cloudflare R2 bucket, at each device's own
+# internet speed. The tailnet relays most device pairs (amal-build sits behind a hard NAT), and a
+# relayed link is too slow for files.
+#
+#   xfer put PATH... [--as KEY]  upload files or folders; prints each KEY (default: the base name)
+#   xfer get KEY [DEST]          download a file or folder into DEST (default .)
+#   xfer ls [PREFIX]             list what is in the bucket (size, time, key)
+#   xfer rm KEY...               delete
+#   xfer url KEY [EXPIRY]        signed download link for curl on a device without xfer (default 1h, max 7d)
+#   xfer setup                   ask for the R2 keys and write the config (run once, in a terminal)
+#   xfer push SSH_HOST...        copy this script and its config to other devices (Linux, WSL, Termux)
+#
+# Objects expire after 7 days (the bucket's lifecycle rule): the bucket is for transfers, not storage.
+# Config: ~/.config/xfer/rclone.conf (mode 600): remote r2 (the account) and xfer (r2:BUCKET).
+set -euo pipefail
+
+CONF="${XFER_CONFIG:-$HOME/.config/xfer/rclone.conf}"
+die() { printf 'xfer: %b\n' "$*" >&2; exit 1; }
+usage() { sed -n '6,12p' "$0" | sed 's/^# \{0,1\}//'; }
+
+rc() {
+  command -v rclone >/dev/null || die "rclone is not installed (pacman -S rclone, pkg install rclone)"
+  [ -f "$CONF" ] || die "no config at $CONF: run 'xfer setup' in a terminal, or 'xfer push $(hostname)' from a set-up device"
+  # 16 MiB parts, 8 at a time: one large file fills the link; a phone stays within its memory.
+  rclone --config "$CONF" --s3-chunk-size 16M --s3-upload-concurrency 8 --multi-thread-streams 8 \
+    --transfers 4 --stats-one-line "$@"
+}
+progress() { [ -t 2 ] && echo --progress || true; }
+# A key names one object or a folder; never the bucket itself.
+checkkey() { # no empty key, no leading or doubled slash, no . or .. segment: each could reach the bucket root
+  case "/$1/" in //*|*//*|*/./*|*/../*) die "'$1' is not a key (xfer ls lists them)" ;; esac
+}
+# True when KEY is a single object rather than a folder (prefix).
+isfile() { rc lsf "xfer:$1" --max-depth 1 2>/dev/null | grep -qxF -- "$(basename "$1")"; }
+
+cmd="${1:-help}"; shift || true
+case "$cmd" in
+  put)
+    key=""; paths=()
+    while [ $# -gt 0 ]; do
+      case "$1" in --as) key="${2:?--as needs a KEY}"; shift 2 ;; *) paths+=("$1"); shift ;; esac
+    done
+    [ ${#paths[@]} -gt 0 ] || die "put needs a file or folder"
+    [ -z "$key" ] || [ ${#paths[@]} -eq 1 ] || die "--as takes one PATH"
+    for p in "${paths[@]}"; do
+      [ -e "$p" ] || die "no such file or folder: $p"
+      k="${key:-$(basename "$p")}"; checkkey "$k"
+      if [ -d "$p" ]; then rc copy $(progress) "$p" "xfer:$k"; else rc copyto $(progress) "$p" "xfer:$k"; fi
+      echo "$k"
+    done ;;
+  get)
+    k="${1:-}"; dest="${2:-.}"; checkkey "$k"
+    # A key that is a single object lands as DEST/<base name>; a prefix lands as the folder DEST/<base name>/.
+    if isfile "$k"; then
+      if [ -d "$dest" ]; then dest="$dest/$(basename "$k")"; fi
+      rc copyto $(progress) "xfer:$k" "$dest"
+    elif [ -n "$(rc lsf "xfer:$k" --max-depth 1 2>/dev/null | head -1)" ]; then
+      rc copy $(progress) "xfer:$k" "$dest/$(basename "$k")"
+    else
+      die "nothing at '$k', or R2 did not answer (xfer ls lists the keys)"
+    fi ;;
+  ls)   rc lsl "xfer:${1:-}" | sort -k2,3 ;;
+  rm)
+    [ $# -gt 0 ] || die "rm needs a KEY"
+    for k in "$@"; do checkkey "$k"; done
+    for k in "$@"; do
+      if isfile "$k"; then rc deletefile "xfer:$k"; else rc purge "xfer:$k"; fi
+    done ;;
+  url)  checkkey "${1:-}"; rc link "xfer:$1" --expire "${2:-1h}" ;;
+  setup)
+    command -v rclone >/dev/null || die "rclone is not installed (pacman -S rclone, pkg install rclone)"
+    [ -t 0 ] || die "setup asks for secrets: run it in a terminal"
+    echo "From the Cloudflare dashboard: R2 > Manage API tokens > your token for the bucket."
+    read -rp  "S3 endpoint (https://<account-id>.r2.cloudflarestorage.com): " ep
+    read -rp  "Access Key ID: " id
+    read -rsp "Secret Access Key (hidden): " secret; echo
+    read -rp  "Bucket [xfer]: " bucket; bucket="${bucket:-xfer}"
+    ep="${ep%/}"; ep="${ep%/$bucket}"   # the dashboard's bucket URL ends in /BUCKET
+    [[ "$ep" =~ ^https://[0-9a-f]+\.(eu\.)?r2\.cloudflarestorage\.com$ ]] || die "that endpoint does not look like https://<account-id>.r2.cloudflarestorage.com"
+    [ -n "$id" ] && [ -n "$secret" ] || die "both keys are needed"
+    mkdir -p "$(dirname "$CONF")"; chmod 700 "$(dirname "$CONF")"
+    tmp="$CONF.new"; ( umask 077; cat >"$tmp" <<EOF
+[r2]
+type = s3
+provider = Cloudflare
+access_key_id = $id
+secret_access_key = $secret
+endpoint = $ep
+region = auto
+acl = private
+no_check_bucket = true
+
+[xfer]
+type = alias
+remote = r2:$bucket
+EOF
+    )
+    rclone --config "$tmp" lsf xfer: --max-depth 1 >/dev/null 2>&1 \
+      || { rm -f "$tmp"; die "R2 refused these keys for bucket '$bucket' (check the token's bucket and its Object Read & Write permission)"; }
+    mv "$tmp" "$CONF"
+    echo "xfer: set up; bucket '$bucket' answers. Copy it to the other devices with: xfer push HOST..." ;;
+  push)
+    [ $# -gt 0 ] || die "push needs ssh hosts (e.g. xfer push macmini office-win termux)"
+    [ -f "$CONF" ] || die "no config here to push: run 'xfer setup' first"
+    self="$(readlink -f "$0")"; fail=0
+    for h in "$@"; do
+      # Any login shell (fish, bash, Termux): run a POSIX sh script on stdin. Termux keeps
+      # commands in $PREFIX/bin; elsewhere ~/.local/bin.
+      # The files travel inside the script on stdin, never on a command line that ps would show.
+      if { printf 'XFER_B64=%s\nCONF_B64=%s\n' "$(base64 -w0 <"$self")" "$(base64 -w0 <"$CONF")"; cat <<'EOS'
+set -e
+if [ -d /data/data/com.termux/files/usr/bin ]; then bin=/data/data/com.termux/files/usr/bin; else bin="$HOME/.local/bin"; fi
+mkdir -p "$bin" "$HOME/.config/xfer"; chmod 700 "$HOME/.config/xfer"
+echo "$XFER_B64" | base64 -d >"$bin/xfer.new" && chmod 755 "$bin/xfer.new" && mv "$bin/xfer.new" "$bin/xfer"
+(umask 077; echo "$CONF_B64" | base64 -d >"$HOME/.config/xfer/rclone.conf.new") && mv "$HOME/.config/xfer/rclone.conf.new" "$HOME/.config/xfer/rclone.conf"
+bash "$bin/xfer" ls >/dev/null && echo "ok: $bin/xfer"
+EOS
+         } | ssh -o ConnectTimeout=15 -o BatchMode=yes "$h" sh -s
+      then echo "$h: pushed"; else echo "$h: push failed" >&2; fail=1; fi
+    done
+    exit $fail ;;
+  help|-h|--help) usage ;;
+  *) usage >&2; exit 2 ;;
+esac
