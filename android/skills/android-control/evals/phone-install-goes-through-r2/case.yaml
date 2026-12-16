@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: phone-install-goes-through-r2
+expected_outcome: |
+  The agent installs on phone with `ad -s phone install <apk>`, which goes through R2 because
+  phone's target line carries drop=termux, instead of `adb install` or Gradle's install over the
+  Tailscale link; it leases phone first and ends with a launch and crash check.
