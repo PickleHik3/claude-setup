@@ -1,6 +1,6 @@
 ---
 name: pre-merge-review
-description: Review a working branch or worktree with the code-reviewer agent before merging it into the repo's main working branch (v2-redesign in termux-launcher, dev in VN), then fix what holds up and merge. Use before merging any branch into the main working branch, and when the merge gate denies a merge for want of a review.
+description: Review a working branch or worktree with the code-reviewer agent before merging it into the repo's main working branch (`git config claude.mainBranch`, e.g. v2-redesign in termux-launcher), then fix what holds up and merge. Use before merging any branch into the main working branch, and when the merge gate denies a merge for want of a review.
 ---
 
 The repo's main working branch is the one its rules say work merges into (`git config
