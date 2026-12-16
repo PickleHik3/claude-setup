@@ -4,7 +4,7 @@
 # The config directory is $CLAUDE_CONFIG_DIR when set, else ~/.claude. Run it once per profile:
 #   CLAUDE_CONFIG_DIR=~/.claude_work ./install.sh
 # Touches only that directory, ~/.local/bin, ~/.config/systemd/user, ~/.config/fish/conf.d,
-# ~/.config/grill-board, git's global excludes file and ~/.config/ad.
+# ~/.config/grill-board, ~/.config/agent-browser, git's global excludes file and ~/.config/ad.
 # Existing real files are moved aside to <name>.bak before a link replaces them.
 # CLAUDE_SETUP_NO_SYSTEM=1 skips the plugin install and systemctl (for testing).
 set -euo pipefail
@@ -61,12 +61,22 @@ link hooks/gradle-gate.py "$CLAUDE/hooks/gradle-gate.py"
 link bin/gradle-slot "$HOME/.local/bin/gradle-slot"
 # Pictures on for Claude Code inside herdr-core terminals (fish/claude-images.fish).
 link fish/claude-images.fish "$HOME/.config/fish/conf.d/50-claude-images.fish"
-# terminal-browser beside agents in herdr-core terminals (fish/terminal-browser.fish, herdr-tb).
-link fish/terminal-browser.fish "$HOME/.config/fish/conf.d/50-terminal-browser.fish"
+# agent-browser replaced terminal-browser: take away the links earlier installs made for it.
+for old in "$HOME/.config/fish/conf.d/50-terminal-browser.fish" "$UNITS/herdr-tb.service"; do
+  if [ -L "$old" ] && [[ "$(readlink "$old")" == "$R/"* ]]; then
+    if [[ "$old" == *.service ]] && command -v systemctl >/dev/null 2>&1 && [ "${CLAUDE_SETUP_NO_SYSTEM:-}" != 1 ]; then
+      systemctl --user disable --now "$(basename "$old")" 2>/dev/null || true
+    fi
+    rm "$old"; echo "removed $old"
+  fi
+done
 link hooks/review-gate.py "$CLAUDE/hooks/review-gate.py"
 link systemd/agent-tidy.service "$UNITS/agent-tidy.service"
 link systemd/agent-tidy.timer "$UNITS/agent-tidy.timer"
-link systemd/herdr-tb.service "$UNITS/herdr-tb.service"
+# The browser for agents (skills/agent-browser) and the dashboard the user watches it on.
+link skills/agent-browser "$CLAUDE/skills/agent-browser"
+link bin/ab-dashboard "$HOME/.local/bin/ab-dashboard"
+link systemd/agent-browser-dashboard.service "$UNITS/agent-browser-dashboard.service"
 # The grill board: one site for every grilling session (grill-board/, skills/grilling).
 link bin/grill "$HOME/.local/bin/grill"
 link grill-board/server.py "$HOME/.local/bin/grill-board"
@@ -201,7 +211,6 @@ if [ "${CLAUDE_SETUP_NO_SYSTEM:-}" != 1 ]; then
   fi
   if command -v systemctl >/dev/null 2>&1; then
     systemctl --user daemon-reload || echo "systemctl --user daemon-reload failed (no user session?)"
-    # herdr-tb runs only where herdr-nightglass is checked out (the machine the agents run on).
     # The grill board is reached over Tailscale at https://<this machine>:4390, proxied to 4389.
     GRILL_ENV="$HOME/.config/grill-board/env"
     if [ ! -f "$GRILL_ENV" ] && command -v tailscale >/dev/null 2>&1; then
@@ -216,8 +225,23 @@ if [ "${CLAUDE_SETUP_NO_SYSTEM:-}" != 1 ]; then
     if command -v tailscale >/dev/null 2>&1 && ! tailscale serve status 2>/dev/null | grep -q ':4390'; then
       echo "grill-board: to open it from other devices, run  tailscale serve --bg --https=4390 http://127.0.0.1:4389"
     fi
-    if [ -f "$HOME/Projects/herdr-nightglass/tools/herdr-tb/herdr-tb.mjs" ]; then
-      systemctl --user enable --now herdr-tb.service || echo "herdr-tb: run  systemctl --user enable --now herdr-tb.service"
+    # The agent-browser dashboard is reached over Tailscale at https://<this machine>:4849,
+    # proxied to 4848; it accepts that address only when the env file names it.
+    AB_ENV="$HOME/.config/agent-browser/dashboard.env"
+    if [ ! -f "$AB_ENV" ] && command -v tailscale >/dev/null 2>&1; then
+      host="$(tailscale status --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))' 2>/dev/null || true)"
+      if [ -n "$host" ]; then
+        mkdir -p "$(dirname "$AB_ENV")"
+        echo "AGENT_BROWSER_DASHBOARD_ALLOWED_ORIGINS=https://$host:4849" > "$AB_ENV"; echo "wrote $AB_ENV"
+      fi
+    fi
+    if command -v agent-browser >/dev/null 2>&1; then
+      systemctl --user enable --now agent-browser-dashboard.service || echo "agent-browser: run  systemctl --user enable --now agent-browser-dashboard.service"
+      if command -v tailscale >/dev/null 2>&1 && ! tailscale serve status 2>/dev/null | grep -q ':4849'; then
+        echo "agent-browser: to open its dashboard from other devices, run  tailscale serve --bg --https=4849 http://127.0.0.1:4848"
+      fi
+    else
+      echo "agent-browser is not installed: npm i -g agent-browser && agent-browser install"
     fi
   fi
   echo "The agent-tidy timer is off by default. Enable it with: systemctl --user enable --now agent-tidy.timer"

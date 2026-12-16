@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Print the agent-browser dashboard's private link, the one the user opens from their own devices.
+# The dashboard runs from systemd/agent-browser-dashboard.service on 127.0.0.1:4848; tailscale serve
+# publishes it on the tailnet, and AGENT_BROWSER_DASHBOARD_ALLOWED_ORIGINS
+# (~/.config/agent-browser/dashboard.env, written by install.sh) names that address.
+# A start while the dashboard runs with the same origin reprints its link and changes nothing;
+# a restart gives a new token, so ask again rather than keep an old link.
+set -euo pipefail
+ENV="${XDG_CONFIG_HOME:-$HOME/.config}/agent-browser/dashboard.env"
+# shellcheck disable=SC1090
+[ -f "$ENV" ] && . "$ENV"
+if [ -z "${AGENT_BROWSER_DASHBOARD_ALLOWED_ORIGINS:-}" ]; then
+  echo "no tailnet address in $ENV: only http://localhost:4848 works (re-run install.sh)" >&2
+  exit 1
+fi
+export AGENT_BROWSER_DASHBOARD_ALLOWED_ORIGINS
+url="$(agent-browser dashboard start 2>&1 | grep -oE 'https://[^ ]+#[^ ]+' | head -1 || true)"
+if [ -z "$url" ]; then
+  echo "the dashboard gave no link: systemctl --user status agent-browser-dashboard" >&2
+  exit 1
+fi
+echo "$url"

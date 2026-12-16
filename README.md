@@ -28,6 +28,7 @@ adds device driving for apps.
 | `hooks/usage-collect.py` | SessionEnd / SubagentStop hook that runs `cc-usage collect`; linked and enabled by the installer |
 | `bin/claude-memory-link` | Shares auto-memory across every `~/.claude*` home whose models are Anthropic's: one copy per project in `~/.claude-memory/`, symlinked into each home; run by a SessionStart hook the installer adds |
 | `docs/usage-tracking.md` | What is measured, how cost is computed, its limits |
+| `skills/agent-browser/`, `bin/ab-dashboard`, `systemd/agent-browser-dashboard.service` | The browser for agents: one session per task, sign-ins kept under a restore key, and a dashboard where the user watches a session or signs in. The dashboard runs on 127.0.0.1:4848, reached over `tailscale serve` on 4849; `ab-dashboard` prints its private link |
 | `skills/wrap-up/` | `/wrap-up`: land or park a session's branches and remove its worktrees |
 | `skills/grilling/`, `grill-me/`, `grill-with-docs/` | Fork of mattpocock's grilling: the interview runs on the grill board, one question at a time beside its visual, ending as a visual spec; `grilling/round-sample.html` shows every block a round can use |
 | `grill-board/`, `bin/grill`, `systemd/grill-board.service` | The grill board: one site that lists every grilling session (your turn first, settled ones folded) and serves each session's rounds from `<project>/.grill/<topic>/round-N.html`. A long-lived Python service on 127.0.0.1:4389, reached over `tailscale serve` on 4390; `grill open/wait/settle/shot/list` is the agent's side. `node grill-board/e2e.mjs` checks a round end to end in Playwright |
@@ -71,6 +72,11 @@ address in `GRILL_PUBLIC` (`~/.config/grill-board/env`, written by the installer
 name gets a 421 that says so. Without the board they fall back to questions in the terminal. `grill shot`
 needs Playwright (`npm i -g playwright`) or Chromium; `grill snap`, which brings a picture from another
 page (a report) into a round, needs Playwright.
+
+The agent-browser skill needs [agent-browser](https://github.com/vercel-labs/agent-browser)
+(`npm i -g agent-browser && agent-browser install`). The installer enables its dashboard service
+and writes `~/.config/agent-browser/dashboard.env` with this machine's Tailscale address; to open
+the dashboard from other devices, run `tailscale serve --bg --https=4849 http://127.0.0.1:4848`.
 
 ## Android module
 
