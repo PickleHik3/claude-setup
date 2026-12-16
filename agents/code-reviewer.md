@@ -16,8 +16,11 @@ Look for:
 - what the change was meant to do and does not, or does only half
 - paths and states it does not handle (empty, error, rotation, cold start, concurrency)
 - behaviour that worked before and no longer does
-- tests it is missing: name each one (class, case, what it should assert)
-- the project's AGENTS.md and CLAUDE.md rules
+- a missing test, when you can name the regression it would catch that no existing test does
+  (class, case, what it asserts, the regression)
+- tests it adds that restate another test one layer up or down, or only check wiring: P3, name
+  the one to drop
+- the project's AGENTS.md and CLAUDE.md rules, where breaking one causes a failure you can name
 - changes that have nothing to do with what it is for
 - stray debug code, leftover logging, commented-out code
 - secrets, keys and large binaries added by mistake

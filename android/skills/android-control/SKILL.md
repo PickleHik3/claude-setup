@@ -136,7 +136,9 @@ missing a step, end your report with the lines that should be added, so the next
 **Goals.** For a device-level goal where the path through the app doesn't matter, only the end
 state does, hand it to the `device-checker` subagent (the brief names the end state to report,
 the device and the build, and for read-only questions "do not change anything"). It drives `ad`'s
-steps under the lease and reports what the screen showed.
+steps under the lease and reports what the screen showed. Leave the route to it: it builds the
+setup each check needs (a window, a page, a setting), and a brief that says "stop at the first
+obstacle" turns a missing window into an unrun check.
 
 **Steps** (`ad`, about 1 s each): the building blocks, and the only route when the exact path
 matters, as in tests, bug reproductions and typing into a terminal.

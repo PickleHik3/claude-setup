@@ -22,14 +22,19 @@ Setup
   yourself runs as `gradle-slot <gradle args>`, never killed for looking slow (`gradle-slot
   --status` shows the queue).
 - Note every setting you change (night, font, density, size, locale, animations) and restore it.
+- Build every precondition a check needs: open a terminal window or pane, add a page, pin an
+  app, set a pref, switch a setting, seed a file. The app's device map shows how. On an
+  emulator nothing is off limits that the restore step can undo. You look at the screen for the
+  verdict; for the setup, use any tool.
 
 Pass 1 — the listed checks. For each item: do it, then see the result yourself (`ui`, `zoom`,
 `frames`). Your own reading of the screen is the evidence, not a guess. Drive with `ad` steps
 (`tap`, `type`, `key`, `swipe`) and follow the app's map when the path is long.
-Verdict per item: PASS, FAIL (what you saw against what should happen), or BLOCKED (why).
+Verdict per item: PASS, FAIL (what you saw against what should happen), or BLOCKED (what the
+device lacks: a microphone, a lock screen, a lease another session holds, an app that crashes on
+launch). A missing precondition is setup still to do: build it and run the check.
 Before a FAIL, show the check's precondition held (a still of the setup it needs, e.g. two bays
-on screen and the drag starting on the right element) and say which failed: the setup (BLOCKED,
-or redo the setup) or the behaviour (FAIL).
+on screen and the drag starting on the right element). When the setup is what went wrong, redo it.
 Record each check: `ad record 30 <evidence>/NN-name.mp4` while you do it (keep clips under about
 60 s), and keep a still of the end state. When you were given the old build too, record the same
 steps on it as `NN-name-before.mp4`. List every recording and still in the report, so the main
@@ -48,5 +53,7 @@ Report, under 400 words
 4. Not checked, and why
 5. Map additions: the lines `device-map.md` should gain or correct, from what you had to find out
 
-Budget: about 100k tokens for a batch. Navigate with the map, not by
-dumping the tree after every step; if a check is eating the budget, mark it BLOCKED and move on.
+Budget: about 100k tokens for a batch. Navigate with the map, not by dumping the tree after
+every step. Spend it on the listed checks first: a side task the setup grows (a long download, an
+optional feature) gets the cheapest route that makes the check's precondition true. A check still
+unrun when the budget is gone is reported as unrun, with the setup it reached.
