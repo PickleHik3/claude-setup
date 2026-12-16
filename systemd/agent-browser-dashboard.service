@@ -1,0 +1,14 @@
+[Unit]
+Description=agent-browser dashboard: watch and drive agents' browser sessions (skills/agent-browser)
+
+[Service]
+# `dashboard start` detaches its server and exits; the server stays in this unit until stop.
+Type=oneshot
+RemainAfterExit=yes
+# AGENT_BROWSER_DASHBOARD_ALLOWED_ORIGINS: the tailscale serve address, written by install.sh.
+EnvironmentFile=-%h/.config/agent-browser/dashboard.env
+ExecStart=/usr/bin/env agent-browser dashboard start --port 4848
+ExecStop=/usr/bin/env agent-browser dashboard stop
+
+[Install]
+WantedBy=default.target
