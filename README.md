@@ -114,6 +114,6 @@ layout, which opens beside an agent's pane while it holds a lease. ffmpeg is for
 Name the branch work merges into, once per clone, so the merge gate knows what to guard:
 
 ```bash
-git config claude.mainBranch v2-redesign          # termux-launcher; dev in VN
+git config claude.mainBranch v2-redesign          # termux-launcher
 git config --add claude.noReviewBranch dev        # a long-lived branch that merges in reviewed already
 ```
