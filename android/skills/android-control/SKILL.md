@@ -223,9 +223,9 @@ or the phone, and so does the final look of every change.
      of the Termux app) or from `/sdcard` when Termux has storage access;
   4. deletes the object and the device's copy.
 
-  It prints `Success` like `adb install`; then do the usual launch and crash check. `--fresh` of
-  the Termux app that carries the install is refused: uninstalling it wipes its ssh server and
-  keys. Update it without `--fresh`, or `$A clear PKG` for a first run.
+  It prints `Success` like `adb install`; then do the usual launch and crash check. `--fresh` and
+  `clear` of the Termux app that carries the install are refused: either wipes its ssh server and
+  keys. Update it without `--fresh`, and check its first run on an emulator or a USB device.
   Emulators, USB devices and `via=` targets install over their own adb; a Tailscale target
   without `drop=` is refused. When the route fails, `ad` says why. The usual causes are `xfer`
   not set up on the host (`xfer ls` fails), Termux's ssh server down (start it with

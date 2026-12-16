@@ -28,7 +28,9 @@ rc() {
 }
 progress() { [ -t 2 ] && echo --progress || true; }
 # A key names one object or a folder; never the bucket itself.
-checkkey() { case "$1" in ''|/|.|./|..|*/../*|../*) die "'$1' is not a key (xfer ls lists them)" ;; esac; }
+checkkey() { # no empty key, no leading or doubled slash, no . or .. segment: each could reach the bucket root
+  case "/$1/" in //*|*//*|*/./*|*/../*) die "'$1' is not a key (xfer ls lists them)" ;; esac
+}
 # True when KEY is a single object rather than a folder (prefix).
 isfile() { rc lsf "xfer:$1" --max-depth 1 2>/dev/null | grep -qxF -- "$(basename "$1")"; }
 

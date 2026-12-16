@@ -560,6 +560,7 @@ EOS
   done
   if ! grep -q DROP_OK <<<"$out"; then
     xfer rm "$key" >/dev/null 2>&1 || true
+    case "$out" in "could not sign"*) die "drop: $out here (does 'xfer url $key' work?)" ;; esac
     die "drop: the device could not fetch $key over ssh '$alias':\n$out\nIs Termux's ssh server up? A release build of Termux needs storage access (termux-setup-storage)."
   fi
   echo "ad: drop: device download took $((SECONDS - t0)) s; installing" >&2
@@ -824,8 +825,12 @@ case "$cmd" in
     alias="$(target_field "$TARGET" drop)"
     # Uninstalling the carrier (the Termux app the drop goes through) would wipe its ssh server and
     # keys, and the phone could take no further install until they are set up again by hand.
-    [ -n "$alias" ] && [ -n "$fresh" ] && [ "$(pkg_of_apk "$apk" 2>/dev/null)" = "$(target_field "$TARGET" drop_pkg | sed 's/^$/com.termux/')" ] \
-      && die "install --fresh would uninstall $TARGET's Termux, which carries the install (its ssh server and keys go with it). Update it without --fresh, or clear its data with: ad clear PKG"
+    if [ -n "$alias" ] && [ -n "$fresh" ]; then
+      carrier="$(target_field "$TARGET" drop_pkg)"; carrier="${carrier:-com.termux}"
+      apkpkg="$(pkg_of_apk "$apk" 2>/dev/null || true)"
+      [ -n "$apkpkg" ] && [ "$apkpkg" = "$carrier" ] \
+        && die "install --fresh would uninstall $TARGET's $carrier, which carries the install (its ssh server and keys go with it). Update it without --fresh; check its first run on an emulator or a USB device"
+    fi
     if [ -n "$alias" ]; then
       drop_install "$apk" "$alias" "$(target_field "$TARGET" drop_pkg)" "$fresh"
     elif [ -n "${TARGET:-}" ] && [ -z "$VIA" ] && (target_addr "$TARGET") >/dev/null 2>&1; then
@@ -837,7 +842,12 @@ case "$cmd" in
   open)    sh_ am start -W -a android.intent.action.VIEW -d "$1" | grep -E 'Status|Activity|Error' ;;  # deep link
   stop)    sh_ am force-stop "$1" ;;
   kill)    sh_ am kill "$1" ;;      # background process death; app must be in background
-  clear)   sh_ pm clear "$1" ;;     # first-run state, keeps the APK
+  clear)   # first-run state, keeps the APK; never the Termux app a Tailscale target's installs go through
+    if [ -n "$(target_field "${TARGET:-}" drop)" ]; then
+      carrier="$(target_field "$TARGET" drop_pkg)"
+      [ "$1" = "${carrier:-com.termux}" ] && die "clear $1 would wipe the ssh server and keys that $TARGET's installs go through; check its first run on an emulator or a USB device"
+    fi
+    sh_ pm clear "$1" ;;
   pkgs)    # ad pkgs [FILTER] [--all]
     f=-3; q=""; for x in "$@"; do [ "$x" = "--all" ] && f="" || q="$x"; done
     sh_ pm list packages $f | sed 's/package://' | tr -d '\r' | grep -i -- "$q" || true ;;
