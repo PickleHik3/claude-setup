@@ -4,7 +4,8 @@
 # relayed link is too slow for files.
 #
 #   xfer put PATH... [--as KEY]  upload files or folders; prints each KEY (default: the base name)
-#   xfer get KEY [DEST]          download a file or folder into DEST (default .)
+#   xfer get KEY [DEST] [--keep] download a file or folder into DEST (default .), then delete it from
+#                                R2; --keep leaves it there for another device
 #   xfer ls [PREFIX]             list what is in the bucket (size, time, key)
 #   xfer rm KEY...               delete
 #   xfer url KEY [EXPIRY]        signed download link for curl on a device without xfer (default 1h, max 7d)
@@ -17,11 +18,11 @@ set -euo pipefail
 
 CONF="${XFER_CONFIG:-$HOME/.config/xfer/rclone.conf}"
 die() { printf 'xfer: %b\n' "$*" >&2; exit 1; }
-usage() { sed -n '6,12p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '6,13p' "$0" | sed 's/^# \{0,1\}//'; }
 
 rc() {
   command -v rclone >/dev/null || die "rclone is not installed (pacman -S rclone, pkg install rclone)"
-  [ -f "$CONF" ] || die "no config at $CONF: run 'xfer setup' in a terminal, or 'xfer push $(hostname)' from a set-up device"
+  [ -f "$CONF" ] || die "no config at $CONF: run 'xfer setup' in a terminal, or 'xfer push <this device's ssh name>' from a set-up device"
   # 16 MiB parts, 8 at a time: one large file fills the link; a phone stays within its memory.
   rclone --config "$CONF" --s3-chunk-size 16M --s3-upload-concurrency 8 --multi-thread-streams 8 \
     --transfers 4 --stats-one-line "$@"
@@ -50,13 +51,19 @@ case "$cmd" in
       echo "$k"
     done ;;
   get)
-    k="${1:-}"; dest="${2:-.}"; checkkey "$k"
+    keep=""; args=()
+    for x in "$@"; do case "$x" in --keep) keep=1 ;; *) args+=("$x") ;; esac; done
+    [ ${#args[@]} -le 2 ] || die "get takes KEY [DEST] [--keep]"
+    k="${args[0]:-}"; dest="${args[1]:-.}"; checkkey "$k"
     # A key that is a single object lands as DEST/<base name>; a prefix lands as the folder DEST/<base name>/.
+    # Storage is billed by each day's peak, so the object goes once it is here, unless --keep.
     if isfile "$k"; then
       if [ -d "$dest" ]; then dest="$dest/$(basename "$k")"; fi
       rc copyto $(progress) "xfer:$k" "$dest"
+      [ -n "$keep" ] || rc deletefile "xfer:$k"
     elif [ -n "$(rc lsf "xfer:$k" --max-depth 1 2>/dev/null | head -1)" ]; then
       rc copy $(progress) "xfer:$k" "$dest/$(basename "$k")"
+      [ -n "$keep" ] || rc purge "xfer:$k"
     else
       die "nothing at '$k', or R2 did not answer (xfer ls lists the keys)"
     fi ;;
