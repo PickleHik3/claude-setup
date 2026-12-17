@@ -57,13 +57,14 @@ case "$cmd" in
     k="${args[0]:-}"; dest="${args[1]:-.}"; checkkey "$k"
     # A key that is a single object lands as DEST/<base name>; a prefix lands as the folder DEST/<base name>/.
     # Storage is billed by each day's peak, so the object goes once it is here, unless --keep.
+    # A move deletes each object only once it has been copied and checked, so a file still being
+    # uploaded into a folder is never deleted unseen, and a failed get can be run again.
+    if [ -n "$keep" ]; then one=copyto many=copy; else one=moveto many=move; fi
     if isfile "$k"; then
       if [ -d "$dest" ]; then dest="$dest/$(basename "$k")"; fi
-      rc copyto $(progress) "xfer:$k" "$dest"
-      [ -n "$keep" ] || rc deletefile "xfer:$k"
+      rc "$one" $(progress) "xfer:$k" "$dest"
     elif [ -n "$(rc lsf "xfer:$k" --max-depth 1 2>/dev/null | head -1)" ]; then
-      rc copy $(progress) "xfer:$k" "$dest/$(basename "$k")"
-      [ -n "$keep" ] || rc purge "xfer:$k"
+      rc "$many" $(progress) "xfer:$k" "$dest/$(basename "$k")"
     else
       die "nothing at '$k', or R2 did not answer (xfer ls lists the keys)"
     fi ;;

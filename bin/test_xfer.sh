@@ -23,6 +23,9 @@ check "get a folder keeps its name and deletes it" '"$X" get dir "$T/out" && [ "
 check "get with a third argument is refused" '! "$X" get a.apk "$T/out" extra 2>/dev/null && [ -f "$T/bucket/a.apk" ]'
 mkdir -p "$T/ro" && chmod 500 "$T/ro"
 check "a failed get keeps the object" '! "$X" get a.apk "$T/ro/x" 2>/dev/null && [ -f "$T/bucket/a.apk" ]'
+"$X" put "$T/src/dir" >/dev/null
+check "a failed folder get keeps the folder" '! "$X" get dir "$T/ro" 2>/dev/null && [ -f "$T/bucket/dir/sub/x.txt" ]'
+"$X" rm dir
 check "get of a missing key fails" '! "$X" get nope "$T/out" 2>/dev/null'
 "$X" put "$T/src/a.apk" --as drops/b.apk >/dev/null; "$X" put "$T/src/dir" >/dev/null
 check "rm deletes a file and a folder" '"$X" rm drops/b.apk dir && [ "$("$X" ls | wc -l)" = 1 ]'
