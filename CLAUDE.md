@@ -10,4 +10,5 @@
 - To move a file between devices (amal-build, macmini, office-win, the phone's Termux), use `xfer`
   (`xfer put`, `xfer get KEY`, `xfer ls`; `xfer url KEY` for a curl link): it goes through
   Cloudflare R2 at each device's own speed. Not git or GitHub, and not scp or Taildrop over
-  Tailscale, which relays these devices.
+  Tailscale, which relays these devices. `get` deletes the file from R2 once it is here; add
+  `--keep` only when another device still needs it.
