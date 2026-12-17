@@ -4,7 +4,7 @@
 # The config directory is $CLAUDE_CONFIG_DIR when set, else ~/.claude. Run it once per profile:
 #   CLAUDE_CONFIG_DIR=~/.claude_work ./install.sh
 # Touches only that directory, ~/.local/bin, ~/.config/systemd/user, ~/.config/fish/conf.d,
-# ~/.config/grill-board, ~/.config/agent-browser, git's global excludes file and ~/.config/ad.
+# ~/.config/agent-browser and ~/.config/ad.
 # Existing real files are moved aside to <name>.bak before a link replaces them.
 # CLAUDE_SETUP_NO_SYSTEM=1 skips the plugin install and systemctl (for testing).
 set -euo pipefail
@@ -47,9 +47,6 @@ else
 fi
 link skills/wrap-up "$CLAUDE/skills/wrap-up"
 link skills/pre-merge-review "$CLAUDE/skills/pre-merge-review"
-link skills/grilling "$CLAUDE/skills/grilling"
-link skills/grill-me "$CLAUDE/skills/grill-me"
-link skills/grill-with-docs "$CLAUDE/skills/grill-with-docs"
 link bin/agent-tidy "$HOME/.local/bin/agent-tidy"
 link bin/cc-usage "$HOME/.local/bin/cc-usage"
 link bin/cx "$HOME/.local/bin/cx"
@@ -79,16 +76,6 @@ link systemd/agent-tidy.timer "$UNITS/agent-tidy.timer"
 link skills/agent-browser "$CLAUDE/skills/agent-browser"
 link bin/ab-dashboard "$HOME/.local/bin/ab-dashboard"
 link systemd/agent-browser-dashboard.service "$UNITS/agent-browser-dashboard.service"
-# The grill board: one site for every grilling session (grill-board/, skills/grilling).
-link bin/grill "$HOME/.local/bin/grill"
-link grill-board/server.py "$HOME/.local/bin/grill-board"
-link systemd/grill-board.service "$UNITS/grill-board.service"
-# A grilling session's folder (.grill/) lives in the project but never belongs in its git history.
-EXCLUDES="$(git config --global core.excludesFile 2>/dev/null || true)"
-EXCLUDES="${EXCLUDES/#\~/$HOME}"
-EXCLUDES="${EXCLUDES:-${XDG_CONFIG_HOME:-$HOME/.config}/git/ignore}"
-mkdir -p "$(dirname "$EXCLUDES")"
-grep -qxF '.grill/' "$EXCLUDES" 2>/dev/null || { echo '.grill/' >> "$EXCLUDES"; echo "added .grill/ to $EXCLUDES"; }
 
 # 2. Merge the settings this setup needs, keeping every other key.
 SETTINGS="$CLAUDE/settings.json"
@@ -170,10 +157,6 @@ if not any("claude-memory-link" in h.get("command", "") for entry in starts for 
 # scripted reproduction; keep it for "diagnose" by hand. An existing choice is kept.
 data.setdefault("skillOverrides", {}).setdefault(
     "mattpocock-skills:diagnosing-bugs", "user-invocable-only")
-# skills/grilling, grill-me and grill-with-docs fork mattpocock's three; his stay off so the two
-# sets never compete to trigger.
-for name in ("grilling", "grill-me", "grill-with-docs"):
-    data["skillOverrides"]["mattpocock-skills:" + name] = "off"
 with open(path, "w") as f:
     json.dump(data, f, indent=2)
     f.write("\n")
@@ -213,20 +196,6 @@ if [ "${CLAUDE_SETUP_NO_SYSTEM:-}" != 1 ]; then
   fi
   if command -v systemctl >/dev/null 2>&1; then
     systemctl --user daemon-reload || echo "systemctl --user daemon-reload failed (no user session?)"
-    # The grill board is reached over Tailscale at https://<this machine>:4390, proxied to 4389.
-    GRILL_ENV="$HOME/.config/grill-board/env"
-    if [ ! -f "$GRILL_ENV" ] && command -v tailscale >/dev/null 2>&1; then
-      host="$(tailscale status --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))' 2>/dev/null || true)"
-      if [ -n "$host" ]; then
-        mkdir -p "$(dirname "$GRILL_ENV")"
-        echo "GRILL_PUBLIC=https://$host:4390" > "$GRILL_ENV"; echo "wrote $GRILL_ENV"
-      fi
-    fi
-    systemctl --user enable --now grill-board.service || echo "grill-board: run  systemctl --user enable --now grill-board.service"
-    systemctl --user try-restart grill-board.service || true
-    if command -v tailscale >/dev/null 2>&1 && ! tailscale serve status 2>/dev/null | grep -q ':4390'; then
-      echo "grill-board: to open it from other devices, run  tailscale serve --bg --https=4390 http://127.0.0.1:4389"
-    fi
     # The agent-browser dashboard is reached over Tailscale at https://<this machine>:4849,
     # proxied to 4848; it accepts that address only when the env file names it.
     AB_ENV="$HOME/.config/agent-browser/dashboard.env"

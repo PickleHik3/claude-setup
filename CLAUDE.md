@@ -12,3 +12,9 @@
   Cloudflare R2 at each device's own speed. Not git or GitHub, and not scp or Taildrop over
   Tailscale, which relays these devices. `get` deletes the file from R2 once it is here; add
   `--keep` only when another device still needs it.
+- A question for the user that a picture makes clearer (a layout, a diagram, options side by
+  side) gets one: draw a PNG in the scratchpad and Read it just before the AskUserQuestion call.
+  It draws in the terminal and stays in view while the dialog is open.
+- Grilling (`grilling`, `/grill-me`, `/grill-with-docs`) asks each round through AskUserQuestion:
+  your recommended answer is the first option, marked "(Recommended)", and a frontier of more than
+  four questions goes out as consecutive calls in the same round.
