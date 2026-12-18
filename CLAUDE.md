@@ -4,6 +4,12 @@
 - A merge into a repo's main working branch (`git config claude.mainBranch`; v2-redesign in
   termux-launcher) needs a review of the head commit first: `hooks/review-gate.py` denies it otherwise. The
   `pre-merge-review` skill runs that review with the `code-reviewer` agent.
+- Memory holds what the repo and git can't: no commit hashes, merge or push status, or owed
+  checks. Delete a work entry once its work is merged, keeping only a decision not written down
+  elsewhere.
+- An owed device check is written down only when I say yes to it in chat. Propose one only when
+  it is high value and high importance; the rest are recorded nowhere (termux-launcher:
+  `docs/agents/testing.md`, "Owed checks").
 - For a visual change, look at the result yourself before calling it done.
 - For a web page, use `agent-browser` (its skill); the user watches or signs in on the dashboard
   link `ab-dashboard` prints.

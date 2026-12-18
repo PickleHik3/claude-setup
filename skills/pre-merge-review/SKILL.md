@@ -25,8 +25,11 @@ claude.mainBranch` names it). Before a branch lands there, it gets one review.
    only new edge cases, stop and give the user the findings: merging over a `fix-first` verdict
    is the user's decision.
 4. **Merge** with the project's merge command (`scripts/merge-gated.sh <branch>` in
-   termux-launcher, `git merge --no-ff <branch>` elsewhere), then tell the user what landed and
-   what is still owed.
+   termux-launcher, `git merge --no-ff <branch>` elsewhere), then tell the user what landed.
+   `merge-gated.sh` pushes: first run `git log --oneline --first-parent origin/<main>..<main>`,
+   and if anything there is not yours, pass `--no-push` unless the user said to push it. Propose
+   an owed device check only when it is high value and high importance; it is written down only
+   once the user says yes in chat.
 
 A merge that needs no review (docs only, a revert):
 `cx stamp <worktree> --kind skip --reason TEXT`. Stamp and merge in separate Bash calls: the gate

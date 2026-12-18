@@ -18,8 +18,8 @@ Touch nothing another session owns.
 2. **Background work.** Stop any background command, log capture, monitor loop or emulator this
    session started. Release anything it leased or locked, and leave what another session started.
 3. **Unpushed commits.** List them per branch; push only if the user says so.
-4. **Handoffs.** For each thread still open (a WIP branch, an unmerged branch, a check still owed,
-   an investigation with no branch yet), write `handoff-<slug>.md` in this project's memory folder
+4. **Handoffs.** For each thread still open (a WIP branch, an unmerged branch, an investigation
+   with no branch yet), write `handoff-<slug>.md` in this project's memory folder
    (the one your memory instructions name), as a `project` memory. The reader is a later session
    with none of this conversation and no one to ask, so write it out in full:
    - the goal, in the user's words;
@@ -30,9 +30,15 @@ Touch nothing another session owns.
 
    Skip the handoff when the branch's commits and the In flight line already tell the next
    session everything above.
+
+   A device check still owed is not an open thread. If it is high value and high importance,
+   propose it to the user in chat; it goes on the project's list (termux-launcher:
+   `docs/agents/testing.md`, "Owed checks") only once they say yes. Otherwise it is recorded
+   nowhere: not in a handoff, a memory or an In flight line.
 5. **Memory.** Keep the project's "In flight" lines in `MEMORY.md` current: one line per open
    thread with its branch and a link to its handoff file, if it has one. When work lands, delete its
-   line and its handoff file. Save durable facts and decisions; never a status log of what was done.
+   line and its handoff file, even when a device check is still owed. Save durable facts and
+   decisions; never a status log of what was done.
 6. **Retro.** If `/retro` (`mattpocock-skills:retro`) ran in this session, record its findings in
    `~/Projects/claude-setup/docs/retros/<YYYY-MM-DD>-<project>.md` (add `-2`, `-3` if it exists).
    This repo holds the hooks, skills and instructions the findings are about, so a session working
