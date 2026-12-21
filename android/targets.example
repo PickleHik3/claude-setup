@@ -13,5 +13,7 @@ tablet   <tailscale-host-or-ip>:5555 drop=tablet-termux
 #   start=SCRIPT    boots the emulator; exits 3 and prints the line "already running" when one is
 #                   already running there
 #   stop=SCRIPT     stops it, and must work even when adb cannot reach the emulator
+#   files=xfer      `ad install` and `ad push` send files through R2 instead of scp: set it when only
+#                   the Tailscale relay reaches the host. The host needs curl, not xfer or R2 keys
 # The scripts live in that host's home and are run with bash; in them and in adb=, `~/` means that home.
 # remote-emu  127.0.0.1:5555  via=SSH_ALIAS adb=.local/bin/adb start=emu-start.sh stop=emu-stop.sh

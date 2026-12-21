@@ -490,7 +490,24 @@ case "$cmd" in
   *) need_lease "$(lease_key "${TARGET:-$S}")" ;;
 esac
 # On a remote target adb runs on its host. exec-out is written to a file there and copied back
-# (streaming adb output through ssh is 10x slower); install, pull and push copy the file with scp.
+# (streaming adb output through ssh is 10x slower); install, pull and push copy the file with scp,
+# or, with files=xfer on the target's line (a host only the tailnet relay reaches), install and push
+# go through R2: upload here, and the host curls a short-lived signed link, so it needs no R2 keys.
+r2_put() { # <local file> <path on the host>: copy one file to $VIA through R2
+  command -v xfer >/dev/null || die "files=xfer: xfer is not installed here (install.sh links it; then xfer setup)"
+  local src="$1" dst="$2" sha key url rc=0 t0=$SECONDS
+  sha="$(sha256sum "$src" | cut -d' ' -f1)"
+  key="drops/$TARGET-${sha:0:12}-$$-$RANDOM"
+  echo "ad: sending $(basename "$src") ($(( $(stat -c %s "$src") / 1048576 )) MB) to $VIA through R2" >&2
+  xfer put "$src" --as "$key" >/dev/null || die "upload to R2 failed (does 'xfer ls' work?)"
+  # The link goes in on stdin, never on a command line that ps would show.
+  { url="$(xfer url "$key" 30m)" && [ -n "$url" ]; } || { xfer rm "$key" >/dev/null 2>&1 || true; die "could not sign a download link for $key"; }
+  rrun "$VIA" bash -c 'printf "url = \"%s\"\n" "$(cat)" | curl -fsS --retry 2 --max-time 900 -K - -o "$1" && echo "$2  $1" | sha256sum -c --quiet -' _ "$dst" "$sha" <<<"$url" || rc=$?
+  xfer rm "$key" >/dev/null 2>&1 || true
+  [ $rc = 0 ] || { rrun "$VIA" rm -f "$dst" </dev/null || true; die "$VIA could not fetch $(basename "$src") from R2 (exit $rc)"; }
+  echo "ad: $VIA has it after $((SECONDS - t0)) s" >&2
+}
+via_r2() { [ "$(target_field "$TARGET" files)" = xfer ]; }
 rscp() { scp -q "${SSH_OPTS[@]}" "$@"; }
 a() {
   [ -z "$VIA" ] && { adb -s "$S" "$@"; return; }
@@ -502,7 +519,7 @@ a() {
       rrun "$VIA" bash -c 'f="$(mktemp)"; "$@" >"$f"; rc=$?; cat "$f"; rm -f "$f"; exit $rc' _ "$radb" -s "$S" "$@" ;;
     install) # the APK is the last argument
       last="${args[$((n-1))]}"; tmp="/tmp/ad-$$-$RANDOM.apk"
-      rscp "$last" "$VIA:$tmp" || die "could not copy $last to $VIA"
+      if via_r2; then r2_put "$last" "$tmp"; else rscp "$last" "$VIA:$tmp" || die "could not copy $last to $VIA"; fi
       i=0; rrun "$VIA" "$radb" -s "$S" "${args[@]:0:$((n-1))}" "$tmp" || i=$?
       rrun "$VIA" rm -f "$tmp" || true; return $i ;;
     pull) # exactly: pull SRC [DST]
@@ -515,8 +532,12 @@ a() {
     push) # exactly: push SRC DST
       [ $n -eq 3 ] && [ "${args[1]:0:1}" != - ] || die "on a remote target push takes exactly: push SRC DST (no options, one source)"
       rest=("${args[@]:1}")
+      ! via_r2 || [ -f "${rest[0]}" ] || die "push to $TARGET goes through R2, one file at a time: pack the folder first"
       tmp="/tmp/ad-push-$$-$RANDOM"
-      rrun "$VIA" mkdir -p "$tmp"; rscp -r "${rest[0]}" "$VIA:$tmp/" || { rrun "$VIA" rm -rf "$tmp" || true; die "could not copy ${rest[0]} to $VIA"; }
+      rrun "$VIA" mkdir -p "$tmp"
+      if via_r2; then
+        r2_put "${rest[0]}" "$tmp/$(basename "${rest[0]}")"
+      else rscp -r "${rest[0]}" "$VIA:$tmp/" || { rrun "$VIA" rm -rf "$tmp" || true; die "could not copy ${rest[0]} to $VIA"; }; fi
       i=0; rrun "$VIA" "$radb" -s "$S" push "$tmp/$(basename "${rest[0]}")" "${rest[1]}" || i=$?
       rrun "$VIA" rm -rf "$tmp" || true; return $i ;;
     *) rrun "$VIA" "$radb" -s "$S" "$@" ;;
@@ -818,7 +839,7 @@ case "$cmd" in
   # --- apps --------------------------------------------------------------------------
   install) # ad install app.apk [--fresh]   (--fresh uninstalls first so the first-run flow shows)
     # A Tailscale target installs through R2 (drop_install, its drop= field); emulators, USB devices
-    # and via= targets (adb on a host the APK reaches over scp) install over their own adb.
+    # and via= targets install over their own adb; the APK reaches a via= host over scp, or through R2 with files=xfer.
     apk="${1:?ad: install needs an APK}"; shift; fresh=""
     for x in "$@"; do case "$x" in --fresh) fresh=1 ;; *) die "install: unknown option $x" ;; esac; done
     [ -f "$apk" ] || die "install: no such file: $apk"
