@@ -94,9 +94,10 @@ for d in phone 10.0.0.1:5555; do
 done
 check "a second route to the same phone is refused too" '! "$AD" -s phone-usb install "$T/a.apk" --fresh 2>/dev/null && ! wiped'
 for c in "am force-stop a; pm clear com.x" "am force-stop a;pm clear com.x" "true&&pm clear com.x" "(pm clear com.x)" \
-  "sh -c 'pm clear com.x'" "/system/bin/pm clear com.x" "cmd package uninstall com.x" "pm uninstall --user 0 com.x"; do
+  "sh -c 'pm clear com.x'" "/system/bin/pm clear com.x" "cmd package uninstall com.x" "pm uninstall --user 0 com.x" 'pm "clear" com.x'; do
   check "refused on the phone: $c" '! "$AD" -s phone shell "$c" 2>/dev/null && ! wiped'
 done
+check "refused on the phone: adb uninstall behind other words" '! "$AD" -s phone adb wait-for-device uninstall com.x 2>/dev/null && ! "$AD" -s phone adb -d uninstall com.x 2>/dev/null && ! wiped'
 check "ad perm takes only grant and revoke" '! "$AD" -s phone perm com.x clear "" 2>/dev/null && ! wiped'
 check "a line that only names the word is allowed" '"$AD" -s phone shell "echo uninstall | cat" >/dev/null'
 check "clear works on an emulator" '"$AD" -s emul clear com.x && wiped'

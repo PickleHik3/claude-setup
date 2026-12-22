@@ -558,7 +558,9 @@ may_wipe() { # <what>
   die "$1 wipes the app's data, and ${TARGET:-$S} is not an emulator. Install without --fresh to keep it, and check a first run on an emulator"
 }
 wipes() { # a raw adb or shell command line that would, also inside sh -c '...' or after ; and &&
-  [ "${1:-}" = uninstall ] || [[ "$*" =~ (^|[^A-Za-z0-9_.-])(pm|package)[[:space:]]+(clear|uninstall)([^A-Za-z0-9_-]|$) ]]
+  local w line="$*"; line="${line//[\"\'\\]/}"
+  for w in "$@"; do case "$w" in -*|wait-for-*) ;; uninstall) return 0 ;; *) break ;; esac; done   # adb's own, past its options
+  [[ "$line" =~ (^|[^A-Za-z0-9_.-])(pm|package)[[:space:]]+(clear|uninstall)([^A-Za-z0-9_-]|$) ]]
 }
 rscp() { scp -q "${SSH_OPTS[@]}" "$@"; }
 a() {
