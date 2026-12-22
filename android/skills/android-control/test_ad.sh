@@ -161,4 +161,6 @@ check "another app on the reader's port is not believed" 'READER=fake r tap Read
 check "nor when there is no token to compare with" 'for l in 1,2 3,4 5,6; do rm -f "$tmpd/ad-reader.token"; FAKE=$l READER=fake AD_READER= XDG_CACHE_HOME="$T/cache" "$AD" -s emul tap Ready; done; ! grep -q "input tap 500 900" "$T/calls" && grep -q "input tap 10 20" "$T/calls"'
 check "tap with an empty text taps nothing" '! READER=real r tap "" 2>/dev/null && ! grep -q "input tap [0-9]" "$T/calls"'
 check "ui without the reader ends one that is running" '"$AD" -s emul ui >/dev/null; echo "tok proof" >"$tmpd/ad-reader.token"; "$AD" -s emul ui >/dev/null && grep -q "nc quit" "$T/calls" && [ ! -e "$tmpd/ad-reader.token" ]'
+check "tap works without the Android SDK" 'ANDROID_SDK_ROOT=/none XDG_CACHE_HOME="$T/none" AD_READER= "$AD" -s emul tap Ready 2>"$T/err" && [ ! -s "$T/err" ] && grep -q "input tap 10 20" "$T/calls"'
+check "files a root adb left do not stop a tap" 'cp "$T/cache/ad/$jar" "$tmpd/ad-$jar"; for f in log token; do rm -f "$tmpd/ad-reader.$f"; echo x >"$tmpd/ad-reader.$f"; chmod 000 "$tmpd/ad-reader.$f"; done; XDG_CACHE_HOME="$T/cache" AD_READER= "$AD" -s emul tap Ready 2>/dev/null && grep -q "input tap 10 20" "$T/calls"'
 exit $fail

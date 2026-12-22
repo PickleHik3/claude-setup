@@ -20,6 +20,7 @@ import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.security.SecureRandom;
 import java.util.Arrays;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -131,6 +132,8 @@ public final class Reader {
         if (reply == null || ask[0].equals("quit")) System.exit(0);
     }
 
+    static final long QUIET_MS = 300;
+
     /** How long a screen with no readable window, or a match that keeps moving, is given at least. */
     static final long SETTLE_MS = 2000;
 
@@ -183,7 +186,17 @@ public final class Reader {
         return value == null ? "" : value.toString();
     }
 
+    /**
+     * The window as XML, once it is still: a dump right after a tap would show the screen before it.
+     * The first pause is for the tap's own effect to begin; then up to 2 s for the events to stop.
+     */
     static String dump() {
+        SystemClock.sleep(QUIET_MS);
+        try {
+            ui.waitForIdle(QUIET_MS, SETTLE_MS);
+        } catch (TimeoutException e) {
+            // Something on it never rests: as it is, then.
+        }
         AccessibilityNodeInfo root = root();
         for (long t = 0; root == null && t < SETTLE_MS; t += 80) {
             SystemClock.sleep(80);

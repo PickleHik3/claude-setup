@@ -99,8 +99,9 @@ a picture costs far more to read.
 
 - `$A top` names the focused activity; `$A find "Sign in"` the matching nodes; `$A ui` the whole tree
   (text, desc, id, flags, centre `@x,y`).
-- `ui`, `wait` and `tap TEXT` keep a small reader on the device for 15 s. Run `$A reader-stop` before a raw
-  `uiautomator` command or an instrumentation test, which cannot connect beside it; `AD_READER=0` turns it off.
+- Whatever reads the screen by text (`ui`, `find`, `wait`, `tap TEXT`, `zoom`…) keeps a small reader on the
+  device for 15 s. Run `$A reader-stop` before a raw `uiautomator` command or an instrumentation test, which
+  cannot connect beside it; `AD_READER=0` turns it off.
 - `$A shot out.png` is the full screen. A reader shrinks it, which hides 1-2 px defects.
 - `$A zoom "Sign in" out.png` crops one element (text, id or `X1,Y1,X2,Y2`; `--all` for every match)
   and enlarges it so each device pixel shows: this is how you see clipping and misalignment.

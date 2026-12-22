@@ -692,22 +692,24 @@ dex_jar() { # <File.java>: prints the path of its dex jar, built once per versio
 # alone: while it is connected Android tells every app that accessibility is on, and uiautomator and
 # instrumentation tests cannot connect (READER_QUIT ends it at once; ui_xml and `ad reader-stop` do).
 # Fails when there is no reader; 3 when the "then" command may have run, so it must not run twice.
-READER_QUIT='[ ! -s /data/local/tmp/ad-reader.token ] || { read -r t p </data/local/tmp/ad-reader.token; echo "$t quit" | toybox nc -q 2 127.0.0.1 27183 >/dev/null 2>&1; rm -f /data/local/tmp/ad-reader.token; sleep 0.2; };'
+READER_QUIT='[ ! -s /data/local/tmp/ad-reader.token ] || [ ! -r /data/local/tmp/ad-reader.token ] || { read -r t p </data/local/tmp/ad-reader.token; echo "$t quit" | toybox nc -q 2 127.0.0.1 27183 >/dev/null 2>&1; rm -f /data/local/tmp/ad-reader.token; sleep 0.2; };'
 reader() { # <request> [then: a device command run with $1 $2 = the reply's words]
   [ "${AD_READER:-1}" != 0 ] && [[ "$1" != *$'\n'* ]] || return 1
   local jar dev out try rc
-  jar="$(dex_jar Reader.java 2>/dev/null)" || return 1   # no SDK here: uiautomator does it
+  jar="$(AD_LOG_FILE=off; dex_jar Reader.java 2>/dev/null)" || return 1   # no SDK here: uiautomator does it
   dev="ad-$(basename "$jar")"
   for try in 1 2; do
     rc=0
     # print is the shell's own: printf is a program there, and a big dump does not fit its arguments.
     out="$(printf '%s\n' "$1" | sh_ 'cd /data/local/tmp && IFS= read -r req
-      ask() { p=; [ -s ad-reader.token ] && read -r t p <ad-reader.token; [ -n "$p" ] || return 1
+      ask() { p=; [ -s ad-reader.token ] && [ -r ad-reader.token ] && read -r t p <ad-reader.token; [ -n "$p" ] || return 1
         out=$(print -r -- "$t $req" | toybox nc -q 30 127.0.0.1 27183 2>/dev/null)
         case "$out" in "$p ok"*) out=${out#"$p ok"} ;; *) return 1 ;; esac; }
       ask || {
         [ -f '"$dev"' ] || { echo nojar; exit; }
-        umask 077; : >ad-reader.log
+        # Files left by a root adb cannot be written here, but they can be removed.
+        [ -r ad-reader.token ] || rm -f ad-reader.token; rm -f ad-reader.log
+        umask 077; true >ad-reader.log || { echo failed; exit; }
         (CLASSPATH=/data/local/tmp/'"$dev"' setsid app_process / Reader 27183 15000 ad-reader.token >ad-reader.log 2>&1 </dev/null &)
         i=0; while [ $i -lt 60 ] && ! [ -s ad-reader.log ]; do sleep 0.05; i=$((i+1)); done
         ask || { echo failed; exit; }; }
