@@ -17,6 +17,8 @@ Touch nothing another session owns.
    and ask whether to commit them there or move them to a WIP branch in a worktree.
 2. **Background work.** Stop any background command, log capture, monitor loop or emulator this
    session started. Release anything it leased or locked, and leave what another session started.
+   Then, where it is installed, run `gradle-orphans --kill`: it stops Gradle test workers whose
+   daemon is gone. No session can own one of those, so this is safe while others build.
 3. **Unpushed commits.** List them per branch; push only if the user says so.
 4. **Handoffs.** For each thread still open (a WIP branch, an unmerged branch, an investigation
    with no branch yet), write `handoff-<slug>.md` in this project's memory folder

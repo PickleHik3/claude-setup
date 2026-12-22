@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""List, and with --kill stop, Gradle test workers whose daemon is gone.
+
+  gradle-orphans [--kill] [--under DIR] [--min-age SECONDS]
+
+A worker ("Gradle Test Executor N", "Gradle Worker Daemon N") is a child of the Gradle daemon that
+started it. When that daemon dies the worker is handed to init or systemd: its build is over, nothing
+reads its results, and no session can own it. Normally it exits by itself; one that hangs keeps its
+memory until someone stops it. Only such workers are touched, never a daemon or a worker that still
+has one. Workers younger than --min-age (120 s) are left to exit by themselves. --under keeps to
+workers started in DIR. Linux only: without /proc it does nothing.
+"""
+import argparse
+import os
+import re
+import signal
+import sys
+import time
+
+WORKER = re.compile(r"^Gradle (Test Executor|Worker Daemon) \d+$")
+
+
+def stat(pid):
+    """(comm, parent pid, start time in ticks) of a process."""
+    with open(f"/proc/{pid}/stat") as f:
+        head, tail = f.read().rsplit(")", 1)
+    fields = tail.split()
+    return head.split("(", 1)[1], int(fields[1]), int(fields[19])
+
+
+def orphan(pid):
+    """(start ticks, name, cwd) when pid is a worker of ours whose parent is no java process."""
+    try:
+        if os.stat(f"/proc/{pid}").st_uid != os.getuid():
+            return None
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            args = f.read().decode("utf-8", "replace").split("\0")
+        name = next((a for a in args if WORKER.match(a)), None)
+        if not name or not any(a.endswith("GradleWorkerMain") for a in args):
+            return None
+        _, parent, start = stat(pid)
+        if stat(parent)[0] == "java":
+            return None
+        return start, name, os.readlink(f"/proc/{pid}/cwd")
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--kill", action="store_true")
+    ap.add_argument("--under", metavar="DIR")
+    ap.add_argument("--min-age", type=float, default=120, metavar="SECONDS")
+    o = ap.parse_args()
+    if not os.path.exists("/proc/self/stat"):
+        return 0
+    with open("/proc/uptime") as f:
+        up = float(f.read().split()[0])
+    tick = os.sysconf("SC_CLK_TCK")
+    under = os.path.realpath(o.under) if o.under else None
+    found = {}
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        w = orphan(pid)
+        if not w or up - w[0] / tick < o.min_age:
+            continue
+        if under and not (w[2] + "/").startswith(under.rstrip("/") + "/"):
+            continue
+        found[pid] = w
+        print(f"{'stop' if o.kill else 'orphan'} {pid} {w[1]}, {int((up - w[0] / tick) / 60)} min old, {w[2]}")
+    if not found:
+        print("no orphaned Gradle workers")
+        return 0
+    if not o.kill:
+        print("(--kill stops them)")
+        return 0
+
+    def left():  # the same process, by start time: a reused pid is someone else's
+        return [p for p, w in found.items() if orphan(p) == w]
+
+    for sig, wait in ((signal.SIGTERM, 5), (signal.SIGKILL, 2)):
+        for p in left():
+            try:
+                os.kill(int(p), sig)
+            except OSError:
+                pass
+        end = time.time() + wait
+        while left() and time.time() < end:
+            time.sleep(0.1)
+    for p in left():
+        print(f"still running: {p}", file=sys.stderr)
+    return 1 if left() else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -5,7 +5,8 @@ GS="$PWD/gradle-slot"
 T="$(mktemp -d)"
 trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$T"' EXIT
 export GRADLE_SLOTS_DIR="$T/locks" GRADLE_SLOT_POLL=0.3 HOME="$T/home"
-unset GRADLE_SLOT_HELD GRADLE_SLOTS GRADLE_SLOT_LABEL
+unset GRADLE_SLOT_HELD GRADLE_SLOTS GRADLE_SLOT_LABEL GRADLE_SLOT_CAP GRADLE_SLOT_WORKERS GRADLE_SLOT_LOG \
+  GRADLE_USER_HOME XDG_STATE_HOME
 mkdir -p "$T/proj/sub" "$T/home"
 cat > "$T/proj/gradlew" <<'EOS'
 #!/bin/sh
@@ -107,9 +108,56 @@ waitfor "$T/locks/slot-1.owner" holder
 "$GS" --label late late 2> "$T/late.err" & pl=$!
 waitfor "$T/late.err" "waiting for a Gradle slot"
 echo 2 > "$HOME/.config/gradle-slots/slots"
-waitfor "$FAKE_LOG" "|late"
-check "raised count reaches a waiting build" 'grep -q "|late" "$FAKE_LOG" && kill -0 $ph 2>/dev/null'
+waitfor "$FAKE_LOG" "late$"
+check "raised count reaches a waiting build" 'grep -q "late$" "$FAKE_LOG" && kill -0 $ph 2>/dev/null'
 wait $pl; kill $ph 2>/dev/null; wait $ph 2>/dev/null
+
+# The worker cap. The project's own limit is 12, as in termux-launcher.
+echo "org.gradle.workers.max=12" > "$T/proj/gradle.properties"
+export GRADLE_SLOTS=3
+rm -rf "$T/locks"; : > "$FAKE_LOG"
+"$GS" alone
+check "a build alone keeps the project's limit" '[ "$(tail -1 $FAKE_LOG)" = "$T/proj|alone" ]'
+FAKE_SLEEP=60 FAKE_PIDFILE="$T/fakepid" "$GS" --label holder hold & ph=$!
+waitfor "$T/locks/slot-1.owner" holder
+last() { tail -1 "$FAKE_LOG" | cut -d"|" -f2; }
+"$GS" busy 2> "$T/cap.err"
+check "beside another build: 4 workers, and it says so" '[ "$(last)" = "--max-workers=4 busy" ] && grep -q "max-workers=4" "$T/cap.err"'
+"$GS" --slots 2 suite 2>/dev/null
+check "two slots: 8 workers" '[ "$(last)" = "--max-workers=8 suite" ]'
+"$GS" own --max-workers=9 2>/dev/null
+check "a build's own --max-workers stays" '[ "$(last)" = "own --max-workers=9" ]'
+GRADLE_SLOT_WORKERS=0 "$GS" off 2>/dev/null
+check "0 turns the cap off" '[ "$(last)" = off ]'
+GRADLE_SLOT_WORKERS=12 "$GS" high 2>/dev/null
+check "the cap never raises the project's limit" '[ "$(last)" = high ]'
+echo 3 > "$HOME/.config/gradle-slots/workers"
+"$GS" conf 2>/dev/null
+check "workers per slot from the config file" '[ "$(last)" = "--max-workers=3 conf" ]'
+rm "$HOME/.config/gradle-slots/workers"
+"$GS" --run -- "$GS" inner 2>/dev/null
+check "a build nested in --run gets the cap" '[ "$(last)" = "--max-workers=4 inner" ]'
+check "and the --run job's log line shows it" '[ "$(tail -1 "$HOME/.local/state/gradle-slots/jobs.tsv" | cut -f3,7 | tr "\t" " ")" = "run:gradle-slot 4" ]'
+
+# The job log.
+J="$HOME/.local/state/gradle-slots/jobs.tsv"
+row() { tail -1 "$J" | cut -f"$1"; }
+FAKE_RC=3 FAKE_SLEEP=1 "$GS" --label lab :app:testDebugUnitTest --tests 'a.B*' --tests=c.D -Psecret=hunter2 -P other=hunter3 2>/dev/null
+check "log: label, tasks and filter count" '[ "$(row 2)" = lab ] && [ "$(row 3)" = ":app:testDebugUnitTest (tests:2)" ]'
+check "log: no option values" '! grep -q hunter "$J"'
+check "help is the header and nothing else" '"$GS" --help | tail -1 | grep -q "docs/gradle-slots.md"'
+check "log: slots, others, workers, result" '[ "$(row 4,5,6,7,12 | tr "\t" " ")" = "1 3 1 4 3" ]'
+check "log: held time" '[ "$(row 9)" -ge 1 ]'
+"$GS" --project-prop k=hunter4 --warning-mode all --some-new-option k=hunter5 build 2>/dev/null
+check "log: no value of a long option or an unknown one" '[ "$(row 3)" = build ] && ! grep -q hunter "$J"'
+check "log: header once, every row 12 fields" '[ "$(grep -c ^start "$J")" = 1 ] && [ "$(awk -F"\t" "NF!=12" "$J" | wc -l)" = 0 ]'
+GRADLE_SLOTS=1 "$GS" --label quitter q 2>/dev/null & pq=$!
+waitfor "$T/locks/wait-$pq" pid; sleep 1.2
+kill -TERM "$pq"; wait "$pq"
+check "log: a job that left the queue" '[ "$(row 2)" = quitter ] && [ "$(row 12)" = queued ] && [ "$(row 8)" -ge 1 ]'
+n=$(wc -l < "$J"); GRADLE_SLOT_LOG=/proc/nope/x "$GS" nolog 2>/dev/null; rc=$?
+check "an unwritable log does not fail the build" '[ $rc = 0 ] && [ "$(wc -l < "$J")" = "$n" ]'
+kill "$(cat "$T/fakepid")" 2>/dev/null; wait "$ph" 2>/dev/null
 
 [ $fail = 0 ] && echo "all passed"
 exit $fail
