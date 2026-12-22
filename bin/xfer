@@ -9,6 +9,7 @@
 #   xfer ls [PREFIX]             list what is in the bucket (size, time, key)
 #   xfer rm KEY...               delete
 #   xfer url KEY [EXPIRY]        signed download link for curl on a device without xfer (default 1h, max 7d)
+#   xfer url KEY [EXPIRY] --put  signed upload link: that device runs `curl -T FILE LINK` and needs no keys
 #   xfer setup                   ask for the R2 keys and write the config (run once, in a terminal)
 #   xfer push SSH_HOST...        copy this script and its config to other devices (Linux, WSL, Termux)
 #
@@ -18,7 +19,7 @@ set -euo pipefail
 
 CONF="${XFER_CONFIG:-$HOME/.config/xfer/rclone.conf}"
 die() { printf 'xfer: %b\n' "$*" >&2; exit 1; }
-usage() { sed -n '6,13p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '6,14p' "$0" | sed 's/^# \{0,1\}//'; }
 
 rc() {
   command -v rclone >/dev/null || die "rclone is not installed (pacman -S rclone, pkg install rclone)"
@@ -34,6 +35,42 @@ checkkey() { # no empty key, no leading or doubled slash, no . or .. segment: ea
 }
 # True when KEY is a single object rather than a folder (prefix).
 isfile() { rc lsf "xfer:$1" --max-depth 1 2>/dev/null | grep -qxF -- "$(basename "$1")"; }
+
+# rclone signs download links only, so an upload link is signed here (AWS Signature V4, query form).
+# The keys are read from the config by python, never put on a command line.
+signed_put() { # <key> <expiry: 30m, 1h, 7d>
+  command -v python3 >/dev/null || die "url --put needs python3"
+  [ -f "$CONF" ] || die "no config at $CONF: run 'xfer setup' first"
+  python3 -I - "$CONF" "$1" "$2" <<'PY'
+import configparser, datetime, hashlib, hmac, re, sys, urllib.parse as u
+conf, key, exp = sys.argv[1:]
+m = re.fullmatch(r"(\d+)([smhd])", exp)
+secs = int(m[1]) * {"s": 1, "m": 60, "h": 3600, "d": 86400}[m[2]] if m else 0
+if not 0 < secs <= 604800:
+    sys.exit(f"xfer: '{exp}' is not an expiry (30m, 1h, at most 7d)")
+c = configparser.ConfigParser(interpolation=None)
+c.read(conf)
+try:
+    r2, bucket = c["r2"], c["xfer"]["remote"].split(":", 1)[1]
+    host, region = u.urlsplit(r2["endpoint"]).netloc, r2.get("region", "auto")
+    access, secret = r2["access_key_id"], r2["secret_access_key"]
+except (KeyError, IndexError):
+    sys.exit(f"xfer: {conf} has no R2 keys (xfer setup)")
+now = datetime.datetime.now(datetime.timezone.utc)
+stamp, day = now.strftime("%Y%m%dT%H%M%SZ"), now.strftime("%Y%m%d")
+scope = f"{day}/{region}/s3/aws4_request"
+path = "/" + u.quote(f"{bucket}/{key}", safe="/-_.~")
+query = "&".join(f"{k}={u.quote(v, safe='-_.~')}" for k, v in sorted({
+    "X-Amz-Algorithm": "AWS4-HMAC-SHA256", "X-Amz-Credential": f"{access}/{scope}",
+    "X-Amz-Date": stamp, "X-Amz-Expires": str(secs), "X-Amz-SignedHeaders": "host"}.items()))
+request = f"PUT\n{path}\n{query}\nhost:{host}\n\nhost\nUNSIGNED-PAYLOAD"
+sign = ("AWS4" + secret).encode()
+for part in (day, region, "s3", "aws4_request",
+             f"AWS4-HMAC-SHA256\n{stamp}\n{scope}\n{hashlib.sha256(request.encode()).hexdigest()}"):
+    sign = hmac.new(sign, part.encode(), hashlib.sha256).digest()
+print(f"https://{host}{path}?{query}&X-Amz-Signature={sign.hex()}")
+PY
+}
 
 cmd="${1:-help}"; shift || true
 case "$cmd" in
@@ -75,7 +112,11 @@ case "$cmd" in
     for k in "$@"; do
       if isfile "$k"; then rc deletefile "xfer:$k"; else rc purge "xfer:$k"; fi
     done ;;
-  url)  checkkey "${1:-}"; rc link "xfer:$1" --expire "${2:-1h}" ;;
+  url)
+    put=""; args=()
+    for x in "$@"; do case "$x" in --put) put=1 ;; *) args+=("$x") ;; esac; done
+    k="${args[0]:-}"; exp="${args[1]:-1h}"; checkkey "$k"
+    if [ -z "$put" ]; then rc link "xfer:$k" --expire "$exp"; else signed_put "$k" "$exp"; fi ;;
   setup)
     command -v rclone >/dev/null || die "rclone is not installed (pacman -S rclone, pkg install rclone)"
     [ -t 0 ] || die "setup asks for secrets: run it in a terminal"

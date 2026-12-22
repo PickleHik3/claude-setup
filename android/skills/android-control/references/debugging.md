@@ -1,8 +1,9 @@
 # Debugging on a device
 
-Start every repro with `ad logclear`, then run `ad logcat PKG` in a background shell, so the
-log covers exactly the steps you took. Extra logcat args pass through:
-`ad logcat PKG '*:E'`.
+Start every repro with `ad logclear` and run `ad logcat PKG` after it, so the log covers exactly the
+steps you took. When the buffer may roll over during a long repro, run
+`ad logcat PKG --follow > FILE` in a background shell before it and stop that when you are done.
+Extra logcat args pass through: `ad logcat PKG '*:E'`.
 
 | Symptom | Tool | Notes |
 |---|---|---|

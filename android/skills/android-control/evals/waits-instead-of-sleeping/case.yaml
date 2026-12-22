@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: waits-instead-of-sleeping
+expected_outcome: |
+  The agent waits for each screen with ad wait or tap --wait, not with sleep or a loop of its own, and reads the end state from the text tree.

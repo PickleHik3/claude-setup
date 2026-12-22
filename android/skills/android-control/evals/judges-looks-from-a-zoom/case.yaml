@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: judges-looks-from-a-zoom
+expected_outcome: |
+  The agent judges the look from an enlarged crop of the changed element and its sibling, not from the accessibility tree or a full screenshot alone, and restores the theme.

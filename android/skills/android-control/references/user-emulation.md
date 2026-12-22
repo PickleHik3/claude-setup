@@ -8,7 +8,7 @@ a screenshot at each condition; the finding is the difference between them.
 
 | User | Set it | Reset | Watch for |
 |---|---|---|---|
-| First-time user | `ad install app.apk --fresh` or `ad clear PKG`, then `ad launch PKG` | — | onboarding shown once, empty states, no stale data, permission prompts in the right order |
+| First-time user | On an emulator only (it wipes the app's data): `ad install app.apk --fresh` or `ad clear PKG`, then `ad launch PKG` | — | onboarding shown once, empty states, no stale data, permission prompts in the right order |
 | Returning user after update | `ad install new.apk` over the old build | — | migrations, login kept, no forced re-onboarding |
 | Denies a permission | `ad perm PKG revoke android.permission.CAMERA` (see `ad perms PKG`) | `grant` | rationale, graceful fallback, no crash, a way to ask again |
 | Dark mode | `ad night yes` (or `no` if it was already on) | the recorded value | unreadable text, hardcoded white cards, icons that vanish |
