@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# ad tests with a fake adb, xfer and curl: no device, no network. The fake phone is "phone" (drop=,
+# reached over Tailscale) and "phone-usb" (the same phone, no drop=); "testdev" has wipe=ok.
+cd "$(dirname "$0")" || exit 1
+AD="$PWD/ad"
+T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+mkdir -p "$T/bin" "$T/r2" "$T/leases"
+cat >"$T/targets" <<EOS
+phone     10.0.0.1:5555 drop=phone-termux
+phone-usb 10.0.0.2:5555
+testdev   10.0.0.3:5555 wipe=ok
+emul      10.0.0.4:5555
+EOS
+# The device's /sdcard and /data are folders under $T/dev; other shell lines run in bash with a fake
+# curl, screencap, logcat and uiautomator.
+mkdir -p "$T/dev/sdcard" "$T/dev/data/local/tmp" "$T/far"
+cat >"$T/bin/adb" <<'EOS'
+#!/usr/bin/env bash
+map() { sed -E "s#(^|[ >])/(sdcard|data)/#\\1$T/dev/\\2/#g; s#f=/data/#f=$T/dev/data/#g" <<<"$1"; }
+[ "$1" = devices ] && { echo "List of devices"; for i in 1 2 3 4; do echo "10.0.0.$i:5555 device"; done; exit; }
+[ "$1" = -s ] && { dev="$2"; shift 2; }
+echo "$dev $*" >>"$T/calls"
+case "$1" in
+  shell) shift
+    case "$*" in
+      *getprop*qemu*) [ "$dev" = 10.0.0.4:5555 ] && echo 1; echo ;;
+      pidof*) [ -n "${PIDOF:-}" ] && echo 42 ;;
+      *uninstall*|"pm "*|"am "*|"input "*) : ;;
+      *) PATH="$T/far:$PATH" bash -c "$(map "$*")" ;;
+    esac ;;
+  exec-out) shift; PATH="$T/far:$PATH" bash -c "$(map "$*")" ;;
+  pull) cp "$(map "$2")" "$3" ;;
+  push) cp "$2" "$(map "$3")" ;;
+  logcat) printf 'one\ntwo com.x\nthree\n' ;;
+esac
+EOS
+cat >"$T/far/curl" <<'EOS'
+#!/usr/bin/env bash
+echo "far-curl $*" >>"$T/calls"
+[ -z "${CURL_FAILS:-}" ] || exit 22
+key="$(sed -n 's/^url = "...:\(.*\)"$/\1/p')"; mkdir -p "$(dirname "$T/r2/$key")"
+while [ $# -gt 0 ]; do case "$1" in -T) cp "$2" "$T/r2/$key" ;; -o) cp "$T/r2/$key" "$2" ;; esac; shift; done
+EOS
+cat >"$T/far/screencap" <<'EOS'
+#!/usr/bin/env bash
+head -c 900000 /dev/zero
+EOS
+cat >"$T/far/logcat" <<'EOS'
+#!/usr/bin/env bash
+printf 'one\ntwo com.x\nthree\n'
+EOS
+cat >"$T/far/uiautomator" <<'EOS'
+#!/usr/bin/env bash
+n=$(($(cat "$T/dumps" 2>/dev/null || echo 0) + 1)); echo $n >"$T/dumps"; t=
+[ $n -lt "${APPEARS:-1}" ] || t='<node text="Ready" bounds="[0,0][20,40]" clickable="true"/>'
+echo "<hierarchy><node text=\"\" bounds=\"[0,0][9,9]\">$t</node></hierarchy>" >"$T/dev/sdcard/ad-ui.xml"
+EOS
+cat >"$T/bin/xfer" <<'EOS'
+#!/usr/bin/env bash
+echo "xfer $*" >>"$T/calls"
+case "$1" in
+  url) [ "${4:-}" = --put ] && echo "put:$2" || echo "get:$2" ;;
+  put) mkdir -p "$(dirname "$T/r2/$4")"; cp "$2" "$T/r2/$4" ;;
+  get) mv "$T/r2/$2" "$3" ;;
+  rm)  rm -f "$T/r2/$2" ;;
+esac
+EOS
+chmod +x "$T"/bin/* "$T"/far/*
+export T PATH="$T/bin:$PATH" AD_TARGETS="$T/targets" AD_LEASES="$T/leases" AD_LOG=off AD_OWNER=test
+for d in phone phone-usb testdev emul 10.0.0.1:5555; do "$AD" -s $d lease acquire t >/dev/null || echo "no lease on $d"; done
+fail=0
+check() { : >"$T/calls"; rm -f "$T/dumps"; if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; sed 's/^/       /' "$T/calls"; fail=1; fi; }
+wiped() { grep -qE 'uninstall|pm clear' "$T/calls"; }
+: >"$T/a.apk"; head -c 900000 /dev/urandom >"$T/big"; head -c 900 /dev/urandom >"$T/small"
+
+for d in phone phone-usb 10.0.0.1:5555; do
+  check "install --fresh is refused on $d" '! "$AD" -s '$d' install "$T/a.apk" --fresh 2>/dev/null && ! wiped'
+  check "clear is refused on $d" '! "$AD" -s '$d' clear com.other 2>/dev/null && ! wiped'
+  check "raw uninstall is refused on $d" '! "$AD" -s '$d' adb uninstall com.x 2>/dev/null && ! wiped'
+  check "pm clear inside a longer shell line is refused on $d" '! "$AD" -s '$d' shell "am force-stop a; pm clear com.x" 2>/dev/null && ! wiped'
+done
+check "clear works on an emulator" '"$AD" -s emul clear com.x && wiped'
+check "clear works on a wipe=ok device" '"$AD" -s testdev clear com.x && wiped'
+check "an ordinary shell command is not held up" '"$AD" -s phone shell am start x && ! grep -q getprop "$T/calls"'
+
+cp "$T/big" "$T/dev/sdcard/v.mp4"; cp "$T/small" "$T/dev/sdcard/s.txt"
+check "a large pull from the phone goes through R2" '"$AD" -s phone adb pull /sdcard/v.mp4 "$T/v" >/dev/null && cmp -s "$T/big" "$T/v" && grep -q "xfer get" "$T/calls" && ! grep -q " pull " "$T/calls"'
+check "a small pull goes straight over adb" '"$AD" -s phone adb pull /sdcard/s.txt "$T/s" >/dev/null && cmp -s "$T/small" "$T/s" && ! grep -q "xfer get" "$T/calls"'
+check "a large pull over USB does not use R2" '"$AD" -s phone-usb adb pull /sdcard/v.mp4 "$T/v2" >/dev/null && cmp -s "$T/big" "$T/v2" && ! grep -q xfer "$T/calls"'
+check "a large push to the phone goes through R2" '"$AD" -s phone adb push "$T/big" /sdcard/p.bin >/dev/null && cmp -s "$T/big" "$T/dev/sdcard/p.bin" && ! grep -q " push " "$T/calls"'
+check "a screenshot of the phone goes through R2 and is cleaned up" '"$AD" -s phone shot "$T/shot.png" >/dev/null && [ "$(stat -c %s "$T/shot.png")" = 900000 ] && grep -q "xfer get" "$T/calls" && [ -z "$(ls "$T/dev/data/local/tmp")" ]'
+check "a failed upload falls back to the bytes themselves" 'CURL_FAILS=1 "$AD" -s phone adb pull /sdcard/v.mp4 "$T/v3" >/dev/null && cmp -s "$T/big" "$T/v3"'
+check "a missing file is an error, not an empty one" '! "$AD" -s phone adb pull /sdcard/none "$T/none" 2>/dev/null && [ ! -s "$T/none" ]'
+check "the upload link is never on a command line" '"$AD" -s phone adb pull /sdcard/v.mp4 "$T/v4" >/dev/null && ! grep "far-curl" "$T/calls" | grep -q "put:"'
+check "nothing is left in R2" '[ -z "$(find "$T/r2" -type f)" ]'
+
+check "logcat prints what is there and ends" '[ "$(timeout 5 "$AD" -s emul logcat)" = "$(printf "one\ntwo com.x\nthree")" ]'
+check "logcat of a dead process keeps its lines" '[ "$("$AD" -s emul logcat com.x)" = "two com.x" ]'
+check "logcat of a live process filters by pid" 'PIDOF=1 "$AD" -s emul logcat com.x >/dev/null && grep -q -- "--pid=42" "$T/calls"'
+check "logcat --lines cuts the output, --out keeps it all" '[ "$("$AD" -s phone logcat --lines 1 2>/dev/null)" = three ] && "$AD" -s phone logcat --out "$T/l" >/dev/null && [ "$(wc -l <"$T/l")" = 3 ]'
+
+check "wait returns when the text appears" '[ "$(APPEARS=3 "$AD" -s emul wait Ready 10)" = "'"'Ready' @10,20"'" ]'
+check "wait gives up" '! APPEARS=99 "$AD" -s emul wait Ready 1 2>/dev/null'
+check "wait --gone" '"$AD" -s emul wait Ready 1 --gone >/dev/null; [ $? = 1 ] && APPEARS=99 "$AD" -s emul wait Ready 1 --gone >/dev/null'
+check "tap --wait taps once it appears" 'APPEARS=2 "$AD" -s emul tap Ready --wait 5 && grep -q "input tap 10 20" "$T/calls"'
+exit $fail

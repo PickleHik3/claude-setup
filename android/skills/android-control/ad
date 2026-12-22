@@ -484,7 +484,7 @@ case "$cmd" in help|devices|emu) S="" ;; *) S="$(pick "$TARGET")" ;; esac
 # Looking needs no lease; anything that can change the device does. A getter (night, font, ...
 # with no value) only looks.
 case "$cmd" in
-    help|devices|emu|serial|status|top|ui|find|shot|zoom|record|logcat|crash|pkgs|perms) ;;
+    help|devices|emu|serial|status|top|ui|find|wait|shot|zoom|record|logcat|crash|pkgs|perms) ;;
     night|font|anim|airplane|density|size) [ $# -eq 0 ] || need_lease "$(lease_key "${TARGET:-$S}")" ;;
     locale) [ $# -le 1 ] || need_lease "$(lease_key "${TARGET:-$S}")" ;;
   *) need_lease "$(lease_key "${TARGET:-$S}")" ;;
@@ -508,6 +508,55 @@ r2_put() { # <local file> <path on the host>: copy one file to $VIA through R2
   echo "ad: $VIA has it after $((SECONDS - t0)) s" >&2
 }
 via_r2() { [ "$(target_field "$TARGET" files)" = xfer ]; }
+# A relay-only target: a phone reached over Tailscale (drop=) or a host with files=xfer. The relay
+# carries 11-115 KB/s; R2 costs about 3 s however small the file, so only files past R2_MIN use it.
+R2_MIN=262144
+is_relayed() { if [ -n "$VIA" ]; then via_r2; else [ -n "$(target_field "$TARGET" drop)" ]; fi; }
+# Bring the output of a device command back from a relayed target, in one round trip: the far side (the
+# via= host, or the phone's own shell) saves it, uploads it with a signed link when it is large, and
+# otherwise, or when it has no curl or the upload fails, answers with the bytes themselves. The link
+# goes in on stdin, never on a command line that ps would show.
+far_out() { # <local file> <device command>
+  local key="drops/$TARGET-back-$$-$RANDOM" url="" part="$1.part" how rc=0 dir=/data/local/tmp run="$2" script
+  if [ -n "$VIA" ]; then dir=/tmp; run="$(printf '%q ' "$(rbin "$TARGET")" -s "$S" exec-out "$2")</dev/null"; fi
+  if command -v xfer >/dev/null; then url="$(xfer url "$key" 30m --put 2>/dev/null)" || url=""; fi
+  script="read -r url; f=$dir/ad-back-$$-$RANDOM; { $run; } >\$f || { rm -f \$f; exit 1; }
+    if [ -n \"\$url\" ] && [ \$(stat -c %s \$f) -ge $R2_MIN ] && command -v curl >/dev/null && curl -fsS --max-time 900 -T \$f -K - <<<\"url = \\\"\$url\\\"\" >/dev/null
+    then echo R; else echo D; cat \$f; fi; rm -f \$f"
+  if [ -n "$VIA" ]; then rrun "$VIA" bash -c "$script" <<<"$url" >"$part" || rc=$?; else sh_ "$script" <<<"$url" >"$part" || rc=$?; fi
+  how="$(head -c 1 "$part" 2>/dev/null)"
+  case "$rc$how" in
+    0R) rm -f "$part"; xfer get "$key" "$1" >/dev/null || die "download from R2 failed; it is still there as $key (xfer get $key)" ;;
+    0D) tail -c +3 "$part" >"$1"; rm -f "$part" ;;
+    *)  rm -f "$part"; return 1 ;;
+  esac
+}
+dev_get() { # <file on the device> <local file>
+  if is_relayed; then far_out "$2" "cat $(printf '%q' "$1")"; else a pull "$1" "$2" >/dev/null; fi
+}
+dev_put() { # <local file> <path on a drop= phone>: the way out, for a file past R2_MIN
+  local dst="$2" key url rc=0
+  command -v xfer >/dev/null || die "xfer is not installed here (install.sh links it; then xfer setup)"
+  if [[ "$dst" = */ ]] || sh_ "[ -d $(printf '%q' "$dst") ]" </dev/null; then dst="${dst%/}/$(basename "$1")"; fi
+  key="drops/$TARGET-out-$$-$RANDOM"
+  xfer put "$1" --as "$key" >/dev/null || die "upload to R2 failed (does 'xfer ls' work?)"
+  { url="$(xfer url "$key" 30m)" && sh_ "curl -fsS --max-time 900 -K - -o $(printf '%q' "$dst")" <<<"url = \"$url\""; } || rc=1
+  xfer rm "$key" >/dev/null 2>&1 || true
+  [ $rc = 0 ] && [ "$(sh_ "stat -c %s $(printf '%q' "$dst")" </dev/null | tr -d '\r')" = "$(stat -c %s "$1")" ] || die "$TARGET could not fetch $(basename "$1") from R2"
+  echo "$1 -> $dst (through R2)"
+}
+screenshot() { # <local png>: at full quality, whatever the link
+  if is_relayed; then far_out "$1" "screencap -p" || die "the screenshot did not arrive"; else a exec-out screencap -p >"$1"; fi
+}
+# Wiping an app's data is for emulators: on a phone it takes the user's settings, keys and files with
+# it. Fails closed, whatever name or serial the device was reached by; wipe=ok on a target's line in
+# $TARGETS opts a test device in.
+may_wipe() { # <what>
+  [ "$(target_field "${TARGET:-}" wipe)" = ok ] && return 0
+  [[ "$(sh_ 'getprop ro.boot.qemu; getprop ro.kernel.qemu' </dev/null 2>/dev/null | tr -d '\r')" == *1* ]] && return 0
+  die "$1 wipes the app's data, and ${TARGET:-$S} is not an emulator. Install without --fresh to keep it, and check a first run on an emulator"
+}
+wipes() { [[ " $* " =~ [[:space:]](uninstall|(pm|package)[[:space:]]+clear)[[:space:]] ]]; }   # a raw adb or shell command that would
 rscp() { scp -q "${SSH_OPTS[@]}" "$@"; }
 a() {
   [ -z "$VIA" ] && { adb -s "$S" "$@"; return; }
@@ -601,10 +650,11 @@ pkg_of_apk() {
   "$aapt" dump badging "$1" 2>/dev/null | sed -n "s/^package: name='\([^']*\)'.*/\1/p"
 }
 
-ui_dump() {
-  sh_ uiautomator dump /sdcard/ad-ui.xml >/dev/null 2>&1 || die "uiautomator dump failed (screen animating? retry, or 'ad anim 0')"
-  a exec-out cat /sdcard/ad-ui.xml | python3 "$HERE/ui.py" "$@"
+ui_xml() {
+  sh_ uiautomator dump /sdcard/ad-ui.xml </dev/null >/dev/null 2>&1 || die "uiautomator dump failed (screen animating? retry, or 'ad anim 0')"
+  a exec-out cat /sdcard/ad-ui.xml </dev/null
 }
+ui_dump() { ui_xml | python3 "$HERE/ui.py" "$@"; }
 
 # Text for `input text`, as one single-quoted word for the device shell, so nothing in it is
 # expanded or run there ($, `, ;, #, quotes). `input` itself turns %s into a space.
@@ -634,10 +684,27 @@ gesture() { # <ms> <path>...
   [ $rc = 0 ] && ! grep -q 'Exception' <<<"$out" || die "the gesture was not injected:\n$(tail -4 <<<"$out")"
 }
 
-# "x y" as is; "text" -> center of the first matching node.
+# Read the screen until TEXT is on it (or, with gone, off it); prints the node's "x y". A dump that
+# fails (the screen is animating) counts as "not yet".
+wait_xy() { # <text> <seconds> [gone]
+  local end=$((SECONDS + $2)) xml xy
+  while :; do
+    if xml="$( (ui_xml) 2>/dev/null)" && [ -n "$xml" ]; then
+      xy="$(python3 "$HERE/ui.py" --find "$1" --xy <<<"$xml")" || xy=""
+      if [ -n "${3:-}" ]; then [ -n "$xy" ] || return 0; elif [ -n "$xy" ]; then echo "$xy"; return 0; fi
+    fi
+    [ $SECONDS -lt $end ] || return 1
+    sleep 0.3
+  done
+}
+# "x y" as is; "text" -> center of the first matching node; --wait SECS lets the text appear first.
 resolve_xy() {
-  if [[ "$1" =~ ^[0-9]+$ ]] && [[ "${2:-}" =~ ^[0-9]+$ ]]; then echo "$1 $2"; return; fi
-  local xy; xy="$(ui_dump --find "$1" --xy)"
+  local xy secs="" args=()
+  while [ $# -gt 0 ]; do case "$1" in --wait) secs="${2:?--wait needs seconds}"; shift 2 ;; *) args+=("$1"); shift ;; esac; done
+  set -- "${args[@]}"
+  if [[ "${1:?a text or X Y}" =~ ^[0-9]+$ ]] && [[ "${2:-}" =~ ^[0-9]+$ ]]; then echo "$1 $2"; return; fi
+  if [ -n "$secs" ]; then wait_xy "$1" "$secs" || die "'$1' did not appear within $secs s (run 'ad ui')"; return; fi
+  xy="$(ui_dump --find "$1" --xy)"
   [ -n "$xy" ] || die "no node matching '$1' on screen (run 'ad ui')"
   echo "$xy"
 }
@@ -770,11 +837,16 @@ case "$cmd" in
   top)     sh_ dumpsys window 2>/dev/null | grep -E 'mCurrentFocus|mFocusedApp' | sed 's/^ *//' ;;
   ui)      ui_dump "$@" ;;
   find)    ui_dump --find "$1" ;;
-  shot)    out="${1:-/tmp/ad-$(date +%H%M%S).png}"; mkdir -p "$(dirname "$out")"; a exec-out screencap -p > "$out"; echo "$out" ;;
+  wait)    # ad wait TEXT [SECONDS] [--gone]   (default 10 s; exit 1 when it did not happen)
+    text="${1:?usage: ad wait TEXT [SECONDS] [--gone]}"; shift; secs=10; gone=""
+    for x in "$@"; do case "$x" in --gone) gone=1 ;; *[!0-9]*) die "wait: '$x' is not a number of seconds" ;; *) secs="$x" ;; esac; done
+    xy="$(wait_xy "$text" "$secs" "$gone")" || die "'$text' $([ -n "$gone" ] && echo "was still there" || echo "did not appear") after $secs s (run 'ad ui')"
+    [ -n "$gone" ] && echo "'$text' is gone" || echo "'$text' @${xy/ /,}" ;;
+  shot)    out="${1:-/tmp/ad-$(date +%H%M%S).png}"; mkdir -p "$(dirname "$out")"; screenshot "$out"; echo "$out" ;;
   record)  # ad record SECONDS [out.mp4]  (screenrecord; frame loop where there is no encoder)
     secs="${1:-10}"; out="${2:-/tmp/ad-$(date +%H%M%S).mp4}"; mkdir -p "$(dirname "$out")"
     if sh_ screenrecord --time-limit "$secs" /sdcard/ad-rec.mp4 2>/dev/null; then
-      a pull /sdcard/ad-rec.mp4 "$out" >/dev/null 2>&1 || die "pull of the recording failed"; sh_ rm -f /sdcard/ad-rec.mp4; echo "$out"; exit 0
+      dev_get /sdcard/ad-rec.mp4 "$out" 2>/dev/null || die "pull of the recording failed"; sh_ rm -f /sdcard/ad-rec.mp4; echo "$out"; exit 0
     fi
     d="$(mktemp -d)"; end=$((SECONDS + secs)); n=0
     while [ $SECONDS -lt $end ]; do a exec-out screencap -p > "$d/$(printf %05d $n).png"; n=$((n+1)); done
@@ -788,7 +860,7 @@ case "$cmd" in
     done
     out="${out:-/tmp/ad-zoom-$(date +%H%M%S).png}"; mkdir -p "$(dirname "$out")"
     full="${out%.png}-full.png"
-    a exec-out screencap -p > "$full"
+    screenshot "$full"
     if [[ "$target" =~ ^[0-9]+,[0-9]+,[0-9]+,[0-9]+$ ]]; then boxes="${target//,/ }"
     else boxes="$(ui_dump --find "$target" --bounds)" || die "no node matching '$target' on screen (run 'ad ui')"; fi
     [ "$all" = 1 ] || boxes="$(head -1 <<<"$boxes")"
@@ -843,15 +915,8 @@ case "$cmd" in
     apk="${1:?ad: install needs an APK}"; shift; fresh=""
     for x in "$@"; do case "$x" in --fresh) fresh=1 ;; *) die "install: unknown option $x" ;; esac; done
     [ -f "$apk" ] || die "install: no such file: $apk"
+    [ -z "$fresh" ] || may_wipe "install --fresh"
     alias="$(target_field "$TARGET" drop)"
-    # Uninstalling the carrier (the Termux app the drop goes through) would wipe its ssh server and
-    # keys, and the phone could take no further install until they are set up again by hand.
-    if [ -n "$alias" ] && [ -n "$fresh" ]; then
-      carrier="$(target_field "$TARGET" drop_pkg)"; carrier="${carrier:-com.termux}"
-      apkpkg="$(pkg_of_apk "$apk" 2>/dev/null || true)"
-      [ -n "$apkpkg" ] && [ "$apkpkg" = "$carrier" ] \
-        && die "install --fresh would uninstall $TARGET's $carrier, which carries the install (its ssh server and keys go with it). Update it without --fresh; check its first run on an emulator or a USB device"
-    fi
     if [ -n "$alias" ]; then
       drop_install "$apk" "$alias" "$(target_field "$TARGET" drop_pkg)" "$fresh"
     elif [ -n "${TARGET:-}" ] && [ -z "$VIA" ] && (target_addr "$TARGET") >/dev/null 2>&1; then
@@ -863,12 +928,7 @@ case "$cmd" in
   open)    sh_ am start -W -a android.intent.action.VIEW -d "$1" | grep -E 'Status|Activity|Error' ;;  # deep link
   stop)    sh_ am force-stop "$1" ;;
   kill)    sh_ am kill "$1" ;;      # background process death; app must be in background
-  clear)   # first-run state, keeps the APK; never the Termux app a Tailscale target's installs go through
-    if [ -n "$(target_field "${TARGET:-}" drop)" ]; then
-      carrier="$(target_field "$TARGET" drop_pkg)"
-      [ "$1" = "${carrier:-com.termux}" ] && die "clear $1 would wipe the ssh server and keys that $TARGET's installs go through; check its first run on an emulator or a USB device"
-    fi
-    sh_ pm clear "$1" ;;
+  clear)   may_wipe "clear"; sh_ pm clear "$1" ;;   # first-run state, keeps the APK
   pkgs)    # ad pkgs [FILTER] [--all]
     f=-3; q=""; for x in "$@"; do [ "$x" = "--all" ] && f="" || q="$x"; done
     sh_ pm list packages $f | sed 's/package://' | tr -d '\r' | grep -i -- "$q" || true ;;
@@ -890,12 +950,30 @@ case "$cmd" in
   size)    [ $# -eq 0 ] && { sh_ wm size | tr -d '\r'; exit; }; sh_ wm size "$1" ;;         # 1080x2412 | reset
 
   # --- logs ----------------------------------------------------------------------------
-  logcat)  # ad logcat PKG [extra logcat args]   (pid-filtered)
-    pkg="${1:-}"; shift || true
-    if [ -z "$pkg" ] || [ "$pkg" = "--all" ]; then a logcat -v time "$@"; else
-      p="$(sh_ pidof "$pkg" 2>/dev/null | tr -d '\r')" || true
-      [ -n "$p" ] && a logcat -v time --pid="$p" "$@" || a logcat -v time "$@" | grep -F "$pkg"
-    fi ;;
+  logcat)  # ad logcat [PKG|--all] [--lines N] [--out FILE] [--follow] [logcat args]   (what is in the log now; PKG filters by pid)
+    pkg=""; lines=300; out=""; follow=""; args=()
+    [ $# -eq 0 ] || [[ "$1" = -* && "$1" != --all ]] || { pkg="$1"; shift; }
+    [ "$pkg" != --all ] || pkg=""
+    while [ $# -gt 0 ]; do
+      case "$1" in --lines) lines="${2:?--lines needs a number}"; shift 2 ;; --out) out="${2:?--out needs a file}"; shift 2 ;;
+        --follow) follow=1; shift ;; *) args+=("$1"); shift ;; esac
+    done
+    want="cat"   # no process to filter by (it died, or never ran): keep the lines that name the package
+    if [ -n "$pkg" ]; then
+      p="$(sh_ pidof "$pkg" </dev/null 2>/dev/null | tr -d '\r')" || true
+      if [ -n "$p" ]; then args=(--pid="${p%% *}" "${args[@]}"); else want=named; fi
+    fi
+    named() { grep -F -- "$pkg" || true; }
+    if [ -n "$follow" ]; then a logcat -v time "${args[@]}" | $want; exit; fi
+    log="$(mktemp)"
+    if is_relayed; then   # packed on the device: log text shrinks about tenfold
+      far_out "$log.gz" "logcat -d -v time $(printf '%q ' "${args[@]}")| gzip" || { rm -f "$log"; die "the log did not arrive"; }
+      gunzip -c "$log.gz" | $want >"$log"
+    else a logcat -d -v time "${args[@]}" </dev/null | $want >"$log"; fi
+    n="$(wc -l <"$log")"
+    if [ -n "$out" ]; then mkdir -p "$(dirname "$out")"; cp "$log" "$out"; echo "$out ($n lines)"
+    else tail -n "$lines" "$log"; [ "$n" -le "$lines" ] || echo "ad: the last $lines of $n lines; --out FILE saves them all, --follow streams" >&2; fi
+    rm -f "$log" "$log.gz" ;;
   logclear) a logcat -c ;;
   crash)   a logcat -d -b crash -v time | tail -80 ;;
 
@@ -905,8 +983,17 @@ case "$cmd" in
     printf '%s\n%s\n' "${AD_RUNAS_PRELUDE:-}" "$*" | a shell run-as "$pkg" sh -s ;;
 
   # --- raw -------------------------------------------------------------------------------
-  adb)     a "$@" ;;
-  shell)   sh_ "$@" ;;
+  adb)     # on a relayed phone a large file goes through R2 here too, as it does on a files=xfer host
+    ! wipes "$@" || may_wipe "$*"
+    if [ -z "$VIA" ] && [ $# -eq 3 ] && is_relayed && sh_ 'command -v curl' </dev/null >/dev/null 2>&1; then
+      if [ "$1" = push ] && [ -f "$2" ] && [ "$(stat -c %s "$2")" -ge "$R2_MIN" ]; then dev_put "$2" "$3"; exit; fi
+    fi
+    if [ "${1:-}" = pull ] && { [ $# -eq 2 ] || [ $# -eq 3 ]; } && [ "${2:0:1}" != - ] && is_relayed && sh_ "[ -f $(printf '%q' "$2") ]" </dev/null; then
+      dst="${3:-.}"; [ ! -d "$dst" ] || dst="${dst%/}/$(basename "$2")"
+      dev_get "$2" "$dst"; echo "$2 -> $dst"; exit
+    fi
+    a "$@" ;;
+  shell)   ! wipes "$@" || may_wipe "$*"; sh_ "$@" ;;
 
   help|*)
     sed -n '/^# ad —/,/^set -e/p' "$0" | head -3
@@ -915,5 +1002,6 @@ case "$cmd" in
     echo "  emulator pool: -s emu (writable) and emu2 (read-only, reset on stop); 2 slots, no more"
     echo "  lease acquire --any [--for MIN] [--wait] \"purpose\": lease the first free emulator slot (remote emulator targets first)"
     echo "  remote targets: a via=SSH_ALIAS line runs adb on that host; with start=/stop= it is a remote emulator slot (see targets.example)"
+    echo "  large files to and from a target reached over Tailscale go through R2 by themselves (install, shot, record, logcat, adb pull|push)"
     echo "  Docs: $HERE/SKILL.md" ;;
 esac

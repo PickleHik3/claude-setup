@@ -2,7 +2,10 @@
 # The local emulator needs no entry (`ad -s emu`).
 # A target reached over Tailscale needs drop=SSH_ALIAS, the ssh host of its Termux: `ad install`
 # sends the APK through R2 (xfer) and that Termux fetches it (drop_pkg=PKG names a Termux app other
-# than com.termux).
+# than com.termux). Its large pulls, pushes, screenshots, recordings and logs go through R2 too, with
+# the device's own curl.
+# ad refuses to wipe an app (install --fresh, clear, uninstall) on anything but an emulator. wipe=ok on
+# a line allows it there: only for a test device that holds nothing of yours.
 phone    <tailscale-host-or-ip>:5555 drop=phone-termux
 tablet   <tailscale-host-or-ip>:5555 drop=tablet-termux
 # A remote emulator slot: adb runs on SSH_ALIAS (an ssh host from ~/.ssh/config), and HOST:PORT is
@@ -13,7 +16,7 @@ tablet   <tailscale-host-or-ip>:5555 drop=tablet-termux
 #   start=SCRIPT    boots the emulator; exits 3 and prints the line "already running" when one is
 #                   already running there
 #   stop=SCRIPT     stops it, and must work even when adb cannot reach the emulator
-#   files=xfer      `ad install` and `ad push` send files through R2 instead of scp: set it when only
-#                   the Tailscale relay reaches the host. The host needs curl, not xfer or R2 keys
+#   files=xfer      large files go through R2 instead of scp, both ways (install, push, pull, shot,
+#                   record, logcat): set it when only the Tailscale relay reaches the host. The host needs curl, not xfer or R2 keys
 # The scripts live in that host's home and are run with bash; in them and in adb=, `~/` means that home.
 # remote-emu  127.0.0.1:5555  via=SSH_ALIAS adb=.local/bin/adb start=emu-start.sh stop=emu-stop.sh
