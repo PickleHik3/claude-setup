@@ -10,6 +10,7 @@ phone     10.0.0.1:5555 drop=phone-termux
 phone-usb 10.0.0.2:5555
 testdev   10.0.0.3:5555 wipe=ok
 emul      10.0.0.4:5555
+remote    10.0.0.5:5555 via=farhost files=xfer
 EOS
 # The device's /sdcard and /data are folders under $T/dev; other shell lines run in bash with a fake
 # curl, screencap, logcat and uiautomator.
@@ -17,7 +18,8 @@ mkdir -p "$T/dev/sdcard" "$T/dev/data/local/tmp" "$T/far"
 cat >"$T/bin/adb" <<'EOS'
 #!/usr/bin/env bash
 map() { sed -E "s#(^|[ >])/(sdcard|data)/#\\1$T/dev/\\2/#g; s#f=/data/#f=$T/dev/data/#g" <<<"$1"; }
-[ "$1" = devices ] && { echo "List of devices"; for i in 1 2 3 4; do echo "10.0.0.$i:5555 device"; done; exit; }
+[ "$1" = devices ] && { echo "List of devices"; for i in 1 2 3 4 5; do echo "10.0.0.$i:5555 device"; done; exit; }
+[ "$1" = connect ] && exit
 [ "$1" = -s ] && { dev="$2"; shift 2; }
 echo "$dev $*" >>"$T/calls"
 case "$1" in
@@ -51,6 +53,7 @@ printf 'one\ntwo com.x\nthree\n'
 EOS
 cat >"$T/far/uiautomator" <<'EOS'
 #!/usr/bin/env bash
+[ -z "${NODUMP:-}" ] || exit 0
 n=$(($(cat "$T/dumps" 2>/dev/null || echo 0) + 1)); echo $n >"$T/dumps"; t=
 [ $n -lt "${APPEARS:-1}" ] || t='<node text="Ready" bounds="[0,0][20,40]" clickable="true"/>'
 echo "<hierarchy><node text=\"\" bounds=\"[0,0][9,9]\">$t</node></hierarchy>" >"$T/dev/sdcard/ad-ui.xml"
@@ -65,20 +68,37 @@ case "$1" in
   rm)  rm -f "$T/r2/$2" ;;
 esac
 EOS
+# ssh runs the command here, as the far host would, with that host's curl.
+cat >"$T/bin/ssh" <<'EOS'
+#!/usr/bin/env bash
+while [ $# -gt 0 ]; do case "$1" in -o) shift 2 ;; -*) shift ;; *) break ;; esac; done
+shift; PATH="$T/far:$PATH" exec bash -c "$*"
+EOS
+cat >"$T/far/screenrecord" <<'EOS'
+#!/usr/bin/env bash
+cp "$T/big" "$T/dev/sdcard/ad-rec.mp4"
+EOS
 chmod +x "$T"/bin/* "$T"/far/*
 export T PATH="$T/bin:$PATH" AD_TARGETS="$T/targets" AD_LEASES="$T/leases" AD_LOG=off AD_OWNER=test
-for d in phone phone-usb testdev emul 10.0.0.1:5555; do "$AD" -s $d lease acquire t >/dev/null || echo "no lease on $d"; done
+for d in phone phone-usb testdev emul remote 10.0.0.1:5555; do "$AD" -s $d lease acquire t >/dev/null || echo "no lease on $d"; done
 fail=0
 check() { : >"$T/calls"; rm -f "$T/dumps"; if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; sed 's/^/       /' "$T/calls"; fail=1; fi; }
 wiped() { grep -qE 'uninstall|pm clear' "$T/calls"; }
+echo '<hierarchy><node text="Ready" bounds="[0,0][20,40]"/></hierarchy>' >"$T/ready.xml"
 : >"$T/a.apk"; head -c 900000 /dev/urandom >"$T/big"; head -c 900 /dev/urandom >"$T/small"
 
-for d in phone phone-usb 10.0.0.1:5555; do
+for d in phone 10.0.0.1:5555; do
   check "install --fresh is refused on $d" '! "$AD" -s '$d' install "$T/a.apk" --fresh 2>/dev/null && ! wiped'
   check "clear is refused on $d" '! "$AD" -s '$d' clear com.other 2>/dev/null && ! wiped'
   check "raw uninstall is refused on $d" '! "$AD" -s '$d' adb uninstall com.x 2>/dev/null && ! wiped'
-  check "pm clear inside a longer shell line is refused on $d" '! "$AD" -s '$d' shell "am force-stop a; pm clear com.x" 2>/dev/null && ! wiped'
 done
+check "a second route to the same phone is refused too" '! "$AD" -s phone-usb install "$T/a.apk" --fresh 2>/dev/null && ! wiped'
+for c in "am force-stop a; pm clear com.x" "am force-stop a;pm clear com.x" "true&&pm clear com.x" "(pm clear com.x)" \
+  "sh -c 'pm clear com.x'" "/system/bin/pm clear com.x" "cmd package uninstall com.x" "pm uninstall --user 0 com.x"; do
+  check "refused on the phone: $c" '! "$AD" -s phone shell "$c" 2>/dev/null && ! wiped'
+done
+check "ad perm takes only grant and revoke" '! "$AD" -s phone perm com.x clear "" 2>/dev/null && ! wiped'
+check "a line that only names the word is allowed" '"$AD" -s phone shell "echo uninstall | cat" >/dev/null'
 check "clear works on an emulator" '"$AD" -s emul clear com.x && wiped'
 check "clear works on a wipe=ok device" '"$AD" -s testdev clear com.x && wiped'
 check "an ordinary shell command is not held up" '"$AD" -s phone shell am start x && ! grep -q getprop "$T/calls"'
@@ -88,6 +108,12 @@ check "a large pull from the phone goes through R2" '"$AD" -s phone adb pull /sd
 check "a small pull goes straight over adb" '"$AD" -s phone adb pull /sdcard/s.txt "$T/s" >/dev/null && cmp -s "$T/small" "$T/s" && ! grep -q "xfer get" "$T/calls"'
 check "a large pull over USB does not use R2" '"$AD" -s phone-usb adb pull /sdcard/v.mp4 "$T/v2" >/dev/null && cmp -s "$T/big" "$T/v2" && ! grep -q xfer "$T/calls"'
 check "a large push to the phone goes through R2" '"$AD" -s phone adb push "$T/big" /sdcard/p.bin >/dev/null && cmp -s "$T/big" "$T/dev/sdcard/p.bin" && ! grep -q " push " "$T/calls"'
+check "the pushed file keeps its execute bit" 'chmod 755 "$T/big"; "$AD" -s phone adb push "$T/big" /data/local/tmp/tool >/dev/null && [ -x "$T/dev/data/local/tmp/tool" ]; rm -f "$T/dev/data/local/tmp/tool"'
+check "a push that R2 fails goes over adb" 'CURL_FAILS=1 "$AD" -s phone adb push "$T/big" /sdcard/q.bin >/dev/null 2>&1 && cmp -s "$T/big" "$T/dev/sdcard/q.bin" && [ ! -e "$T/dev/sdcard/q.bin.part" ]'
+check "frames of the phone brings its recording through R2" '"$AD" -s phone frames 1 "$T/fr" >/dev/null 2>&1; grep -q "xfer get" "$T/calls" && cmp -s "$T/big" "$T/fr/clip.mp4"'
+check "a large pull from a remote slot goes through R2" '"$AD" -s remote adb pull /sdcard/v.mp4 "$T/v5" >/dev/null && cmp -s "$T/big" "$T/v5" && grep -q "xfer get" "$T/calls"'
+touch "$T/dev/sdcard/locked"; chmod 000 "$T/dev/sdcard/locked"
+check "a failed read on a remote slot is an error" '! "$AD" -s remote adb pull /sdcard/locked "$T/lk" 2>/dev/null && [ ! -e "$T/lk" ]'
 check "a screenshot of the phone goes through R2 and is cleaned up" '"$AD" -s phone shot "$T/shot.png" >/dev/null && [ "$(stat -c %s "$T/shot.png")" = 900000 ] && grep -q "xfer get" "$T/calls" && [ -z "$(ls "$T/dev/data/local/tmp")" ]'
 check "a failed upload falls back to the bytes themselves" 'CURL_FAILS=1 "$AD" -s phone adb pull /sdcard/v.mp4 "$T/v3" >/dev/null && cmp -s "$T/big" "$T/v3"'
 check "a missing file is an error, not an empty one" '! "$AD" -s phone adb pull /sdcard/none "$T/none" 2>/dev/null && [ ! -s "$T/none" ]'
@@ -100,6 +126,7 @@ check "logcat of a live process filters by pid" 'PIDOF=1 "$AD" -s emul logcat co
 check "logcat --lines cuts the output, --out keeps it all" '[ "$("$AD" -s phone logcat --lines 1 2>/dev/null)" = three ] && "$AD" -s phone logcat --out "$T/l" >/dev/null && [ "$(wc -l <"$T/l")" = 3 ]'
 
 check "wait returns when the text appears" '[ "$(APPEARS=3 "$AD" -s emul wait Ready 10)" = "'"'Ready' @10,20"'" ]'
+check "wait does not read an old screen when the dump fails" 'cp "$T/ready.xml" "$T/dev/sdcard/ad-ui.xml"; ! NODUMP=1 "$AD" -s emul wait Ready 1 2>/dev/null'
 check "wait gives up" '! APPEARS=99 "$AD" -s emul wait Ready 1 2>/dev/null'
 check "wait --gone" '"$AD" -s emul wait Ready 1 --gone >/dev/null; [ $? = 1 ] && APPEARS=99 "$AD" -s emul wait Ready 1 --gone >/dev/null'
 check "tap --wait taps once it appears" 'APPEARS=2 "$AD" -s emul tap Ready --wait 5 && grep -q "input tap 10 20" "$T/calls"'

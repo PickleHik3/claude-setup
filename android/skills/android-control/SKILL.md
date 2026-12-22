@@ -27,9 +27,11 @@ open. TARGET is one of:
 - **A named target** from `~/.config/ad/targets` (fields: `targets.example`). `ad` connects it.
 - **A local slot**, `emu` or `emu2`: Android 16, 1080x2400 at 420 dpi, x86_64 (arm64 apps run
   translated), rendered on the CPU. `emu` keeps installs and settings between boots and resumes in
-  about 30 s; `emu2` is read-only, resets when stopped and boots in about 90 s.
+  about 30 s on the screen it was left on, so press `home` first; `emu2` is read-only, resets when stopped and boots in about 90 s.
 - **A remote slot**: a targets line with `via=`, `start=` and `stop=`. Used like `emu`, with a real
-  GPU. Gradle cannot install to it: build the APK and use `$A -s NAME install`.
+  GPU.
+  Install to it, and to a relayed phone, with `$A -s NAME install`: Gradle's own install cannot reach
+  a remote slot and crawls over the relay to a phone.
 - An exact serial, or a unique piece of the model name.
 
 For any emulator, `$A lease acquire --any "purpose"` takes a free slot, a remote one first. The slots
@@ -55,7 +57,8 @@ Every agent shares the adb server on port 5037; keep `ANDROID_ADB_SERVER_PORT` u
 
 ## 2. Whose device it is
 
-- **A personal phone** holds the user's accounts, messages and settings. Do only what was asked.
+- **A personal phone** holds the user's accounts, messages and settings. Do only what was asked;
+  accounts, payments, messages and contacts are the user's to touch, never yours.
   Never wipe an app there: `ad` refuses `install --fresh`, `clear`, and a raw `uninstall` or
   `pm clear` on anything that is not an emulator, and the refusal is not yours to get around. Ask
   before you change `night`, `font`, `locale`, `airplane`, `size` or `density`, and restore what you
@@ -63,7 +66,10 @@ Every agent shares the adb server on port 5037; keep `ANDROID_ADB_SERVER_PORT` u
   user's to unlock.
 - **A test tablet** may run an experimental OS: separate its glitches from app bugs.
 - **Emulators** hold no user data, so destructive steps go there: first runs, cleared data, airplane
-  mode, odd sizes. Others share them: check `top` before you act and restore what you change.
+  mode, odd sizes. Others share them, so restore what you change.
+
+Run `$A top` before you act on any device: when something other than the launcher or your own app is
+in front, someone is mid-flow, so ask.
 
 ## 3. Drive, then verify
 
