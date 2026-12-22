@@ -38,4 +38,10 @@ done
 check "rm of / is refused" '! "$X" rm / 2>/dev/null && [ -f "$T/bucket/a.apk" ]'
 "$X" put "$T/src/a.apk" --as "odd[1].apk" >/dev/null
 check "a key with [ ] is a file, not a folder" '"$X" get "odd[1].apk" "$T/out" && cmp -s "$T/src/a.apk" "$T/out/odd[1].apk" && [ "$("$X" ls | wc -l)" = 1 ]'
+check "url --put without R2 keys says so" '"$X" url k 10m --put 2>&1 | grep -q "no R2 keys"'
+printf '[r2]\nendpoint = https://abc123.r2.cloudflarestorage.com\naccess_key_id = AK\nsecret_access_key = SEKRET\nregion = auto\n[xfer]\ntype = alias\nremote = r2:bk\n' >"$T/keys"
+U="$(XFER_CONFIG="$T/keys" "$X" url "drops/a b.mp4" 10m --put)"
+check "url --put signs an upload link for the key" '[[ "$U" == "https://abc123.r2.cloudflarestorage.com/bk/drops/a%20b.mp4?"*"X-Amz-Expires=600"*"X-Amz-Signature="* ]]'
+check "the link does not carry the secret" '[[ "$U" != *SEKRET* ]]'
+check "a bad expiry is refused" '! XFER_CONFIG="$T/keys" "$X" url k 30d --put 2>/dev/null'
 exit $fail
