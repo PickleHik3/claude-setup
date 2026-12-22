@@ -18,8 +18,8 @@ side, rough corners, text touching an icon. They come from four gaps:
 1. **List the surface.** From the diff, write down every element, screen and state the
    change touches: default, pressed or selected, disabled, empty, long text, error.
    Include the existing siblings it has to match.
-2. **Pick the device.** Iterate on `emu` (Android 16 like the phone, 420 dpi). It renders on
-   the CPU. Do the final look
+2. **Pick the device.** Iterate on an emulator, a remote slot first: it has a real GPU, and `emu`
+   and `emu2` render on the CPU. Do the final look
    on the phone for phones and on
    `tablet` (a real GPU) for tablet or landscape layouts. Run `ad -s X top`
    first. Record or touch a real device only when the user asked for a device check, or

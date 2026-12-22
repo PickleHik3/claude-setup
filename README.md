@@ -26,7 +26,7 @@ adds device driving for apps.
 | `bench/cx-review/` | Benchmark of code reviewers for `cx review` (Claude models and efforts against Codex, blind judge); it set the fallback reviewer |
 | `bin/cc-usage`, `usage/` | Tokens, list-price cost and time per agent across sessions and every `~/.claude*` profile (`CC_USAGE_CONFIG_DIRS` restricts): `collect`, `report [--profile] [--html]` |
 | `hooks/usage-collect.py` | SessionEnd / SubagentStop hook that runs `cc-usage collect`; linked and enabled by the installer |
-| `bin/xfer` | Moves files between the user's devices through a Cloudflare R2 bucket (rclone): `put`, `get KEY` (deletes it from R2 after, unless `--keep`), `ls`, `rm`, `url KEY` (a signed link for curl), `setup` (asks for the R2 keys), `push HOST...` (copies the script and its config to another device). `ad install` sends APKs to Tailscale targets through it. `bin/test_xfer.sh` tests it against a local folder |
+| `bin/xfer` | Moves files between the user's devices through a Cloudflare R2 bucket (rclone): `put`, `get KEY` (deletes it from R2 after, unless `--keep`), `ls`, `rm`, `url KEY [--put]` (a signed download or upload link for curl), `setup` (asks for the R2 keys), `push HOST...` (copies the script and its config to another device). `ad` sends large files to and from Tailscale targets through it. `bin/test_xfer.sh` tests it against a local folder |
 | `bin/claude-memory-link` | Shares auto-memory across every `~/.claude*` home whose models are Anthropic's: one copy per project in `~/.claude-memory/`, symlinked into each home; run by a SessionStart hook the installer adds |
 | `docs/usage-tracking.md` | What is measured, how cost is computed, its limits |
 | `skills/agent-browser/`, `bin/ab-dashboard`, `systemd/agent-browser-dashboard.service` | The browser for agents: one session per task, sign-ins kept under a restore key, and a dashboard where the user watches a session or signs in. The dashboard runs on 127.0.0.1:4848, reached over `tailscale serve` on 4849; `ab-dashboard` prints its private link |
@@ -75,7 +75,9 @@ the dashboard from other devices, run `tailscale serve --bg --https=4849 http://
 - `ad` (`android/skills/android-control/`): drives a device over adb. Fast steps (tap, type,
   swipe, look, zoom, frame capture), user conditions (dark mode, font size, locale, airplane),
   installs, logs, and `runas` into a debuggable app. Devices may be local, or named in
-  `~/.config/ad/targets` and reached over Tailscale.
+  `~/.config/ad/targets` and reached over Tailscale; large files to and from those go through R2.
+  Wiping an app (`install --fresh`, `clear`, `uninstall`) is refused on anything but an emulator.
+  `test_ad.sh` tests it with a fake adb.
 - Device leases: one driver per device at a time across sessions; anything that changes a device
   needs its lease.
 - An emulator pool of two slots (`android/systemd/`), with a reaper timer that stops an emulator
