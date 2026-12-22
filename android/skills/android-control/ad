@@ -725,7 +725,7 @@ reader() { # <request> [then: a device command run with $1 $2 = the reply's word
   return 1
 }
 # In turns of 20 s, so a caller that is killed leaves the reader polling no longer than that.
-reader_seek() { # find|gone <seconds> <text> [then]: the match's "x y" or "gone", nothing when time is up
+reader_seek() { # find|still|gone <seconds> <text> [then]: the match's "x y" or "gone", nothing when time is up
   local end=$((SECONDS + $2)) left xy
   while :; do
     left=$((end - SECONDS)); [ $left -gt 0 ] || left=0; [ $left -lt 20 ] || left=20
@@ -853,7 +853,7 @@ case "$cmd" in
     rc=1
     if [ -n "${1:-}" ] && { [ $# -eq 1 ] || { [ $# -eq 3 ] && [ "$2" = --wait ]; }; }; then
       # A second even without --wait: the tap before may still be opening this screen.
-      rc=0; xy="$(reader_seek find "${3:-1}" "$1" '[ $# -ne 2 ] || input tap $1 $2')" || rc=$?
+      rc=0; xy="$(reader_seek still "${3:-1}" "$1" '[ $# -ne 2 ] || input tap $1 $2')" || rc=$?
     fi
     [ $rc != 3 ] || die "the connection failed around the tap: look (ad ui) before tapping '$1' again"
     if [ $rc = 0 ]; then

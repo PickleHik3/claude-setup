@@ -29,7 +29,7 @@ case "$1" in
       *getprop*qemu*) [ "$dev" = 10.0.0.4:5555 ] && echo 1; echo ;;
       pidof*) [ -n "${PIDOF:-}" ] && echo 42 ;;
       *uninstall*|"pm "*|"am "*|"input "*) : ;;
-      *) PATH="$T/far:$PATH" bash -c "$(map "$*")" ;;
+      *) PATH="$T/far:$PATH" bash --posix -c "$(map "$*")" ;;   # posix: a failed ": >file" ends it, as on the device
     esac ;;
   exec-out) shift; PATH="$T/far:$PATH" bash -c "$(map "$*")" ;;
   pull) cp "$(map "$2")" "$3" ;;
@@ -65,7 +65,7 @@ cat >"$T/far/toybox" <<'EOS'
 read -r token ask; echo "nc $ask" >>"$T/calls"
 case "${READER:-}" in
   real) [ "$token" = tok ] || exit
-        case "$ask" in find*Ready) echo "proof ok"; echo "50 60" ;; dump) echo "proof ok"; cat "$T/ready.xml" ;; *) echo "proof ok" ;; esac ;;
+        case "$ask" in still*Ready) echo "proof ok"; echo "50 60" ;; dump) echo "proof ok"; cat "$T/ready.xml" ;; *) echo "proof ok" ;; esac ;;
   fake) for first in ok "none ok" " ok"; do echo "$first"; echo "500 900"; done | sed -n "${FAKE:-1,2}p" ;;
 esac
 EOS

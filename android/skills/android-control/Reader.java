@@ -26,8 +26,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 /**
  * Reads the screen for `ad` without starting uiautomator each time: one process keeps
  * the accessibility connection open and answers on a loopback port, then exits when nobody asks.
- * Requests are one line, "TOKEN dump", "TOKEN quit" or "TOKEN find|gone MS TEXT"; the match is ui.py's
- * --find --xy. The token file holds "TOKEN PROOF": the first shows who asks, the second who answers.
+ * Requests are one line, "TOKEN dump", "TOKEN quit" or "TOKEN find|still|gone MS TEXT"; the match is ui.py's
+ * --find --xy, and still is a find on a screen at rest, for a tap. The token file holds "TOKEN PROOF": the first shows who asks, the second who answers.
  *
  * app_process / Reader PORT IDLE_MS TOKEN_FILE
  */
@@ -122,6 +122,7 @@ public final class Reader {
     /** Every reply opens with the proof, so an app sitting on the port cannot pass for this. */
     static void answer(Socket socket, String proof, String line) throws Exception {
         String[] ask = line.split(" ", 3);
+        if (ask[0].equals("still")) rest();
         String reply = ask[0].equals("quit") ? "" : ask[0].equals("dump") ? dump()
             : seek(ask[0].equals("gone"), Long.parseLong(ask[1]), ask[2].toLowerCase());
         OutputStream out = socket.getOutputStream();
@@ -187,16 +188,21 @@ public final class Reader {
     }
 
     /**
-     * The window as XML, once it is still: a dump right after a tap would show the screen before it.
-     * The first pause is for the tap's own effect to begin; then up to 2 s for the events to stop.
+     * Until the screen is still: right after a tap it is the one before it. The first pause is for
+     * the tap's own effect to begin; then up to 2 s for the events to stop.
      */
-    static String dump() {
+    static void rest() {
         SystemClock.sleep(QUIET_MS);
         try {
             ui.waitForIdle(QUIET_MS, SETTLE_MS);
         } catch (TimeoutException e) {
             // Something on it never rests: as it is, then.
         }
+    }
+
+    /** The window as XML, once it is still. */
+    static String dump() {
+        rest();
         AccessibilityNodeInfo root = root();
         for (long t = 0; root == null && t < SETTLE_MS; t += 80) {
             SystemClock.sleep(80);
