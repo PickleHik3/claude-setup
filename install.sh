@@ -58,6 +58,8 @@ link hooks/pkill-gate.py "$CLAUDE/hooks/pkill-gate.py"
 link hooks/wait-loop-gate.py "$CLAUDE/hooks/wait-loop-gate.py"
 link hooks/gradle-gate.py "$CLAUDE/hooks/gradle-gate.py"
 link bin/gradle-slot "$HOME/.local/bin/gradle-slot"
+link bin/gradle-slot-report "$HOME/.local/bin/gradle-slot-report"
+link bin/gradle-orphans "$HOME/.local/bin/gradle-orphans"
 # Pictures on for Claude Code inside herdr-core terminals (fish/claude-images.fish).
 link fish/claude-images.fish "$HOME/.config/fish/conf.d/50-claude-images.fish"
 # agent-browser replaced terminal-browser: take away the links earlier installs made for it.

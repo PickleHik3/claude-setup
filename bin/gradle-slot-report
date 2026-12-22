@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+"""Summarise gradle-slot's job log.
+
+  gradle-slot-report [--days N] [--log FILE]
+
+Tables: per day, how many jobs waited and how long; per kind of job, how long it held its slots
+alone, beside others with the worker cap, and beside others without it; and how busy the machine's
+CPU was while jobs ran. Columns of the log: docs/gradle-slots.md.
+"""
+import argparse
+import collections
+import csv
+import os
+import re
+import sys
+import time
+
+
+def q(values, p):
+    v = sorted(values)
+    return v[min(len(v) - 1, int(len(v) * p))] if v else "-"
+
+
+def kind(work):
+    if work.startswith("run:"):
+        return "run"
+    if "(tests:" in work:
+        return "some tests"
+    if any(re.fullmatch(r"test(\w*UnitTest)?", t.rsplit(":", 1)[-1]) for t in work.split()):
+        return "full suite"
+    return "build"
+
+
+def main():
+    state = os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--days", type=float, default=7)
+    ap.add_argument("--log", default=os.environ.get("GRADLE_SLOT_LOG") or f"{state}/gradle-slots/jobs.tsv")
+    o = ap.parse_args()
+    try:
+        with open(o.log, newline="", errors="replace") as f:
+            rows = list(csv.DictReader(f, delimiter="\t", quoting=csv.QUOTE_NONE))
+    except OSError as e:
+        sys.exit(f"gradle-slot-report: {e}")
+    jobs = []
+    for r in rows:
+        try:
+            for k in ("start", "slots", "of", "others", "waited_s", "held_s"):
+                r[k] = int(r[k])
+        except (TypeError, ValueError):
+            continue
+        if r["start"] >= time.time() - o.days * 86400:
+            jobs.append(r)
+    if not jobs:
+        print(f"no jobs in the last {o.days:g} days in {o.log}")
+        return
+    ran = [r for r in jobs if r["result"] != "queued"]
+    print(f"{len(jobs)} jobs in {o.days:g} days, {len(jobs) - len(ran)} left the queue before they ran\n")
+
+    print(f"{'day':12}{'jobs':>6}{'waited':>8}{'>2min':>7}{'med':>6}{'p90':>6}{'max':>6}   wait in s, jobs that waited")
+    days = collections.defaultdict(list)
+    for r in jobs:
+        days[time.strftime("%Y-%m-%d", time.localtime(r["start"]))].append(r["waited_s"])
+    for d, w in sorted(days.items()):
+        p = [x for x in w if x > 1]
+        print(f"{d:12}{len(w):6}{len(p):8}{sum(x > 120 for x in w):7}{q(p, .5):>6}{q(p, .9):>6}{q(p, 1):>6}")
+
+    print(f"\n{'kind':12}{'beside':18}{'jobs':>6}{'med':>6}{'p90':>6}{'max':>6}{'failed':>8}   held in s")
+    groups = collections.defaultdict(list)
+    for r in ran:
+        beside = "alone" if r["others"] == 0 else "others, no cap" if r["workers"] == "-" else "others, capped"
+        groups[kind(r["work"]), beside].append(r)
+    for (k, b), g in sorted(groups.items()):
+        h = [r["held_s"] for r in g]
+        print(f"{k:12}{b:18}{len(g):6}{q(h, .5):>6}{q(h, .9):>6}{q(h, 1):>6}{sum(r['result'] != '0' for r in g):8}")
+
+    # Only jobs long enough for the average to mean something.
+    print(f"\n{'slots in use':14}{'jobs':>6}{'med':>6}{'p90':>6}   CPU busy % while the job ran (jobs of 20 s and more)")
+    load = collections.defaultdict(list)
+    for r in ran:
+        if r["cpu_busy_pct"].isdigit() and r["held_s"] >= 20:
+            load[r["others"] + r["slots"]].append(int(r["cpu_busy_pct"]))
+    for n, b in sorted(load.items()):
+        print(f"{n:<14}{len(b):6}{q(b, .5):>6}{q(b, .9):>6}")
+
+
+if __name__ == "__main__":
+    main()
