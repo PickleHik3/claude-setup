@@ -140,7 +140,7 @@ public final class Reader {
      * counts once two reads agree on where it is: a tap on something sliding in would miss it.
      */
     static String seek(boolean gone, long ms, String text) {
-        long start = SystemClock.elapsedRealtime();
+        long end = SystemClock.elapsedRealtime() + ms, settled = 0; // settled: when to stop waiting for that
         int[] last = null;
         while (true) {
             AccessibilityNodeInfo root = root();
@@ -149,7 +149,9 @@ public final class Reader {
             int[] at = best[0] != null ? best[0] : best[1];
             if (gone && root != null && at == null) return "gone";
             boolean settling = root == null || !gone && at != null;
-            boolean over = SystemClock.elapsedRealtime() - start >= (settling ? Math.max(ms, SETTLE_MS) : ms);
+            long now = SystemClock.elapsedRealtime();
+            if (!settling) settled = 0; else if (settled == 0) settled = now + SETTLE_MS;
+            boolean over = now >= (settling ? Math.max(end, settled) : end);
             if (root == null && over) return null;
             if (!gone && at != null && (over || Arrays.equals(at, last))) return at[0] + " " + at[1];
             if (over) return "";

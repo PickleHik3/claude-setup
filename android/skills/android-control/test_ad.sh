@@ -65,7 +65,7 @@ read -r token ask; echo "nc $ask" >>"$T/calls"
 case "${READER:-}" in
   real) [ "$token" = tok ] || exit
         case "$ask" in find*Ready) echo "proof ok"; echo "50 60" ;; dump) echo "proof ok"; cat "$T/ready.xml" ;; *) echo "proof ok" ;; esac ;;
-  fake) echo ok; echo "500 900" ;;
+  fake) for first in ok "none ok" " ok"; do echo "$first"; echo "500 900"; done | sed -n "${FAKE:-1,2}p" ;;
 esac
 EOS
 cat >"$T/far/input" <<'EOS'
@@ -157,6 +157,7 @@ r() { cp "$T/cache/ad/$jar" "$tmpd/ad-$jar"; echo "tok proof" >"$tmpd/ad-reader.
 check "the reader finds and taps in one go" 'READER=real r tap Ready && grep -q "input tap 50 60" "$T/calls"'
 check "a miss by the reader is an error and taps nothing" '! READER=real r tap Nope 2>/dev/null && ! grep -q "input tap [0-9]" "$T/calls"'
 check "another app on the reader's port is not believed" 'READER=fake r tap Ready && ! grep -q "input tap 500 900" "$T/calls" && grep -q "input tap 10 20" "$T/calls"'
+check "nor when there is no token to compare with" 'for l in 1,2 3,4 5,6; do rm -f "$tmpd/ad-reader.token"; FAKE=$l READER=fake AD_READER=1 XDG_CACHE_HOME="$T/cache" "$AD" -s emul tap Ready; done; ! grep -q "input tap 500 900" "$T/calls" && grep -q "input tap 10 20" "$T/calls"'
 check "tap with an empty text taps nothing" '! READER=real r tap "" 2>/dev/null && ! grep -q "input tap [0-9]" "$T/calls"'
 check "ui without the reader ends one that is running" '"$AD" -s emul ui >/dev/null; echo "tok proof" >"$tmpd/ad-reader.token"; "$AD" -s emul ui >/dev/null && grep -q "nc quit" "$T/calls" && [ ! -e "$tmpd/ad-reader.token" ]'
 exit $fail

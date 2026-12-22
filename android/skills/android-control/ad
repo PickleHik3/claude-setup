@@ -692,7 +692,7 @@ dex_jar() { # <File.java>: prints the path of its dex jar, built once per versio
 # alone: while it is connected Android tells every app that accessibility is on, and uiautomator and
 # instrumentation tests cannot connect (READER_QUIT ends it at once; ui_xml and `ad reader-stop` do).
 # Fails when there is no reader; 3 when the "then" command may have run, so it must not run twice.
-READER_QUIT='[ ! -s /data/local/tmp/ad-reader.token ] || { read -r t p </data/local/tmp/ad-reader.token; echo "$t quit" | toybox nc -q 2 127.0.0.1 27183 >/dev/null; rm -f /data/local/tmp/ad-reader.token; sleep 0.2; };'
+READER_QUIT='[ ! -s /data/local/tmp/ad-reader.token ] || { read -r t p </data/local/tmp/ad-reader.token; echo "$t quit" | toybox nc -q 2 127.0.0.1 27183 >/dev/null 2>&1; rm -f /data/local/tmp/ad-reader.token; sleep 0.2; };'
 reader() { # <request> [then: a device command run with $1 $2 = the reply's words]
   [ "${AD_READER:-}" = 1 ] && [[ "$1" != *$'\n'* ]] || return 1
   local jar dev out try rc
@@ -702,7 +702,7 @@ reader() { # <request> [then: a device command run with $1 $2 = the reply's word
     rc=0
     # print is the shell's own: printf is a program there, and a big dump does not fit its arguments.
     out="$(printf '%s\n' "$1" | sh_ 'cd /data/local/tmp && IFS= read -r req
-      ask() { t=; p=none; [ ! -s ad-reader.token ] || read -r t p <ad-reader.token
+      ask() { p=; [ -s ad-reader.token ] && read -r t p <ad-reader.token; [ -n "$p" ] || return 1
         out=$(print -r -- "$t $req" | toybox nc -q 30 127.0.0.1 27183 2>/dev/null)
         case "$out" in "$p ok"*) out=${out#"$p ok"} ;; *) return 1 ;; esac; }
       ask || {
