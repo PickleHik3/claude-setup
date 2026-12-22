@@ -5,7 +5,6 @@ import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.view.accessibility.AccessibilityNodeInfo;
-import android.view.accessibility.AccessibilityWindowInfo;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
@@ -20,13 +19,14 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.security.SecureRandom;
-import java.util.List;
+import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Reads the screen for `ad` without starting uiautomator each time (AD_READER=1): one process keeps
  * the accessibility connection open and answers on a loopback port, then exits when nobody asks.
- * Requests are one line, "TOKEN dump" or "TOKEN find|gone MS TEXT"; the match is ui.py's --find --xy.
+ * Requests are one line, "TOKEN dump", "TOKEN quit" or "TOKEN find|gone MS TEXT"; the match is ui.py's
+ * --find --xy. The token file holds "TOKEN PROOF": the first shows who asks, the second who answers.
  *
  * app_process / Reader PORT IDLE_MS TOKEN_FILE
  */
@@ -51,19 +51,16 @@ public final class Reader {
     static void serve(String[] args) throws Exception {
         String name = args[0];
         final long idleMs = Long.parseLong(args[1]);
-                ServerSocket server = new ServerSocket(Integer.parseInt(name), 4, InetAddress.getByName("127.0.0.1"));
+        ServerSocket server = new ServerSocket(Integer.parseInt(name), 4, InetAddress.getByName("127.0.0.1"));
         // Any app can reach a loopback port; only the shell can read the token. Written once the port
         // is ours, so a second start that loses the port leaves the first one's token alone.
-        byte[] random = new byte[16];
-        new SecureRandom().nextBytes(random);
-        final String token = new BigInteger(1, random).toString(16);
-        Files.write(Paths.get(args[2]), token.getBytes(StandardCharsets.UTF_8));
+        final String token = secret(), proof = secret();
+        Files.write(Paths.get(args[2]), (token + " " + proof + "\n").getBytes(StandardCharsets.UTF_8));
         HandlerThread thread = new HandlerThread("ui");
         thread.start();
         ui = connect(thread.getLooper());
         AccessibilityServiceInfo info = ui.getServiceInfo();
-        info.flags |= AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
-            | AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS
+        info.flags |= AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS
             | AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;
         ui.setServiceInfo(info);
         Thread idle = new Thread(() -> {
@@ -76,22 +73,34 @@ public final class Reader {
         System.out.flush();
         while (true) {
             Socket socket = server.accept();
-            new Thread(() -> serve(socket, token)).start();
+            new Thread(() -> serve(socket, token, proof)).start();
         }
     }
 
-    static void serve(Socket socket, String token) {
-        busy.incrementAndGet();
+    static void serve(Socket socket, String token, String proof) {
+        boolean ours = false;
         try (Socket s = socket) {
             s.setSoTimeout(2000);
             String line = new BufferedReader(new InputStreamReader(s.getInputStream(), StandardCharsets.UTF_8)).readLine();
-            if (line != null && line.startsWith(token + " ")) answer(s, line.substring(token.length() + 1));
+            // Checked first: another app's connections must not keep this running.
+            ours = line != null && line.startsWith(token + " ");
+            if (!ours) return;
+            busy.incrementAndGet();
+            answer(s, proof, line.substring(token.length() + 1));
         } catch (Throwable t) {
             System.out.println(t);
         } finally {
-            lastUse = SystemClock.elapsedRealtime();
-            busy.decrementAndGet();
+            if (ours) {
+                lastUse = SystemClock.elapsedRealtime();
+                busy.decrementAndGet();
+            }
         }
+    }
+
+    static String secret() {
+        byte[] random = new byte[16];
+        new SecureRandom().nextBytes(random);
+        return new BigInteger(1, random).toString(16);
     }
 
     static UiAutomation connect(Looper looper) throws Exception {
@@ -109,42 +118,53 @@ public final class Reader {
         return made;
     }
 
-    static void answer(Socket socket, String line) throws Exception {
+    /** Every reply opens with the proof, so an app sitting on the port cannot pass for this. */
+    static void answer(Socket socket, String proof, String line) throws Exception {
         String[] ask = line.split(" ", 3);
-        String reply = "";
-        if (ask[0].equals("dump")) {
-            reply = dump();
-        } else {
-            // Polled here, so a wait costs the caller one round trip and ends as the text appears.
-            boolean gone = ask[0].equals("gone");
-            String text = ask[2].toLowerCase();
-            long end = SystemClock.elapsedRealtime() + Long.parseLong(ask[1]);
-            while (true) {
-                int[] at = find(text);
-                if (at != null != gone) { reply = gone ? "gone" : at[0] + " " + at[1]; break; }
-                if (SystemClock.elapsedRealtime() >= end) break;
-                SystemClock.sleep(80);
-            }
-        }
+        String reply = ask[0].equals("quit") ? "" : ask[0].equals("dump") ? dump()
+            : seek(ask[0].equals("gone"), Long.parseLong(ask[1]), ask[2].toLowerCase());
         OutputStream out = socket.getOutputStream();
-        out.write(("ok\n" + reply + "\n").getBytes(StandardCharsets.UTF_8));
+        out.write((proof + (reply == null ? " unread" : " ok\n" + reply) + "\n").getBytes(StandardCharsets.UTF_8));
         out.flush();
         socket.shutdownOutput();
+        // A screen that cannot be read may be a dead connection, and uiautomator needs its place.
+        if (reply == null || ask[0].equals("quit")) System.exit(0);
     }
 
-    /** The centre of the first clickable node that has {@code text}, else of the first that has it. */
-    static int[] find(String text) {
-        long t = SystemClock.elapsedRealtime();
-        ui.setServiceInfo(ui.getServiceInfo());
-        int[][] best = new int[2][];
-        for (AccessibilityWindowInfo window : ui.getWindows()) {
-            if (window.getType() == AccessibilityWindowInfo.TYPE_APPLICATION) find(window.getRoot(), text, best);
+    /** How long a screen with no readable window, or a match that keeps moving, is given at least. */
+    static final long SETTLE_MS = 2000;
+
+    /**
+     * "X Y" of the match, or "gone"; "" when the time is up, null when no window could be read.
+     * Polled here, so a wait costs the caller one round trip and ends as the text appears. A match
+     * counts once two reads agree on where it is: a tap on something sliding in would miss it.
+     */
+    static String seek(boolean gone, long ms, String text) {
+        long start = SystemClock.elapsedRealtime();
+        int[] last = null;
+        while (true) {
+            AccessibilityNodeInfo root = root();
+            int[][] best = new int[2][];
+            find(root, text, best);
+            int[] at = best[0] != null ? best[0] : best[1];
+            if (gone && root != null && at == null) return "gone";
+            boolean settling = root == null || !gone && at != null;
+            boolean over = SystemClock.elapsedRealtime() - start >= (settling ? Math.max(ms, SETTLE_MS) : ms);
+            if (root == null && over) return null;
+            if (!gone && at != null && (over || Arrays.equals(at, last))) return at[0] + " " + at[1];
+            if (over) return "";
+            last = at;
+            SystemClock.sleep(80);
         }
-        t = SystemClock.elapsedRealtime() - t;
-        if (t > 300) System.out.println("slow read: " + t + " ms");
-        return best[0] != null ? best[0] : best[1];
     }
 
+    /** The active window's root, as uiautomator dumps it; null while there is none to read. */
+    static AccessibilityNodeInfo root() {
+        ui.setServiceInfo(ui.getServiceInfo()); // drops the node cache: a custom view may change without an event
+        return ui.getRootInActiveWindow();
+    }
+
+    /** Fills {@code best} with the centre of the first clickable node that has {@code text}, and of the first other. */
     static void find(AccessibilityNodeInfo n, String text, int[][] best) {
         if (n == null || best[0] != null || !n.isVisibleToUser()) return;
         String all = str(n.getText()) + " " + str(n.getContentDescription()) + " " + str(n.getViewIdResourceName());
@@ -162,14 +182,14 @@ public final class Reader {
     }
 
     static String dump() {
-        ui.setServiceInfo(ui.getServiceInfo()); // drops the node cache: a custom view may change without an event
-        StringBuilder out = new StringBuilder("<hierarchy rotation=\"0\">");
-        List<AccessibilityWindowInfo> windows = ui.getWindows();
-        for (AccessibilityWindowInfo window : windows) {
-            if (window.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) continue;
-            AccessibilityNodeInfo root = window.getRoot();
-            if (root != null) node(out, root, 0);
+        AccessibilityNodeInfo root = root();
+        for (long t = 0; root == null && t < SETTLE_MS; t += 80) {
+            SystemClock.sleep(80);
+            root = root();
         }
+        if (root == null) return null;
+        StringBuilder out = new StringBuilder("<hierarchy rotation=\"0\">");
+        node(out, root, 0);
         return out.append("</hierarchy>").toString();
     }
 
