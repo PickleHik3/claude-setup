@@ -484,7 +484,7 @@ case "$cmd" in help|devices|emu) S="" ;; *) S="$(pick "$TARGET")" ;; esac
 # Looking needs no lease; anything that can change the device does. A getter (night, font, ...
 # with no value) only looks.
 case "$cmd" in
-    help|devices|emu|serial|status|top|ui|find|wait|shot|zoom|record|logcat|crash|pkgs|perms) ;;
+    help|devices|emu|serial|status|top|ui|find|wait|reader-stop|shot|zoom|record|logcat|crash|pkgs|perms) ;;
     night|font|anim|airplane|density|size) [ $# -eq 0 ] || need_lease "$(lease_key "${TARGET:-$S}")" ;;
     locale) [ $# -le 1 ] || need_lease "$(lease_key "${TARGET:-$S}")" ;;
   *) need_lease "$(lease_key "${TARGET:-$S}")" ;;
@@ -656,8 +656,9 @@ pkg_of_apk() {
 }
 
 ui_xml() {
+  ! reader dump || return 0
   # Removed first: a dump that finds no idle screen can exit 0 and leave the one before it in place.
-  sh_ "rm -f /sdcard/ad-ui.xml; uiautomator dump /sdcard/ad-ui.xml >/dev/null 2>&1; [ -s /sdcard/ad-ui.xml ]" </dev/null || die "uiautomator dump failed (screen animating? retry, or 'ad anim 0')"
+  sh_ "$READER_QUIT rm -f /sdcard/ad-ui.xml; uiautomator dump /sdcard/ad-ui.xml >/dev/null 2>&1; [ -s /sdcard/ad-ui.xml ]" </dev/null || die "uiautomator dump failed (screen animating? retry, or 'ad anim 0')"
   a exec-out cat /sdcard/ad-ui.xml </dev/null
 }
 ui_dump() { ui_xml | python3 "$HERE/ui.py" "$@"; }
@@ -672,19 +673,71 @@ esc() {
 # Multi-finger gestures: `input` moves one finger only, so Gesture.java runs on the device as the
 # shell user (app_process) and injects MotionEvents with several pointers. It is built into a dex
 # jar once per version (javac and d8 from the Android SDK, here), then pushed to each device once.
-gesture() { # <ms> <path>...
-  local src="$HERE/Gesture.java" sdk="${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}" ver jar dev plat d8 tmp out rc=0
-  ver="$(sha256sum "$src" | cut -c1-12)"
-  jar="${XDG_CACHE_HOME:-$HOME/.cache}/ad/gesture-$ver.jar"; dev="/data/local/tmp/ad-gesture-$ver.jar"
+dex_jar() { # <File.java>: prints the path of its dex jar, built once per version
+  local src="$HERE/$1" name="${1%.java}" sdk="${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}" jar plat d8 tmp out
+  jar="${XDG_CACHE_HOME:-$HOME/.cache}/ad/${name,,}-$(sha256sum "$src" | cut -c1-12).jar"
   if [ ! -f "$jar" ]; then
     plat="$(ls -d "$sdk"/platforms/android-*/android.jar 2>/dev/null | sort -V | tail -1)"
     d8="$(ls -d "$sdk"/build-tools/*/d8 2>/dev/null | sort -V | tail -1)"
-    command -v javac >/dev/null && [ -n "$plat" ] && [ -n "$d8" ] || die "pinch and fingers need javac, an SDK platform and build-tools (d8) on this machine to build their helper once"
+    command -v javac >/dev/null && [ -n "$plat" ] && [ -n "$d8" ] || die "$name needs javac, an SDK platform and build-tools (d8) on this machine to build its helper once"
     tmp="$(mktemp -d)"; mkdir -p "$(dirname "$jar")"
     javac -nowarn --release 8 -cp "$plat" -d "$tmp" "$src" 2>"$tmp/err" && "$d8" --min-api 24 --lib "$plat" --output "$tmp/out.jar" "$tmp"/*.class 2>>"$tmp/err" \
-      || { out="$(tail -5 "$tmp/err")"; rm -rf "$tmp"; die "could not build the gesture helper:\n$out"; }
+      || { out="$(tail -5 "$tmp/err")"; rm -rf "$tmp"; die "could not build the $name helper:\n$out"; }
     mv "$tmp/out.jar" "$jar"; rm -rf "$tmp"
   fi
+  echo "$jar"
+}
+# On unless AD_READER=0: Reader.java stays on the device between calls and answers in one
+# round trip, where uiautomator starts a VM and waits for an idle screen each time. It exits after 15 s
+# alone: while it is connected Android tells every app that accessibility is on, and uiautomator and
+# instrumentation tests cannot connect (READER_QUIT ends it at once; ui_xml and `ad reader-stop` do).
+# Fails when there is no reader; 3 when the "then" command may have run, so it must not run twice.
+READER_QUIT='[ ! -s /data/local/tmp/ad-reader.token ] || [ ! -r /data/local/tmp/ad-reader.token ] || { read -r t p </data/local/tmp/ad-reader.token; echo "$t quit" | toybox nc -q 2 127.0.0.1 27183 >/dev/null 2>&1; rm -f /data/local/tmp/ad-reader.token; sleep 0.2; };'
+reader() { # <request> [then: a device command run with $1 $2 = the reply's words]
+  [ "${AD_READER:-1}" != 0 ] && [[ "$1" != *$'\n'* ]] || return 1
+  local jar dev out try rc
+  jar="$(AD_LOG_FILE=off; dex_jar Reader.java 2>/dev/null)" || return 1   # no SDK here: uiautomator does it
+  dev="ad-$(basename "$jar")"
+  for try in 1 2; do
+    rc=0
+    # print is the shell's own: printf is a program there, and a big dump does not fit its arguments.
+    out="$(printf '%s\n' "$1" | sh_ 'cd /data/local/tmp && IFS= read -r req
+      ask() { p=; [ -s ad-reader.token ] && [ -r ad-reader.token ] && read -r t p <ad-reader.token; [ -n "$p" ] || return 1
+        out=$(print -r -- "$t $req" | toybox nc -q 30 127.0.0.1 27183 2>/dev/null)
+        case "$out" in "$p ok"*) out=${out#"$p ok"} ;; *) return 1 ;; esac; }
+      ask || {
+        [ -f '"$dev"' ] || { echo nojar; exit; }
+        # Files left by a root adb cannot be written here, but they can be removed.
+        [ -r ad-reader.token ] || rm -f ad-reader.token; rm -f ad-reader.log
+        umask 077; true >ad-reader.log || { echo failed; exit; }
+        (CLASSPATH=/data/local/tmp/'"$dev"' setsid app_process / Reader 27183 15000 ad-reader.token >ad-reader.log 2>&1 </dev/null &)
+        i=0; while [ $i -lt 60 ] && ! [ -s ad-reader.log ]; do sleep 0.05; i=$((i+1)); done
+        ask || { echo failed; exit; }; }
+      print -r -- "ok$out"; '"${2:+set -- \$out; $2}")" || rc=$?
+    [ $rc = 0 ] || return $([ -n "${2:-}" ] && echo 3 || echo 1)
+    case "$out" in
+      ok*) out="${out#ok}"; printf '%s' "${out#$'\n'}"; return 0 ;;
+      # 5 KB: sent on the command's stdin, since a push to a files=xfer host goes through R2.
+      nojar*) base64 "$jar" | sh_ "cd /data/local/tmp && rm -f ad-reader-*.jar && base64 -d >$dev.new && chmod 444 $dev.new && mv $dev.new $dev" || return 1 ;;
+      *) return 1 ;;
+    esac
+  done
+  return 1
+}
+# In turns of 20 s, so a caller that is killed leaves the reader polling no longer than that.
+reader_seek() { # find|still|gone <seconds> <text> [then]: the match's "x y" or "gone", nothing when time is up
+  local end=$((SECONDS + $2)) left xy
+  while :; do
+    left=$((end - SECONDS)); [ $left -gt 0 ] || left=0; [ $left -lt 20 ] || left=20
+    xy="$(reader "$1 $((left * 1000)) $3" "${4:-}")" || return $?
+    if [ -n "$xy" ]; then echo "$xy"; return 0; fi
+    [ $SECONDS -lt $end ] || return 0
+  done
+}
+gesture() { # <ms> <path>...
+  local jar dev out rc=0
+  jar="$(dex_jar Gesture.java)" || exit 1
+  dev="/data/local/tmp/ad-$(basename "$jar")"
   sh_ "[ -f $dev ]" </dev/null 2>/dev/null || { sh_ "rm -f /data/local/tmp/ad-gesture-*.jar" </dev/null 2>/dev/null || true; a push "$jar" "$dev" >/dev/null 2>&1 || die "could not copy the gesture helper to the device"; }
   out="$(sh_ "CLASSPATH=$dev app_process / Gesture $*" </dev/null 2>&1)" || rc=$?
   [ $rc = 0 ] && ! grep -q 'Exception' <<<"$out" || die "the gesture was not injected:\n$(tail -4 <<<"$out")"
@@ -694,6 +747,11 @@ gesture() { # <ms> <path>...
 # fails (the screen is animating) counts as "not yet".
 wait_xy() { # <text> <seconds> [gone]
   local end=$((SECONDS + $2)) xml xy
+  if xy="$(reader_seek "$([ -n "${3:-}" ] && echo gone || echo find)" "$2" "$1")"; then
+    [ -n "$xy" ] || return 1
+    [ -n "${3:-}" ] || echo "$xy"
+    return 0
+  fi
   while :; do
     if xml="$( (ui_xml) 2>/dev/null)" && [ -n "$xml" ]; then
       xy="$(python3 "$HERE/ui.py" --find "$1" --xy <<<"$xml")" || xy=""
@@ -791,7 +849,18 @@ case "$cmd" in
            sh_ dumpsys battery 2>/dev/null | grep -E '^ *level' | sed 's/^ */battery /' || true ;;
 
   # --- acting (fast adb input; never changes the keyboard) ------------------------------
-  tap)     xy="$(resolve_xy "$@")" || exit 1; read -r x y <<<"$xy"; sh_ input tap "$x" "$y" ;;
+  tap)     # with the reader, a tap on a text is found and tapped in the same round trip
+    rc=1
+    if [ -n "${1:-}" ] && { [ $# -eq 1 ] || { [ $# -eq 3 ] && [ "$2" = --wait ]; }; }; then
+      # A second even without --wait: the tap before may still be opening this screen.
+      rc=0; xy="$(reader_seek still "${3:-1}" "$1" '[ $# -ne 2 ] || input tap $1 $2')" || rc=$?
+    fi
+    [ $rc != 3 ] || die "the connection failed around the tap: look (ad ui) before tapping '$1' again"
+    if [ $rc = 0 ]; then
+      [ -n "$xy" ] || die "no node matching '$1' on screen$([ -z "${3:-}" ] || echo " within $3 s") (run 'ad ui')"; exit
+    fi
+    xy="$(resolve_xy "$@")" || exit 1; read -r x y <<<"$xy"; sh_ input tap "$x" "$y" ;;
+  reader-stop) sh_ "$READER_QUIT" </dev/null ;;   # frees uiautomator and instrumentation tests at once
   long)    xy="$(resolve_xy "$@")" || exit 1; read -r x y <<<"$xy"; sh_ input swipe "$x" "$y" "$x" "$y" 800 ;;
   swipe)   # ad swipe up|down|left|right [ms]  or  ad swipe x1 y1 x2 y2 [ms]
     read -r w h <<<"$(sh_ wm size | tr -d '\r' | tail -1 | awk '{print $3}' | tr x ' ')"

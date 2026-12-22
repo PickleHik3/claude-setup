@@ -17,7 +17,7 @@ Extra logcat args pass through: `ad logcat PKG '*:E'`.
 | Permissions state | `ad perms PKG` | Runtime grants. Change them with `ad perm PKG grant\|revoke android.permission.X`. |
 | Files the app wrote | `ad shell run-as PKG ls files/` | Debuggable builds only. Use `ad adb pull` for `/sdcard` paths. |
 | Database | `ad shell run-as PKG cat databases/app.db > /tmp/app.db`, then `sqlite3` on the host | |
-| Raw UI XML | `ad shell uiautomator dump /sdcard/u.xml && ad adb exec-out cat /sdcard/u.xml` | When `ad ui` hides an attribute you need. |
+| Raw UI XML | `ad reader-stop; ad shell uiautomator dump /sdcard/u.xml && ad adb exec-out cat /sdcard/u.xml` | When `ad ui` hides an attribute you need. |
 | Debugger | Android Studio lists the same serial `ad serial` prints | Attach normally. |
 
 Arbitrary shell: `ad shell CMD` runs as the adb shell user. On `emu`, `ad -s emu adb root`

@@ -3,6 +3,7 @@
 # reached over Tailscale) and "phone-usb" (the same phone, no drop=); "testdev" has wipe=ok.
 cd "$(dirname "$0")" || exit 1
 AD="$PWD/ad"
+export AD_READER=0   # uiautomator's path; the reader's own checks turn it on
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/bin" "$T/r2" "$T/leases"
 cat >"$T/targets" <<EOS
@@ -17,7 +18,7 @@ EOS
 mkdir -p "$T/dev/sdcard" "$T/dev/data/local/tmp" "$T/far"
 cat >"$T/bin/adb" <<'EOS'
 #!/usr/bin/env bash
-map() { sed -E "s#(^|[ >])/(sdcard|data)/#\\1$T/dev/\\2/#g; s#f=/data/#f=$T/dev/data/#g" <<<"$1"; }
+map() { sed -E "s#(^|[ <>])/(sdcard|data)/#\\1$T/dev/\\2/#g; s#f=/data/#f=$T/dev/data/#g" <<<"$1"; }
 [ "$1" = devices ] && { echo "List of devices"; for i in 1 2 3 4 5; do echo "10.0.0.$i:5555 device"; done; exit; }
 [ "$1" = connect ] && exit
 [ "$1" = -s ] && { dev="$2"; shift 2; }
@@ -28,7 +29,7 @@ case "$1" in
       *getprop*qemu*) [ "$dev" = 10.0.0.4:5555 ] && echo 1; echo ;;
       pidof*) [ -n "${PIDOF:-}" ] && echo 42 ;;
       *uninstall*|"pm "*|"am "*|"input "*) : ;;
-      *) PATH="$T/far:$PATH" bash -c "$(map "$*")" ;;
+      *) PATH="$T/far:$PATH" bash --posix -c "$(map "$*")" ;;   # posix: a failed ": >file" ends it, as on the device
     esac ;;
   exec-out) shift; PATH="$T/far:$PATH" bash -c "$(map "$*")" ;;
   pull) cp "$(map "$2")" "$3" ;;
@@ -57,6 +58,24 @@ cat >"$T/far/uiautomator" <<'EOS'
 n=$(($(cat "$T/dumps" 2>/dev/null || echo 0) + 1)); echo $n >"$T/dumps"; t=
 [ $n -lt "${APPEARS:-1}" ] || t='<node text="Ready" bounds="[0,0][20,40]" clickable="true"/>'
 echo "<hierarchy><node text=\"\" bounds=\"[0,0][9,9]\">$t</node></hierarchy>" >"$T/dev/sdcard/ad-ui.xml"
+EOS
+# The reader's end of the port: READER=real knows the proof, READER=fake is another app that does not.
+cat >"$T/far/toybox" <<'EOS'
+#!/usr/bin/env bash
+read -r token ask; echo "nc $ask" >>"$T/calls"
+case "${READER:-}" in
+  real) [ "$token" = tok ] || exit
+        case "$ask" in still*Ready) echo "proof ok"; echo "50 60" ;; dump) echo "proof ok"; cat "$T/ready.xml" ;; *) echo "proof ok" ;; esac ;;
+  fake) for first in ok "none ok" " ok"; do echo "$first"; echo "500 900"; done | sed -n "${FAKE:-1,2}p" ;;
+esac
+EOS
+cat >"$T/far/input" <<'EOS'
+#!/usr/bin/env bash
+echo "input $*" >>"$T/calls"
+EOS
+cat >"$T/far/print" <<'EOS'
+#!/usr/bin/env bash
+shift 2; printf '%s\n' "$*"
 EOS
 cat >"$T/bin/xfer" <<'EOS'
 #!/usr/bin/env bash
@@ -131,4 +150,17 @@ check "wait does not read an old screen when the dump fails" 'cp "$T/ready.xml" 
 check "wait gives up" '! APPEARS=99 "$AD" -s emul wait Ready 1 2>/dev/null'
 check "wait --gone" '"$AD" -s emul wait Ready 1 --gone >/dev/null; [ $? = 1 ] && APPEARS=99 "$AD" -s emul wait Ready 1 --gone >/dev/null'
 check "tap --wait taps once it appears" 'APPEARS=2 "$AD" -s emul tap Ready --wait 5 && grep -q "input tap 10 20" "$T/calls"'
+
+# The jar is only a file here: nothing runs it, so a reader that must be started never comes up.
+jar="reader-$(sha256sum Reader.java | cut -c1-12).jar"; mkdir -p "$T/cache/ad"; echo jar >"$T/cache/ad/$jar"
+tmpd="$T/dev/data/local/tmp"
+r() { cp "$T/cache/ad/$jar" "$tmpd/ad-$jar"; echo "tok proof" >"$tmpd/ad-reader.token"; AD_READER= XDG_CACHE_HOME="$T/cache" "$AD" -s emul "$@"; }
+check "the reader finds and taps in one go" 'READER=real r tap Ready && grep -q "input tap 50 60" "$T/calls"'
+check "a miss by the reader is an error and taps nothing" '! READER=real r tap Nope 2>/dev/null && ! grep -q "input tap [0-9]" "$T/calls"'
+check "another app on the reader's port is not believed" 'READER=fake r tap Ready && ! grep -q "input tap 500 900" "$T/calls" && grep -q "input tap 10 20" "$T/calls"'
+check "nor when there is no token to compare with" 'for l in 1,2 3,4 5,6; do rm -f "$tmpd/ad-reader.token"; FAKE=$l READER=fake AD_READER= XDG_CACHE_HOME="$T/cache" "$AD" -s emul tap Ready; done; ! grep -q "input tap 500 900" "$T/calls" && grep -q "input tap 10 20" "$T/calls"'
+check "tap with an empty text taps nothing" '! READER=real r tap "" 2>/dev/null && ! grep -q "input tap [0-9]" "$T/calls"'
+check "ui without the reader ends one that is running" '"$AD" -s emul ui >/dev/null; echo "tok proof" >"$tmpd/ad-reader.token"; "$AD" -s emul ui >/dev/null && grep -q "nc quit" "$T/calls" && [ ! -e "$tmpd/ad-reader.token" ]'
+check "tap works without the Android SDK" 'ANDROID_SDK_ROOT=/none XDG_CACHE_HOME="$T/none" AD_READER= "$AD" -s emul tap Ready 2>"$T/err" && [ ! -s "$T/err" ] && grep -q "input tap 10 20" "$T/calls"'
+check "files a root adb left do not stop a tap" 'cp "$T/cache/ad/$jar" "$tmpd/ad-$jar"; for f in log token; do rm -f "$tmpd/ad-reader.$f"; echo x >"$tmpd/ad-reader.$f"; chmod 000 "$tmpd/ad-reader.$f"; done; XDG_CACHE_HOME="$T/cache" AD_READER= "$AD" -s emul tap Ready 2>/dev/null && grep -q "input tap 10 20" "$T/calls"'
 exit $fail
