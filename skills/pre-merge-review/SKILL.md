@@ -6,25 +6,43 @@ description: Review a working branch or worktree with the code-reviewer agent be
 The repo's main working branch is the one its rules say work merges into (`git config
 claude.mainBranch` names it). Before a branch lands there, it gets one review.
 
-1. **Commit** everything on the branch. The review covers the head commit; a later commit needs a
+1. **Try it as its user.** Reviews mostly send a branch back for paths nobody tried, so try them
+   first, on the running app:
+   - **Paths.** The project's own list, and each of these that applies: turned on its side and back
+     with the state kept, light and dark, large text, nothing / one / many / two alike, cancel, Back
+     and Undo, a second visit, a restart.
+   - **Siblings.** For each bug fixed, search for the same mistake in the code beside it, and fix
+     it there too.
+   - **Looks.** For a change that shows on screen, follow the project's UI rules (`ui-finish.md` in
+     termux-launcher), or else the checklist in the `android-control` skill's
+     `references/visual-review.md`. Look at zoomed pictures, fix what is uneven, misaligned or
+     tacked on, and keep the final ones.
+   - **Checks.** The tests the change touches and the project's contract checks
+     (`scripts/contract-tests.sh` in termux-launcher).
+
+   Done when each path that applies has been tried, or goes in the brief as not tried.
+2. **Commit** everything on the branch. The review covers the head commit; a later commit needs a
    new review.
-2. **Review.** Spawn the `code-reviewer` agent with:
+3. **Review.** Spawn the `code-reviewer` agent with:
    - the worktree path and the base (the main working branch);
    - what the change is for, in the user's words, and anything deliberately left for later, so it
      does not report that as a gap;
+   - for a change that shows on screen, the paths of the final pictures;
+   - the paths not tried;
    - a report path: `<scratchpad>/reviews/<branch>.md`.
 
    It writes the report, stamps the head commit with its verdict and returns the P0 and P1
    findings. Run it in the background and carry on checking the change meanwhile.
-3. **Fix.** Check each P0 and P1 finding against the code; fix the ones that hold. P2 and P3 are
-   judgement calls: fix them when cheap, otherwise mention them to the user. After fixes, review
-   again (step 2) as a **second round**: name the commit the first round stamped and its report,
-   say which finding each new commit answers, and ask for `git diff <stamped>..HEAD` only. A
-   second round costs about a third of a first, so a one-line follow-up gets one too, docs
-   included: every round on release notes has found a false line. Once a second review raises
-   only new edge cases, stop and give the user the findings: merging over a `fix-first` verdict
-   is the user's decision.
-4. **Merge** with the project's merge command (`scripts/merge-gated.sh <branch>` in
+4. **Fix.** Read the whole report and check each finding against the code. Fix every one that holds
+   and that a user could run into, **whatever its rating**: the same bug has been rated P1 by one
+   review and P3 by the next. What is left (no user can reach it, or it is the user's decision)
+   goes to the user by name. After fixes, review again (step 3) as a **second round**: name the
+   commit the first round stamped and its report, say which finding each new commit answers, and
+   ask for `git diff <stamped>..HEAD` only. A second round costs about a third of a first, so a
+   one-line follow-up gets one too, docs included: every round on release notes has found a false
+   line. Stop once a round raises only cases no user would meet, and give the user those findings:
+   merging over a `fix-first` verdict is the user's decision.
+5. **Merge** with the project's merge command (`scripts/merge-gated.sh <branch>` in
    termux-launcher, `git merge --no-ff <branch>` elsewhere), then tell the user what landed.
    `merge-gated.sh` pushes: first run `git log --oneline --first-parent origin/<main>..<main>`,
    and if anything there is not yours, pass `--no-push` unless the user said to push it. Propose

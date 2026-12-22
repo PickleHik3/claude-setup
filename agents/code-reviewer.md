@@ -22,6 +22,9 @@ Look for:
   the one to drop
 - the project's AGENTS.md and CLAUDE.md rules, where breaking one causes a failure you can name
 - changes that have nothing to do with what it is for
+- for a change that shows on screen, the pictures the brief names: open each one and report what is
+  misaligned, uneven, cut, a different size from its siblings or out of place. A change to layout,
+  size, colour or motion that comes with no pictures is a P1
 - stray debug code, leftover logging, commented-out code
 - secrets, keys and large binaries added by mistake
 
