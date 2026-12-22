@@ -3,6 +3,7 @@
 # reached over Tailscale) and "phone-usb" (the same phone, no drop=); "testdev" has wipe=ok.
 cd "$(dirname "$0")" || exit 1
 AD="$PWD/ad"
+export AD_READER=0   # uiautomator's path; the reader's own checks turn it on
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/bin" "$T/r2" "$T/leases"
 cat >"$T/targets" <<EOS
@@ -153,11 +154,11 @@ check "tap --wait taps once it appears" 'APPEARS=2 "$AD" -s emul tap Ready --wai
 # The jar is only a file here: nothing runs it, so a reader that must be started never comes up.
 jar="reader-$(sha256sum Reader.java | cut -c1-12).jar"; mkdir -p "$T/cache/ad"; echo jar >"$T/cache/ad/$jar"
 tmpd="$T/dev/data/local/tmp"
-r() { cp "$T/cache/ad/$jar" "$tmpd/ad-$jar"; echo "tok proof" >"$tmpd/ad-reader.token"; AD_READER=1 XDG_CACHE_HOME="$T/cache" "$AD" -s emul "$@"; }
+r() { cp "$T/cache/ad/$jar" "$tmpd/ad-$jar"; echo "tok proof" >"$tmpd/ad-reader.token"; AD_READER= XDG_CACHE_HOME="$T/cache" "$AD" -s emul "$@"; }
 check "the reader finds and taps in one go" 'READER=real r tap Ready && grep -q "input tap 50 60" "$T/calls"'
 check "a miss by the reader is an error and taps nothing" '! READER=real r tap Nope 2>/dev/null && ! grep -q "input tap [0-9]" "$T/calls"'
 check "another app on the reader's port is not believed" 'READER=fake r tap Ready && ! grep -q "input tap 500 900" "$T/calls" && grep -q "input tap 10 20" "$T/calls"'
-check "nor when there is no token to compare with" 'for l in 1,2 3,4 5,6; do rm -f "$tmpd/ad-reader.token"; FAKE=$l READER=fake AD_READER=1 XDG_CACHE_HOME="$T/cache" "$AD" -s emul tap Ready; done; ! grep -q "input tap 500 900" "$T/calls" && grep -q "input tap 10 20" "$T/calls"'
+check "nor when there is no token to compare with" 'for l in 1,2 3,4 5,6; do rm -f "$tmpd/ad-reader.token"; FAKE=$l READER=fake AD_READER= XDG_CACHE_HOME="$T/cache" "$AD" -s emul tap Ready; done; ! grep -q "input tap 500 900" "$T/calls" && grep -q "input tap 10 20" "$T/calls"'
 check "tap with an empty text taps nothing" '! READER=real r tap "" 2>/dev/null && ! grep -q "input tap [0-9]" "$T/calls"'
 check "ui without the reader ends one that is running" '"$AD" -s emul ui >/dev/null; echo "tok proof" >"$tmpd/ad-reader.token"; "$AD" -s emul ui >/dev/null && grep -q "nc quit" "$T/calls" && [ ! -e "$tmpd/ad-reader.token" ]'
 exit $fail

@@ -484,7 +484,7 @@ case "$cmd" in help|devices|emu) S="" ;; *) S="$(pick "$TARGET")" ;; esac
 # Looking needs no lease; anything that can change the device does. A getter (night, font, ...
 # with no value) only looks.
 case "$cmd" in
-    help|devices|emu|serial|status|top|ui|find|wait|shot|zoom|record|logcat|crash|pkgs|perms) ;;
+    help|devices|emu|serial|status|top|ui|find|wait|reader-stop|shot|zoom|record|logcat|crash|pkgs|perms) ;;
     night|font|anim|airplane|density|size) [ $# -eq 0 ] || need_lease "$(lease_key "${TARGET:-$S}")" ;;
     locale) [ $# -le 1 ] || need_lease "$(lease_key "${TARGET:-$S}")" ;;
   *) need_lease "$(lease_key "${TARGET:-$S}")" ;;
@@ -687,16 +687,16 @@ dex_jar() { # <File.java>: prints the path of its dex jar, built once per versio
   fi
   echo "$jar"
 }
-# Prototype, on with AD_READER=1: Reader.java stays on the device between calls and answers in one
+# On unless AD_READER=0: Reader.java stays on the device between calls and answers in one
 # round trip, where uiautomator starts a VM and waits for an idle screen each time. It exits after 15 s
 # alone: while it is connected Android tells every app that accessibility is on, and uiautomator and
 # instrumentation tests cannot connect (READER_QUIT ends it at once; ui_xml and `ad reader-stop` do).
 # Fails when there is no reader; 3 when the "then" command may have run, so it must not run twice.
 READER_QUIT='[ ! -s /data/local/tmp/ad-reader.token ] || { read -r t p </data/local/tmp/ad-reader.token; echo "$t quit" | toybox nc -q 2 127.0.0.1 27183 >/dev/null 2>&1; rm -f /data/local/tmp/ad-reader.token; sleep 0.2; };'
 reader() { # <request> [then: a device command run with $1 $2 = the reply's words]
-  [ "${AD_READER:-}" = 1 ] && [[ "$1" != *$'\n'* ]] || return 1
+  [ "${AD_READER:-1}" != 0 ] && [[ "$1" != *$'\n'* ]] || return 1
   local jar dev out try rc
-  jar="$(dex_jar Reader.java)" || return 1
+  jar="$(dex_jar Reader.java 2>/dev/null)" || return 1   # no SDK here: uiautomator does it
   dev="ad-$(basename "$jar")"
   for try in 1 2; do
     rc=0
@@ -850,7 +850,8 @@ case "$cmd" in
   tap)     # with the reader, a tap on a text is found and tapped in the same round trip
     rc=1
     if [ -n "${1:-}" ] && { [ $# -eq 1 ] || { [ $# -eq 3 ] && [ "$2" = --wait ]; }; }; then
-      rc=0; xy="$(reader_seek find "${3:-0}" "$1" '[ $# -ne 2 ] || input tap $1 $2')" || rc=$?
+      # A second even without --wait: the tap before may still be opening this screen.
+      rc=0; xy="$(reader_seek find "${3:-1}" "$1" '[ $# -ne 2 ] || input tap $1 $2')" || rc=$?
     fi
     [ $rc != 3 ] || die "the connection failed around the tap: look (ad ui) before tapping '$1' again"
     if [ $rc = 0 ]; then

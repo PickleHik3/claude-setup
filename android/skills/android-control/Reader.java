@@ -23,7 +23,7 @@ import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Reads the screen for `ad` without starting uiautomator each time (AD_READER=1): one process keeps
+ * Reads the screen for `ad` without starting uiautomator each time: one process keeps
  * the accessibility connection open and answers on a loopback port, then exits when nobody asks.
  * Requests are one line, "TOKEN dump", "TOKEN quit" or "TOKEN find|gone MS TEXT"; the match is ui.py's
  * --find --xy. The token file holds "TOKEN PROOF": the first shows who asks, the second who answers.
@@ -150,7 +150,7 @@ public final class Reader {
             if (gone && root != null && at == null) return "gone";
             boolean settling = root == null || !gone && at != null;
             long now = SystemClock.elapsedRealtime();
-            if (!settling) settled = 0; else if (settled == 0) settled = now + SETTLE_MS;
+            if (!settling) settled = 0; else if (settled == 0 || at != null && last == null) settled = now + SETTLE_MS;
             boolean over = now >= (settling ? Math.max(end, settled) : end);
             if (root == null && over) return null;
             if (!gone && at != null && (over || Arrays.equals(at, last))) return at[0] + " " + at[1];
