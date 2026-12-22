@@ -656,6 +656,7 @@ pkg_of_apk() {
 }
 
 ui_xml() {
+  ! reader dump || return 0
   # Removed first: a dump that finds no idle screen can exit 0 and leave the one before it in place.
   sh_ "rm -f /sdcard/ad-ui.xml; uiautomator dump /sdcard/ad-ui.xml >/dev/null 2>&1; [ -s /sdcard/ad-ui.xml ]" </dev/null || die "uiautomator dump failed (screen animating? retry, or 'ad anim 0')"
   a exec-out cat /sdcard/ad-ui.xml </dev/null
@@ -672,19 +673,51 @@ esc() {
 # Multi-finger gestures: `input` moves one finger only, so Gesture.java runs on the device as the
 # shell user (app_process) and injects MotionEvents with several pointers. It is built into a dex
 # jar once per version (javac and d8 from the Android SDK, here), then pushed to each device once.
-gesture() { # <ms> <path>...
-  local src="$HERE/Gesture.java" sdk="${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}" ver jar dev plat d8 tmp out rc=0
-  ver="$(sha256sum "$src" | cut -c1-12)"
-  jar="${XDG_CACHE_HOME:-$HOME/.cache}/ad/gesture-$ver.jar"; dev="/data/local/tmp/ad-gesture-$ver.jar"
+dex_jar() { # <File.java>: prints the path of its dex jar, built once per version
+  local src="$HERE/$1" name="${1%.java}" sdk="${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}" jar plat d8 tmp out
+  jar="${XDG_CACHE_HOME:-$HOME/.cache}/ad/${name,,}-$(sha256sum "$src" | cut -c1-12).jar"
   if [ ! -f "$jar" ]; then
     plat="$(ls -d "$sdk"/platforms/android-*/android.jar 2>/dev/null | sort -V | tail -1)"
     d8="$(ls -d "$sdk"/build-tools/*/d8 2>/dev/null | sort -V | tail -1)"
-    command -v javac >/dev/null && [ -n "$plat" ] && [ -n "$d8" ] || die "pinch and fingers need javac, an SDK platform and build-tools (d8) on this machine to build their helper once"
+    command -v javac >/dev/null && [ -n "$plat" ] && [ -n "$d8" ] || die "$name needs javac, an SDK platform and build-tools (d8) on this machine to build its helper once"
     tmp="$(mktemp -d)"; mkdir -p "$(dirname "$jar")"
     javac -nowarn --release 8 -cp "$plat" -d "$tmp" "$src" 2>"$tmp/err" && "$d8" --min-api 24 --lib "$plat" --output "$tmp/out.jar" "$tmp"/*.class 2>>"$tmp/err" \
-      || { out="$(tail -5 "$tmp/err")"; rm -rf "$tmp"; die "could not build the gesture helper:\n$out"; }
+      || { out="$(tail -5 "$tmp/err")"; rm -rf "$tmp"; die "could not build the $name helper:\n$out"; }
     mv "$tmp/out.jar" "$jar"; rm -rf "$tmp"
   fi
+  echo "$jar"
+}
+# Prototype, on with AD_READER=1: Reader.java stays on the device between calls and answers in one
+# round trip, where uiautomator starts a VM and waits for an idle screen each time. It exits after 15 s
+# alone, because while it is connected Android tells every app that accessibility is on.
+reader() { # <request> [then: a device command run with $1 $2 = the reply's words]; fails when there is no reader
+  [ -n "${AD_READER:-}" ] || return 1
+  local jar dev out try
+  jar="$(dex_jar Reader.java)" || return 1
+  dev="ad-$(basename "$jar")"
+  for try in 1 2; do
+    out="$(printf '%s\n' "$1" | sh_ 'cd /data/local/tmp && IFS= read -r req
+      ask() { printf "%s %s\n" "$(cat ad-reader.token 2>/dev/null)" "$req" | toybox nc -q 120 127.0.0.1 27183 2>/dev/null; }
+      out=$(ask); case "$out" in ok*) ;; *)
+        [ -f '"$dev"' ] || { echo nojar; exit; }
+        umask 077; : >ad-reader.log
+        (CLASSPATH=/data/local/tmp/'"$dev"' setsid app_process / Reader 27183 15000 ad-reader.token >ad-reader.log 2>&1 </dev/null &)
+        i=0; while [ $i -lt 60 ] && ! [ -s ad-reader.log ]; do sleep 0.05; i=$((i+1)); done; out=$(ask) ;; esac
+      case "$out" in ok*) ;; *) echo failed; exit ;; esac
+      printf "%s\n" "$out"; set -- $(printf "%s" "${out#ok}" | head -c 40); '"${2:-}")" || return 1
+    case "$out" in
+      ok*) out="${out#ok}"; printf '%s' "${out#$'\n'}"; return 0 ;;
+      # 5 KB: sent on the command's stdin, since a push to a files=xfer host goes through R2.
+      nojar*) base64 "$jar" | sh_ "cd /data/local/tmp && rm -f ad-reader-*.jar && base64 -d >$dev && chmod 444 $dev" || return 1 ;;
+      *) return 1 ;;
+    esac
+  done
+  return 1
+}
+gesture() { # <ms> <path>...
+  local jar dev out rc=0
+  jar="$(dex_jar Gesture.java)" || exit 1
+  dev="/data/local/tmp/ad-$(basename "$jar")"
   sh_ "[ -f $dev ]" </dev/null 2>/dev/null || { sh_ "rm -f /data/local/tmp/ad-gesture-*.jar" </dev/null 2>/dev/null || true; a push "$jar" "$dev" >/dev/null 2>&1 || die "could not copy the gesture helper to the device"; }
   out="$(sh_ "CLASSPATH=$dev app_process / Gesture $*" </dev/null 2>&1)" || rc=$?
   [ $rc = 0 ] && ! grep -q 'Exception' <<<"$out" || die "the gesture was not injected:\n$(tail -4 <<<"$out")"
@@ -694,6 +727,11 @@ gesture() { # <ms> <path>...
 # fails (the screen is animating) counts as "not yet".
 wait_xy() { # <text> <seconds> [gone]
   local end=$((SECONDS + $2)) xml xy
+  if xy="$(reader "$([ -n "${3:-}" ] && echo gone || echo find) $(($2 * 1000)) $1")"; then
+    [ -n "$xy" ] || return 1
+    [ -n "${3:-}" ] || echo "$xy"
+    return 0
+  fi
   while :; do
     if xml="$( (ui_xml) 2>/dev/null)" && [ -n "$xml" ]; then
       xy="$(python3 "$HERE/ui.py" --find "$1" --xy <<<"$xml")" || xy=""
@@ -791,7 +829,12 @@ case "$cmd" in
            sh_ dumpsys battery 2>/dev/null | grep -E '^ *level' | sed 's/^ */battery /' || true ;;
 
   # --- acting (fast adb input; never changes the keyboard) ------------------------------
-  tap)     xy="$(resolve_xy "$@")" || exit 1; read -r x y <<<"$xy"; sh_ input tap "$x" "$y" ;;
+  tap)     # with the reader, a tap on a text is found and tapped in the same round trip
+    if ! [[ "${1:-}" =~ ^[0-9]+$ && "${2:-}" =~ ^[0-9]+$ ]] && { [ $# -eq 1 ] || { [ $# -eq 3 ] && [ "$2" = --wait ]; }; } \
+      && xy="$(reader "find $((${3:-0} * 1000)) $1" '[ $# -ne 2 ] || input tap $1 $2')"; then
+      [ -n "$xy" ] || die "no node matching '$1' on screen$([ -z "${3:-}" ] || echo " within $3 s") (run 'ad ui')"; exit
+    fi
+    xy="$(resolve_xy "$@")" || exit 1; read -r x y <<<"$xy"; sh_ input tap "$x" "$y" ;;
   long)    xy="$(resolve_xy "$@")" || exit 1; read -r x y <<<"$xy"; sh_ input swipe "$x" "$y" "$x" "$y" 800 ;;
   swipe)   # ad swipe up|down|left|right [ms]  or  ad swipe x1 y1 x2 y2 [ms]
     read -r w h <<<"$(sh_ wm size | tr -d '\r' | tail -1 | awk '{print $3}' | tr x ' ')"
