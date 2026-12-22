@@ -15,7 +15,7 @@ why it works as it does, what was measured, and what changed when.
 | `work` | task names and the number of `--tests` filters, or `run:<command>`. Option values are left out: a `-P` can hold a secret |
 | `slots`, `of` | slots it took, slots there were |
 | `others` | other slots held at the moment it started |
-| `workers` | the `--max-workers` that gradle-slot added, `-` for none |
+| `workers` | the `--max-workers` that gradle-slot added, `-` for none; for a `--run` job, the cap on the builds inside it |
 | `waited_s`, `held_s` | time in the queue, time holding the slots |
 | `cpu_busy_pct` | how busy the whole machine was while the job ran |
 | `mem_free_gb` | memory available when it started |

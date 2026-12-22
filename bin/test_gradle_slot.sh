@@ -137,6 +137,7 @@ check "workers per slot from the config file" '[ "$(last)" = "--max-workers=3 co
 rm "$HOME/.config/gradle-slots/workers"
 "$GS" --run -- "$GS" inner 2>/dev/null
 check "a build nested in --run gets the cap" '[ "$(last)" = "--max-workers=4 inner" ]'
+check "and the --run job's log line shows it" '[ "$(tail -1 "$HOME/.local/state/gradle-slots/jobs.tsv" | cut -f3,7 | tr "\t" " ")" = "run:gradle-slot 4" ]'
 
 # The job log.
 J="$HOME/.local/state/gradle-slots/jobs.tsv"
@@ -144,8 +145,11 @@ row() { tail -1 "$J" | cut -f"$1"; }
 FAKE_RC=3 FAKE_SLEEP=1 "$GS" --label lab :app:testDebugUnitTest --tests 'a.B*' --tests=c.D -Psecret=hunter2 -P other=hunter3 2>/dev/null
 check "log: label, tasks and filter count" '[ "$(row 2)" = lab ] && [ "$(row 3)" = ":app:testDebugUnitTest (tests:2)" ]'
 check "log: no option values" '! grep -q hunter "$J"'
+check "help is the header and nothing else" '"$GS" --help | tail -1 | grep -q "docs/gradle-slots.md"'
 check "log: slots, others, workers, result" '[ "$(row 4,5,6,7,12 | tr "\t" " ")" = "1 3 1 4 3" ]'
 check "log: held time" '[ "$(row 9)" -ge 1 ]'
+"$GS" --project-prop k=hunter4 --warning-mode all --some-new-option k=hunter5 build 2>/dev/null
+check "log: no value of a long option or an unknown one" '[ "$(row 3)" = build ] && ! grep -q hunter "$J"'
 check "log: header once, every row 12 fields" '[ "$(grep -c ^start "$J")" = 1 ] && [ "$(awk -F"\t" "NF!=12" "$J" | wc -l)" = 0 ]'
 GRADLE_SLOTS=1 "$GS" --label quitter q 2>/dev/null & pq=$!
 waitfor "$T/locks/wait-$pq" pid; sleep 1.2
