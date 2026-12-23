@@ -47,15 +47,16 @@ claude.mainBranch` names it). Before a branch lands there, it gets one review.
    Propose an owed device check only when it is high value and high importance; it is written down
    only once the user says yes in chat.
 
-   `merge-gated.sh` queues: sessions share the checkout, so it waits for the merge before it, then
-   merges, checks and pushes. Run it in the background and wait for it to finish; don't watch or
-   work around another session's merge.
+   `merge-gated.sh` queues: it waits for the merge before it, merges and checks in a worktree of its
+   own (`wt-merge-check`; never work there), and moves the main working branch only once the merge
+   passed. Run it in the background and wait for it to finish; don't watch or work around another
+   session's merge.
    - **What it pushes.** Earlier merges still waiting there go out too: each passed its own checks.
      Pass `--no-push` only when the user asked to hold this merge; later merges are then held with it.
-   - **A failed check** takes the merge out again. Merge the main working branch into yours in your
-     worktree, fix it there, review the new commits, run it again.
-   - **A conflict** calls the merge off. Resolve it the same way. For the merge commit, ask the
-     second round for `git show --remerge-diff <merge>`, which shows only what was resolved by hand.
+   - **A failed check or a conflict** leaves the main working branch as it was. Merge the branch the
+     output names into yours in your worktree, fix or resolve it there, review the new commits, run
+     it again. For the merge commit, ask the second round for `git show --remerge-diff <merge>`,
+     which shows only what was resolved by hand.
 
 A merge that needs no review (docs only, a revert):
 `cx stamp <worktree> --kind skip --reason TEXT`. Stamp and merge in separate Bash calls: the gate
