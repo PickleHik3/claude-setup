@@ -12,6 +12,8 @@ phone-usb 10.0.0.2:5555
 testdev   10.0.0.3:5555 wipe=ok
 emul      10.0.0.4:5555
 remote    10.0.0.5:5555 via=farhost files=xfer
+sleeper   10.0.0.6:5555 via=asleep start=a stop=b wake=wakeit
+plain     10.0.0.7:5555 via=asleep
 EOS
 # The device's /sdcard and /data are folders under $T/dev; other shell lines run in bash with a fake
 # curl, screencap, logcat and uiautomator.
@@ -90,7 +92,9 @@ EOS
 # ssh runs the command here, as the far host would, with that host's curl.
 cat >"$T/bin/ssh" <<'EOS'
 #!/usr/bin/env bash
+echo "ssh $*" >>"$T/calls"
 while [ $# -gt 0 ]; do case "$1" in -o) shift 2 ;; -*) shift ;; *) break ;; esac; done
+[ "$1" != asleep ] || exit 255
 shift; PATH="$T/far:$PATH" exec bash -c "$*"
 EOS
 cat >"$T/far/screenrecord" <<'EOS'
@@ -163,4 +167,9 @@ check "tap with an empty text taps nothing" '! READER=real r tap "" 2>/dev/null 
 check "ui without the reader ends one that is running" '"$AD" -s emul ui >/dev/null; echo "tok proof" >"$tmpd/ad-reader.token"; "$AD" -s emul ui >/dev/null && grep -q "nc quit" "$T/calls" && [ ! -e "$tmpd/ad-reader.token" ]'
 check "tap works without the Android SDK" 'ANDROID_SDK_ROOT=/none XDG_CACHE_HOME="$T/none" AD_READER= "$AD" -s emul tap Ready 2>"$T/err" && [ ! -s "$T/err" ] && grep -q "input tap 10 20" "$T/calls"'
 check "files a root adb left do not stop a tap" 'cp "$T/cache/ad/$jar" "$tmpd/ad-$jar"; for f in log token; do rm -f "$tmpd/ad-reader.$f"; echo x >"$tmpd/ad-reader.$f"; chmod 000 "$tmpd/ad-reader.$f"; done; XDG_CACHE_HOME="$T/cache" AD_READER= "$AD" -s emul tap Ready 2>/dev/null && grep -q "input tap 10 20" "$T/calls"'
+
+check "a host that does not answer names the command that wakes it" '! "$AD" -s sleeper top 2>"$T/err" && grep -q "run .wakeit wake., then try again" "$T/err"'
+check "without wake= it suggests ssh" '! "$AD" -s plain top 2>"$T/err" && grep -q "try: ssh asleep true" "$T/err"'
+check "devices says how to wake a sleeping slot" '"$AD" devices 2>/dev/null | grep -q "sleeper (unreachable, asleep? wakeit wake, free)"'
+check "a shared connection to a dead host ends by itself" '"$AD" -s remote top >/dev/null 2>&1; grep "^ssh " "$T/calls" | grep -q "ServerAliveInterval=3 -o ServerAliveCountMax=3"'
 exit $fail

@@ -51,9 +51,13 @@ connect_target() {
 # seen from there; it is never resolved here). adb=PATH names the remote adb (default `adb`). With
 # start=SCRIPT and stop=SCRIPT (paths relative to the remote home, run with `bash`) the line is a
 # remote emulator slot: leased, started and stopped like emu/emu2, and taken first by --any.
+# wake=COMMAND names a local command whose `wake` wakes a host that sleeps; ad only suggests it.
 # One ssh connection per host is reused (ControlMaster), so a call costs about 0.4 s (the remote
 # login shell and adb start up each time), not the seconds of a fresh ssh login.
-SSH_OPTS=(-o ControlMaster=auto -o "ControlPath=$HOME/.ssh/ad-cm-%C" -o ControlPersist=15m -o ConnectTimeout=5 -o BatchMode=yes)
+# The keepalives end a shared connection whose host fell asleep, in about 12 s: ConnectTimeout does not
+# cover a connection that is already open, and every later call would hang on it.
+SSH_OPTS=(-o ControlMaster=auto -o "ControlPath=$HOME/.ssh/ad-cm-%C" -o ControlPersist=15m -o ConnectTimeout=5 -o BatchMode=yes
+          -o ServerAliveInterval=3 -o ServerAliveCountMax=3)
 rrun() { # <ssh-host> cmd args...: run on the host under bash whatever its login shell; stdin passes through
   local host="$1" b64; shift
   [ -d "$HOME/.ssh" ] || mkdir -m 700 "$HOME/.ssh"
@@ -81,10 +85,10 @@ rcmd() { local n="$1"; shift; rrun "$(target_field "$n" via)" "$@"; }   # <targe
 # A probe is bounded (8 s): ssh's ConnectTimeout does not cover a remote adb that hangs.
 rdevices() { RTIMEOUT=8 rcmd "$1" bash -c '"$0" connect "$1" >/dev/null 2>&1; "$0" devices' "$(rbin "$1")" "$(rserial "$1")" </dev/null; }   # never reads stdin: a piped script must reach the command
 rprobe_die() { # <target> <rc> [output]: say why a probe of its host failed
-  local via; via="$(target_field "$1" via)"
+  local via wake; via="$(target_field "$1" via)"; wake="$(target_field "$1" wake)"
   case $2 in
-    255) die "cannot reach ssh host '$via' for $1 (try: ssh $via true)" ;;
-    124) die "$1: adb on '$via' did not answer within 8 s (its adb server may be restarting; try again)" ;;
+    255) die "cannot reach ssh host '$via' for $1 ($([ -n "$wake" ] && echo "it may be asleep: run '$wake wake', then try again" || echo "try: ssh $via true"))" ;;
+    124) die "$1: adb on '$via' did not answer within 8 s (its adb server may be restarting; try again${wake:+. If the host is asleep, run '$wake wake' first})" ;;
     *)   die "$1: ssh to '$via' works but its adb failed (exit $2; check adb= in the targets file)${3:+: $(tail -1 <<<"$3")}" ;;
   esac
 }
@@ -786,7 +790,7 @@ case "$cmd" in
     for k in $(rbadname); do echo "ad: skipping remote slot '$k' in $TARGETS: its name must use only letters, digits, . _ -" >&2; done
     for k in $(rtaken); do echo "ad: ignoring remote target '$k' in $TARGETS: that name belongs to a local emulator slot" >&2; done
     for k in $(rslots); do   # remote emulator slots: up or stopped as its host says, leased or free
-      if rdevices "$k" >/dev/null 2>&1; then if rslot_up "$k"; then st=up; else st=stopped; fi; else st=unreachable; fi
+      if rdevices "$k" >/dev/null 2>&1; then if rslot_up "$k"; then st=up; else st=stopped; fi; else st=unreachable; w="$(target_field "$k" wake)"; [ -z "$w" ] || st="unreachable, asleep? $w wake"; fi
       if lease_live "$k"; then st="$st, leased"; else st="$st, free"; fi
       line="$k ($st)  $line"
     done
