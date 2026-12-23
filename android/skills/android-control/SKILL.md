@@ -32,6 +32,9 @@ open. TARGET is one of:
   GPU.
   Install to it, and to a relayed phone, with `$A -s NAME install`: Gradle's own install cannot reach
   a remote slot and crawls over the relay to a phone.
+  When its host sleeps, `$A devices` shows it as unreachable and names the command that wakes it: for
+  `omen` and `omen2` that is `omen-power wake` (about 30 s). It refuses outside the user's working
+  hours; then ask the user, and add `--force` only on their word. `--any` skips a sleeping host.
 - An exact serial, or a unique piece of the model name.
 
 For any emulator, `$A lease acquire --any "purpose"` takes a free slot, a remote one first. The slots
