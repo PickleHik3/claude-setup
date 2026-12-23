@@ -44,10 +44,18 @@ claude.mainBranch` names it). Before a branch lands there, it gets one review.
    merging over a `fix-first` verdict is the user's decision.
 5. **Merge** with the project's merge command (`scripts/merge-gated.sh <branch>` in
    termux-launcher, `git merge --no-ff <branch>` elsewhere), then tell the user what landed.
-   `merge-gated.sh` pushes: first run `git log --oneline --first-parent origin/<main>..<main>`,
-   and if anything there is not yours, pass `--no-push` unless the user said to push it. Propose
-   an owed device check only when it is high value and high importance; it is written down only
-   once the user says yes in chat.
+   Propose an owed device check only when it is high value and high importance; it is written down
+   only once the user says yes in chat.
+
+   `merge-gated.sh` queues: sessions share the checkout, so it waits for the merge before it, then
+   merges, checks and pushes. Run it in the background and wait for it to finish; don't watch or
+   work around another session's merge.
+   - **What it pushes.** Earlier merges still waiting there go out too: each passed its own checks.
+     Pass `--no-push` only when the user asked to hold this merge; later merges are then held with it.
+   - **A failed check** takes the merge out again. Merge the main working branch into yours in your
+     worktree, fix it there, review the new commits, run it again.
+   - **A conflict** calls the merge off. Resolve it the same way. For the merge commit, ask the
+     second round for `git show --remerge-diff <merge>`, which shows only what was resolved by hand.
 
 A merge that needs no review (docs only, a revert):
 `cx stamp <worktree> --kind skip --reason TEXT`. Stamp and merge in separate Bash calls: the gate
