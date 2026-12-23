@@ -14,6 +14,9 @@ emul      10.0.0.4:5555
 remote    10.0.0.5:5555 via=farhost files=xfer
 sleeper   10.0.0.6:5555 via=asleep start=a stop=b wake=wakeit
 plain     10.0.0.7:5555 via=asleep
+noadb     10.0.0.8:5555 via=farhost adb=/none/adb start=a stop=b wake=wakeit
+dozer     10.0.0.9:5555 via=farhost start=$T/doze stop=$T/doze wake=wakeit
+napper    10.0.1.1:5555 via=naps start=$T/nap stop=$T/nap wake=wakeit
 EOS
 # The device's /sdcard and /data are folders under $T/dev; other shell lines run in bash with a fake
 # curl, screencap, logcat and uiautomator.
@@ -95,15 +98,17 @@ cat >"$T/bin/ssh" <<'EOS'
 echo "ssh $*" >>"$T/calls"
 while [ $# -gt 0 ]; do case "$1" in -o) shift 2 ;; -*) shift ;; *) break ;; esac; done
 [ "$1" != asleep ] || exit 255
+[ "$1" != naps ] || [ ! -e "$T/napping" ] || exit 255
 shift; PATH="$T/far:$PATH" exec bash -c "$*"
 EOS
 cat >"$T/far/screenrecord" <<'EOS'
 #!/usr/bin/env bash
 cp "$T/big" "$T/dev/sdcard/ad-rec.mp4"
 EOS
+echo "exit 255" >"$T/doze"; echo "touch $T/napping" >"$T/nap"   # the host drops off during, and right after, the start script
 chmod +x "$T"/bin/* "$T"/far/*
 export T PATH="$T/bin:$PATH" AD_TARGETS="$T/targets" AD_LEASES="$T/leases" AD_LOG=off AD_OWNER=test
-for d in phone phone-usb testdev emul remote 10.0.0.1:5555; do "$AD" -s $d lease acquire t >/dev/null || echo "no lease on $d"; done
+for d in phone phone-usb testdev emul remote sleeper dozer napper 10.0.0.1:5555; do "$AD" -s $d lease acquire t >/dev/null || echo "no lease on $d"; done
 fail=0
 check() { : >"$T/calls"; rm -f "$T/dumps"; if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; sed 's/^/       /' "$T/calls"; fail=1; fi; }
 wiped() { grep -qE 'uninstall|pm clear' "$T/calls"; }
@@ -170,6 +175,10 @@ check "files a root adb left do not stop a tap" 'cp "$T/cache/ad/$jar" "$tmpd/ad
 
 check "a host that does not answer names the command that wakes it" '! "$AD" -s sleeper top 2>"$T/err" && grep -q "run .wakeit wake., then try again" "$T/err"'
 check "without wake= it suggests ssh" '! "$AD" -s plain top 2>"$T/err" && grep -q "try: ssh asleep true" "$T/err"'
-check "devices says how to wake a sleeping slot" '"$AD" devices 2>/dev/null | grep -q "sleeper (unreachable, asleep? wakeit wake, free)"'
-check "a shared connection to a dead host ends by itself" '"$AD" -s remote top >/dev/null 2>&1; grep "^ssh " "$T/calls" | grep -q "ServerAliveInterval=3 -o ServerAliveCountMax=3"'
+check "devices says how to wake a sleeping slot" '"$AD" devices 2>/dev/null | grep -q "sleeper (unreachable, asleep? wakeit wake, leased)"'
+check "ssh gets the keepalives that end a dead shared connection" '"$AD" -s remote top >/dev/null 2>&1; grep "^ssh " "$T/calls" | grep -q "ServerAliveInterval=3 -o ServerAliveCountMax=3"'
+check "devices does not call a host asleep when only its adb is broken" '"$AD" devices 2>/dev/null | grep -q "noadb (unreachable, free)"'
+check "emu stop on a sleeping host says so" '! "$AD" -s sleeper emu stop 2>"$T/err" && grep -q "run .wakeit wake." "$T/err"'
+check "emu start says so when the host drops off during the script" '! "$AD" -s dozer emu start 2>"$T/err" && grep -q "run .wakeit wake." "$T/err"'
+check "emu start gives up early when the host drops off during the boot" '! timeout 30 "$AD" -s napper emu start 2>"$T/err" && grep -q "run .wakeit wake." "$T/err"'
 exit $fail

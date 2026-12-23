@@ -94,7 +94,7 @@ rprobe_die() { # <target> <rc> [output]: say why a probe of its host failed
 }
 rstate() { local out; out="$(rdevices "$1" 2>/dev/null)" || return; awk -v s="$(rserial "$1")" '$1==s {print $2; exit}' <<<"$out"; }   # adb state, empty when absent; fails when unreachable
 rslot_up() { [ "$(rstate "$1")" = device ]; }
-rslot_start() { # <target>: boot its emulator unless one is up or booting; 10 = it already was, 0 = started, 1 = the script failed (dies when the probe fails)
+rslot_start() { # <target>: boot its emulator unless one is up or booting; 10 = it already was, 0 = started, 1 = the script failed, 255 = its host dropped off meanwhile (dies when the probe fails)
   local st rc=0 out
   st="$(rstate "$1")" || rprobe_die "$1" $?
   [ "$st" = device ] && { echo "$1 is already running" >&2; return 10; }
@@ -111,13 +111,16 @@ rslot_start() { # <target>: boot its emulator unless one is up or booting; 10 = 
   # Start-script contract: exit 3 with an "already running" line = an emulator was running there, nothing launched.
   if [ $rc = 3 ] && grep -qx 'already running' "$out"; then rm -f "$out"; echo "$1 was already starting on its host" >&2; return 10; fi
   rm -f "$out"
+  [ $rc != 255 ] || return 255
   [ $rc = 0 ] || return 1   # 1: the script failed, maybe after launching
 }
 rslot_boot_wait() { # <target>: wait up to 3 min for sys.boot_completed
-  local b end=$((SECONDS + 180))   # wall clock, probes included
+  local b rc gone=0 end=$((SECONDS + 180))   # wall clock, probes included
   while [ $SECONDS -lt $end ]; do
-    b="$(RTIMEOUT=8 rcmd "$1" bash -c '"$0" connect "$1" >/dev/null 2>&1; "$0" -s "$1" shell getprop sys.boot_completed' "$(rbin "$1")" "$(rserial "$1")" </dev/null 2>/dev/null | tr -d '\r' || true)"
+    rc=0; b="$(RTIMEOUT=8 rcmd "$1" bash -c '"$0" connect "$1" >/dev/null 2>&1; "$0" -s "$1" shell getprop sys.boot_completed' "$(rbin "$1")" "$(rserial "$1")" </dev/null 2>/dev/null | tr -d '\r')" || rc=$?
     [ "$b" = 1 ] && return 0
+    if [ $rc = 255 ]; then gone=$((gone + 1)); else gone=0; fi
+    [ $gone -lt 3 ] || rprobe_die "$1" 255   # one lost probe is a blip, three in a row a host that is gone
     sleep 2
   done
   die "$1 did not finish booting within 3 minutes. If it is stuck, run 'ad -s $1 emu stop', then 'ad -s $1 emu start' again"
@@ -790,7 +793,11 @@ case "$cmd" in
     for k in $(rbadname); do echo "ad: skipping remote slot '$k' in $TARGETS: its name must use only letters, digits, . _ -" >&2; done
     for k in $(rtaken); do echo "ad: ignoring remote target '$k' in $TARGETS: that name belongs to a local emulator slot" >&2; done
     for k in $(rslots); do   # remote emulator slots: up or stopped as its host says, leased or free
-      if rdevices "$k" >/dev/null 2>&1; then if rslot_up "$k"; then st=up; else st=stopped; fi; else st=unreachable; w="$(target_field "$k" wake)"; [ -z "$w" ] || st="unreachable, asleep? $w wake"; fi
+      rc=0; rdevices "$k" >/dev/null 2>&1 || rc=$?
+      if [ $rc = 0 ]; then if rslot_up "$k"; then st=up; else st=stopped; fi
+      else   # 255: ssh got no answer; anything else is a host that is awake with a broken adb
+        st=unreachable; w="$(target_field "$k" wake)"; [ $rc != 255 ] || [ -z "$w" ] || st="unreachable, asleep? $w wake"
+      fi
       if lease_live "$k"; then st="$st, leased"; else st="$st, free"; fi
       line="$k ($st)  $line"
     done
@@ -804,6 +811,7 @@ case "$cmd" in
                if [ $rc != 10 ]; then   # the script ran: this lease owns stopping it, even if it or the boot wait failed
                  lease_locked lease_write "$SLOT" "$(lease_get "$SLOT" expires)" "$(lease_get "$SLOT" purpose)" 1
                fi
+               [ $rc != 255 ] || rprobe_die "$SLOT" 255
                [ $rc = 1 ] && die "$SLOT: its start script failed (release the lease to stop anything it launched)"
                rslot_boot_wait "$SLOT"   # also when it was already up: wait for sys.boot_completed
                exit 0
@@ -817,7 +825,9 @@ case "$cmd" in
              seen_mark "$SLOT"   # a boot this session made is no surprise to it
              [ $running = 0 ] && lease_locked lease_write "$SLOT" "$(lease_get "$SLOT" expires)" "$(lease_get "$SLOT" purpose)" 1 ;;
       stop)  if is_rslot "$SLOT"; then
-               rslot_stop "$SLOT" || die "$SLOT: its stop script failed"
+               rc=0; rslot_stop "$SLOT" || rc=$?
+               [ $rc != 255 ] || rprobe_die "$SLOT" 255
+               [ $rc = 0 ] || die "$SLOT: its stop script failed"
                lease_locked lease_write "$SLOT" "$(lease_get "$SLOT" expires)" "$(lease_get "$SLOT" purpose)" 0   # nothing left for a release to stop
                echo "$SLOT stopped"
              else systemctl --user stop "$(slot_field "$SLOT" unit)" && echo "$SLOT stopped"
