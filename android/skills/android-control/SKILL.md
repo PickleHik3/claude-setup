@@ -67,6 +67,11 @@ Every agent shares the adb server on port 5037; keep `ANDROID_ADB_SERVER_PORT` u
   before you change `night`, `font`, `locale`, `airplane`, `size` or `density`, and restore what you
   changed. Note `$A -s NAME top` first and leave the same app in front. A locked screen is the
   user's to unlock.
+  A phone whose targets line has `front=PKG` takes input, screenshots, `ui` and `find` only while that
+  app is in front: `ad` looks right before each one and refuses otherwise. A recording is checked at its
+  start only, so keep it short. A refusal means someone
+  may be using the phone: stop and ask. `AD_ANYWHERE=1` before one command is for a screen the user
+  agreed to, such as a permission dialog or a wake-up.
 - **A test tablet** may run an experimental OS: separate its glitches from app bugs.
 - **Emulators** hold no user data, so destructive steps go there: first runs, cleared data, airplane
   mode, odd sizes. Others share them, so restore what you change.
@@ -141,6 +146,8 @@ keyboard, gestures, motion and the final look still need a device.
 - **Logs:** `$A logclear` before the repro, `$A logcat PKG` after it: it prints the last 300 lines and
   ends. `--out FILE` saves everything, `--lines N` prints more, `--follow` streams until you stop it.
   `$A crash` shows the last crash. More in [references/debugging.md](references/debugging.md).
+- **A restart** (emulators): `$A reboot` shuts Android down properly, so apps hear it; `$A reboot --forced`
+  cuts it off as a freeze does, with nothing saved first. Both return when apps can start again.
 - **User conditions** (dark, large font, Arabic RTL, offline, permissions, process death, other screen
   sizes): [references/user-emulation.md](references/user-emulation.md).
 - **Inside the app:** `$A runas PKG "command"` runs as a debuggable app, in its data folder. An app's

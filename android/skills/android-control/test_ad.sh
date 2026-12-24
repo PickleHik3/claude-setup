@@ -17,6 +17,9 @@ plain     10.0.0.7:5555 via=asleep
 noadb     10.0.0.8:5555 via=farhost adb=/none/adb start=a stop=b wake=wakeit
 dozer     10.0.0.9:5555 via=farhost start=$T/doze stop=$T/doze wake=wakeit
 napper    10.0.1.1:5555 via=naps start=$T/nap stop=$T/nap wake=wakeit
+held      10.0.0.6:5555 front=com.me,com.me.two hw=HW1
+other     10.0.0.7:5555 wipe=ok
+farslot   10.0.1.2:5555 via=farhost start=a stop=b
 EOS
 # The device's /sdcard and /data are folders under $T/dev; other shell lines run in bash with a fake
 # curl, screencap, logcat and uiautomator.
@@ -24,7 +27,7 @@ mkdir -p "$T/dev/sdcard" "$T/dev/data/local/tmp" "$T/far"
 cat >"$T/bin/adb" <<'EOS'
 #!/usr/bin/env bash
 map() { sed -E "s#(^|[ <>])/(sdcard|data)/#\\1$T/dev/\\2/#g; s#f=/data/#f=$T/dev/data/#g" <<<"$1"; }
-[ "$1" = devices ] && { echo "List of devices"; for i in 1 2 3 4 5; do echo "10.0.0.$i:5555 device"; done; exit; }
+[ "$1" = devices ] && { echo "List of devices"; for i in 1 2 3 4 5 6 7 8; do echo "10.0.0.$i:5555 device"; done; echo "10.0.1.2:5555 device"; exit; }
 [ "$1" = connect ] && exit
 [ "$1" = -s ] && { dev="$2"; shift 2; }
 echo "$dev $*" >>"$T/calls"
@@ -32,6 +35,11 @@ case "$1" in
   shell) shift
     case "$*" in
       *getprop*qemu*) [ "$dev" = 10.0.0.4:5555 ] && echo 1; echo ;;
+      *get-started-user-state*) cat "$T/boot"; echo 1; sed 1d "$T/up" | grep . || echo RUNNING_UNLOCKED; : >"$T/up" ;;
+      *ro.serialno*) case "$dev" in 10.0.0.[68]:*) echo HW1 ;; esac ;;
+      *boot_id*) cat "$T/boot" ;;
+      "svc power reboot"|*sysrq-trigger*) echo "$RANDOM.$RANDOM" >"$T/boot" ;;
+      "su 0 id -u") echo 0 ;;
       pidof*) [ -n "${PIDOF:-}" ] && echo 42 ;;
       *uninstall*|"pm "*|"am "*|"input "*) : ;;
       *) PATH="$T/far:$PATH" bash --posix -c "$(map "$*")" ;;   # posix: a failed ": >file" ends it, as on the device
@@ -74,6 +82,16 @@ case "${READER:-}" in
   fake) for first in ok "none ok" " ok"; do echo "$first"; echo "500 900"; done | sed -n "${FAKE:-1,2}p" ;;
 esac
 EOS
+# The focused window, $FRONT's, is a popup: only its owner says whose it is. With LEAVES=1 that is another app's from
+# the second look at the screen on.
+cat >"$T/far/dumpsys" <<'EOS'
+#!/usr/bin/env bash
+[ "$1" = window ] && [ -n "${FRONT:-}" ] || exit 0
+own="$FRONT"; [ -z "${LEAVES:-}" ] || [ "$(cat "$T/dumps" 2>/dev/null || echo 0)" -lt 2 ] || own=com.chat
+printf '  Window #1 Window{aa u0 StatusBar}:\n    mOwnerUid=1 package=com.android.systemui appop=NONE\n'
+printf '  Window #2 Window{bb u0 PopupWindow:1}:\n    mOwnerUid=2 showForAllUsers=false package=%s appop=NONE\n' "$own"
+printf '  mCurrentFocus=Window{bb u0 PopupWindow:1}\n'
+EOS
 cat >"$T/far/input" <<'EOS'
 #!/usr/bin/env bash
 echo "input $*" >>"$T/calls"
@@ -108,7 +126,8 @@ EOS
 echo "exit 255" >"$T/doze"; echo "touch $T/napping" >"$T/nap"   # the host drops off during, and right after, the start script
 chmod +x "$T"/bin/* "$T"/far/*
 export T PATH="$T/bin:$PATH" AD_TARGETS="$T/targets" AD_LEASES="$T/leases" AD_LOG=off AD_OWNER=test
-for d in phone phone-usb testdev emul remote sleeper dozer napper 10.0.0.1:5555; do "$AD" -s $d lease acquire t >/dev/null || echo "no lease on $d"; done
+echo first >"$T/boot"; : >"$T/up"
+for d in phone phone-usb testdev emul remote sleeper dozer napper held other farslot 10.0.0.1:5555 10.0.0.6:5555 10.0.0.8:5555; do "$AD" -s $d lease acquire t >/dev/null || echo "no lease on $d"; done
 fail=0
 check() { : >"$T/calls"; rm -f "$T/dumps"; if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; sed 's/^/       /' "$T/calls"; fail=1; fi; }
 wiped() { grep -qE 'uninstall|pm clear' "$T/calls"; }
@@ -131,6 +150,30 @@ check "a line that only names the word is allowed" '"$AD" -s phone shell "echo u
 check "clear works on an emulator" '"$AD" -s emul clear com.x && wiped'
 check "clear works on a wipe=ok device" '"$AD" -s testdev clear com.x && wiped'
 check "an ordinary shell command is not held up" '"$AD" -s phone shell am start x && ! grep -q getprop "$T/calls"'
+
+sent() { grep -qE 'input [a-z]|screencap|screenrecord|uiautomator' "$T/calls"; }
+for c in "tap 1 2" "long 1 2" "swipe up" "type hi" "key ENTER" back home "shot $T/no.png" "record 1 $T/no.mp4" ui "find x" "zoom 1,1,2,2 $T/no.png" \
+  "shell input tap 1 2" "shell screencap -p /sdcard/x.png" "adb exec-out screencap -p" "adb shell input keyevent 4" "shell sleep 0; input tap 1 2" "shell sendevent /dev/input/event1 1 2 3"; do
+  check "someone else's app in front stops: $c" '! FRONT=com.chat "$AD" -s held '"$(printf '%q ' $c)"' >/dev/null 2>"$T/err" && ! sent && grep -q "com.chat is in front on held" "$T/err"'
+done
+check "so it does when the phone is named by its serial" '! FRONT=com.chat "$AD" -s 10.0.0.6:5555 tap 1 2 2>/dev/null && ! sent'
+check "and by a serial no line names, as over USB" '! FRONT=com.chat "$AD" -s 10.0.0.8:5555 tap 1 2 2>/dev/null && ! sent && FRONT=com.me "$AD" -s 10.0.0.8:5555 tap 1 2 && sent'
+for c in "shell sh" "adb shell" "shell sh -s"; do
+  check "a script piped to it is read first: $c" '! FRONT=com.chat "$AD" -s held '"$c"' <<<"sleep 0; input tap 1 2" 2>/dev/null && ! grep -q "input tap" "$T/calls"'
+done
+check "a piped script that sends nothing runs whole" '[ "$(FRONT=com.chat "$AD" -s held shell sh <<<"echo one; echo two")" = "$(printf "one\ntwo")" ]'
+check "and when nothing says who is in front" '! "$AD" -s held tap 1 2 2>/dev/null && ! sent'
+check "an app of front= gets its input, in a popup too" 'FRONT=com.me "$AD" -s held tap 1 2 && FRONT=com.me.two "$AD" -s held shell input tap 3 4 && grep -q "input tap 1 2" "$T/calls" && grep -q "input tap 3 4" "$T/calls"'
+check "the front app is asked for after the wait, not before" '! LEAVES=1 APPEARS=2 FRONT=com.me "$AD" -s held tap Ready --wait 5 2>/dev/null && ! grep -q "input tap" "$T/calls"'
+check "AD_ANYWHERE=1 lets one through" 'AD_ANYWHERE=1 FRONT=com.chat "$AD" -s held tap 1 2 && sent'
+check "reading about input is not input" 'FRONT=com.chat "$AD" -s held shell dumpsys input >/dev/null'
+check "nor is an emulator on another host, not even for its serial" 'FRONT=com.chat "$AD" -s farslot tap 1 2 && sent && ! grep -qE "dumpsys|serialno" "$T/calls"'
+check "a target without front= is not asked" 'FRONT=com.chat "$AD" -s emul tap 1 2 && ! grep -q dumpsys "$T/calls"'
+
+check "reboot is refused on a phone" '! "$AD" -s phone reboot 2>/dev/null && ! grep -qE "svc|sysrq" "$T/calls"'
+check "reboot is refused on a real device that may be wiped" '! "$AD" -s other reboot 2>/dev/null && ! grep -qE "svc|sysrq" "$T/calls"'
+check "reboot restarts properly, and waits for the storage to unlock" 'printf "\nRUNNING_LOCKED\n" >"$T/up"; "$AD" -s emul reboot | grep -q "restarted (proper)" && grep -q "svc power reboot" "$T/calls" && [ "$(grep -c get-started-user-state "$T/calls")" = 2 ]'
+check "reboot --forced skips the shutdown" '"$AD" -s emul reboot --forced | grep -q "restarted (forced)" && grep -q sysrq "$T/calls" && ! grep -q svc "$T/calls"'
 
 cp "$T/big" "$T/dev/sdcard/v.mp4"; cp "$T/small" "$T/dev/sdcard/s.txt"
 check "a large pull from the phone goes through R2" '"$AD" -s phone adb pull /sdcard/v.mp4 "$T/v" >/dev/null && cmp -s "$T/big" "$T/v" && grep -q "xfer get" "$T/calls" && ! grep -q " pull " "$T/calls"'
@@ -168,6 +211,8 @@ check "the reader finds and taps in one go" 'READER=real r tap Ready && grep -q 
 check "a miss by the reader is an error and taps nothing" '! READER=real r tap Nope 2>/dev/null && ! grep -q "input tap [0-9]" "$T/calls"'
 check "another app on the reader's port is not believed" 'READER=fake r tap Ready && ! grep -q "input tap 500 900" "$T/calls" && grep -q "input tap 10 20" "$T/calls"'
 check "nor when there is no token to compare with" 'for l in 1,2 3,4 5,6; do rm -f "$tmpd/ad-reader.token"; FAKE=$l READER=fake AD_READER= XDG_CACHE_HOME="$T/cache" "$AD" -s emul tap Ready; done; ! grep -q "input tap 500 900" "$T/calls" && grep -q "input tap 10 20" "$T/calls"'
+check "on a phone with front= the reader finds, and the tap waits for the answer" 'cp "$T/cache/ad/$jar" "$tmpd/ad-$jar"; echo "tok proof" >"$tmpd/ad-reader.token"
+  h() { AD_READER= XDG_CACHE_HOME="$T/cache" READER=real "$AD" -s held tap Ready; }; ! FRONT=com.chat h 2>/dev/null && ! grep -q "input tap" "$T/calls" && FRONT=com.me h && grep -q "nc still" "$T/calls" && [ "$(grep -c "shell input tap 50 60" "$T/calls")" = 1 ]'
 check "tap with an empty text taps nothing" '! READER=real r tap "" 2>/dev/null && ! grep -q "input tap [0-9]" "$T/calls"'
 check "ui without the reader ends one that is running" '"$AD" -s emul ui >/dev/null; echo "tok proof" >"$tmpd/ad-reader.token"; "$AD" -s emul ui >/dev/null && grep -q "nc quit" "$T/calls" && [ ! -e "$tmpd/ad-reader.token" ]'
 check "tap works without the Android SDK" 'ANDROID_SDK_ROOT=/none XDG_CACHE_HOME="$T/none" AD_READER= "$AD" -s emul tap Ready 2>"$T/err" && [ ! -s "$T/err" ] && grep -q "input tap 10 20" "$T/calls"'
