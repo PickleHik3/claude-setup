@@ -31,6 +31,8 @@ Look for:
 Do not run builds, Gradle, test suites, emulators or devices: the session builds after the merge
 and a second build would fight it for the shared daemon. Use git and file reads only. Report a
 finding only after checking it against the code; one that holds is worth more than five maybes.
+Trace a fix you suggest the same way: name what else the call clears or restarts, and who reads that.
+A state you call harmless gets the same trace.
 
 Write the report to the path you were given, nothing before or after this format:
 1. First line: `VERDICT: merge`, `VERDICT: fix-first` or `VERDICT: reject`. Any P0 or P1

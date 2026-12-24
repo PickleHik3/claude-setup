@@ -58,6 +58,12 @@ check "suite: FULL_SUITE resets per command" deny 'FULL_SUITE=1 true; gradle-slo
 check "tests filter" allow "gradle-slot :app:testDebugUnitTest --tests 'com.termux.app.FooTest'"
 check "tests= filter" allow 'gradle-slot :app:testDebugUnitTest --tests=com.termux.app.FooTest'
 check "package filter" allow "gradle-slot :app:testDebugUnitTest --tests 'com.termux.app.controlbar.*'"
+check "touched-tests filters" allow 'gradle-slot :app:testDebugUnitTest $(scripts/touched-tests.sh v2-redesign)'
+check "touched-tests, then a task and a log" allow 'cd wt && gradle-slot :app:testDebugUnitTest $(scripts/touched-tests.sh v2-redesign 2>/dev/null) :app:assembleDebug > x.log 2>&1'
+check "touched-tests in quotes or backticks" allow 'gradle-slot :app:testDebugUnitTest `scripts/touched-tests.sh dev`'
+check "another substitution" deny 'gradle-slot :app:testDebugUnitTest $(cat notes.txt)'
+check "touched-tests in another command" deny 'scripts/touched-tests.sh v2-redesign; gradle-slot :app:testDebugUnitTest'
+check "touched-tests, then a bare suite" deny 'gradle-slot :app:testDebugUnitTest $(scripts/touched-tests.sh dev) && gradle-slot :app:testDebugUnitTest'
 check "FULL_SUITE=1" allow 'FULL_SUITE=1 gradle-slot testDebugUnitTest --continue'
 check "compile unit tests" allow 'gradle-slot :app:compileDebugUnitTestJavaWithJavac'
 check "testing-named non-test task" allow 'gradle-slot :app:testDebugUnitTestReport'
