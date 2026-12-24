@@ -105,7 +105,7 @@ def stamp_problem(path):
     except (OSError, ValueError):
         return "its stamp file is unreadable"
     kind = rec.get("kind") if isinstance(rec, dict) else None
-    if kind in ("skip", "asset"):
+    if kind in ("skip", "asset", "small"):
         return None
     if kind == "review":
         v = rec.get("verdict")
@@ -150,7 +150,8 @@ def main():
             deny("%s (head %s) cannot be merged into %s: %s. Follow the pre-merge-review "
                  "skill: spawn the code-reviewer agent on it with base %s, which stamps its "
                  "verdict, then merge. A docs-only change or a revert: `cx stamp <worktree> "
-                 "--kind skip --reason TEXT`. New commits after a review need a new review. "
+                 "--kind skip --reason TEXT`. A small change on top of a commit reviewed as "
+                 "merge: `--kind small`, which refuses what needs a new review. "
                  "Stamp and merge in separate Bash calls: the gate checks the whole command "
                  "before any of it runs."
                  % (ref, sha[:12], current, problem, current))

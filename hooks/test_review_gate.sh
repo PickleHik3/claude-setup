@@ -50,6 +50,8 @@ echo 'garbage' > "$CX_STATE/stamps/$SHA_Y"
 check "malformed stamp" deny 'git merge worktree-agent-y'
 echo '{"kind":"skip","reason":"docs"}' > "$CX_STATE/stamps/$SHA_Y"
 check "skip stamp" allow 'git merge worktree-agent-y'
+echo '{"kind":"small","reason":"x"}' > "$CX_STATE/stamps/$SHA_Y"
+check "small stamp" allow 'git merge worktree-agent-y'
 echo '{"kind":"review","verdict":"merge"}' > "$CX_STATE/stamps/$SHA_Y"
 check "stamp for head" allow 'git merge worktree-agent-y'
 check "merge-gated.sh with stamp" allow 'scripts/merge-gated.sh worktree-agent-y'
