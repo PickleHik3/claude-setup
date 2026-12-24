@@ -578,13 +578,14 @@ wipes() { # a raw adb or shell command line that would, also inside sh -c '...' 
 # refused when it cannot be told. AD_ANYWHERE=1 lets one command through, on a screen the user agreed to.
 # hw=SERIALNO (`getprop ro.serialno`) beside it knows the phone by any route: USB, wireless debugging.
 front_pkgs() { # the front= of this device, by whichever name or serial it was reached
-  local f n hw=""
-  ! is_slot "${TARGET:-}" && [ -f "$TARGETS" ] || return 0
+  local f n hw="" theirs
+  ! is_slot "${TARGET:-}" && ! is_rslot "${TARGET:-}" && [ -f "$TARGETS" ] || return 0
   f="$(target_field "${TARGET:-}" front)"
   if [ -z "$f" ]; then
     for n in $(awk '!/^#/ && / front=/ {print $1}' "$TARGETS"); do
-      [ -n "$hw" ] || hw="$(sh_ getprop ro.serialno </dev/null 2>/dev/null | tr -d '\r')" || true
-      if [ "$(rserial "$n")" = "$S" ] || { [ -n "$hw" ] && [ "$(target_field "$n" hw)" = "$hw" ]; } || [ "$(lease_serial "$n")" = "$S" ]; then f="$(target_field "$n" front)"; break; fi
+      theirs="$(target_field "$n" hw)"
+      [ -z "$theirs" ] || [ -n "$hw" ] || hw="$(sh_ getprop ro.serialno </dev/null 2>/dev/null | tr -d '\r')" || true
+      if [ "$(rserial "$n")" = "$S" ] || { [ -n "$hw" ] && [ "$theirs" = "$hw" ]; } || [ "$(lease_serial "$n")" = "$S" ]; then f="$(target_field "$n" front)"; break; fi
     done
   fi
   echo "$f"

@@ -19,6 +19,7 @@ dozer     10.0.0.9:5555 via=farhost start=$T/doze stop=$T/doze wake=wakeit
 napper    10.0.1.1:5555 via=naps start=$T/nap stop=$T/nap wake=wakeit
 held      10.0.0.6:5555 front=com.me,com.me.two hw=HW1
 other     10.0.0.7:5555 wipe=ok
+farslot   10.0.1.2:5555 via=farhost start=a stop=b
 EOS
 # The device's /sdcard and /data are folders under $T/dev; other shell lines run in bash with a fake
 # curl, screencap, logcat and uiautomator.
@@ -26,7 +27,7 @@ mkdir -p "$T/dev/sdcard" "$T/dev/data/local/tmp" "$T/far"
 cat >"$T/bin/adb" <<'EOS'
 #!/usr/bin/env bash
 map() { sed -E "s#(^|[ <>])/(sdcard|data)/#\\1$T/dev/\\2/#g; s#f=/data/#f=$T/dev/data/#g" <<<"$1"; }
-[ "$1" = devices ] && { echo "List of devices"; for i in 1 2 3 4 5 6 7 8; do echo "10.0.0.$i:5555 device"; done; exit; }
+[ "$1" = devices ] && { echo "List of devices"; for i in 1 2 3 4 5 6 7 8; do echo "10.0.0.$i:5555 device"; done; echo "10.0.1.2:5555 device"; exit; }
 [ "$1" = connect ] && exit
 [ "$1" = -s ] && { dev="$2"; shift 2; }
 echo "$dev $*" >>"$T/calls"
@@ -126,7 +127,7 @@ echo "exit 255" >"$T/doze"; echo "touch $T/napping" >"$T/nap"   # the host drops
 chmod +x "$T"/bin/* "$T"/far/*
 export T PATH="$T/bin:$PATH" AD_TARGETS="$T/targets" AD_LEASES="$T/leases" AD_LOG=off AD_OWNER=test
 echo first >"$T/boot"; : >"$T/up"
-for d in phone phone-usb testdev emul remote sleeper dozer napper held other 10.0.0.1:5555 10.0.0.6:5555 10.0.0.8:5555; do "$AD" -s $d lease acquire t >/dev/null || echo "no lease on $d"; done
+for d in phone phone-usb testdev emul remote sleeper dozer napper held other farslot 10.0.0.1:5555 10.0.0.6:5555 10.0.0.8:5555; do "$AD" -s $d lease acquire t >/dev/null || echo "no lease on $d"; done
 fail=0
 check() { : >"$T/calls"; rm -f "$T/dumps"; if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; sed 's/^/       /' "$T/calls"; fail=1; fi; }
 wiped() { grep -qE 'uninstall|pm clear' "$T/calls"; }
@@ -166,6 +167,7 @@ check "an app of front= gets its input, in a popup too" 'FRONT=com.me "$AD" -s h
 check "the front app is asked for after the wait, not before" '! LEAVES=1 APPEARS=2 FRONT=com.me "$AD" -s held tap Ready --wait 5 2>/dev/null && ! grep -q "input tap" "$T/calls"'
 check "AD_ANYWHERE=1 lets one through" 'AD_ANYWHERE=1 FRONT=com.chat "$AD" -s held tap 1 2 && sent'
 check "reading about input is not input" 'FRONT=com.chat "$AD" -s held shell dumpsys input >/dev/null'
+check "nor is an emulator on another host, not even for its serial" 'FRONT=com.chat "$AD" -s farslot tap 1 2 && sent && ! grep -qE "dumpsys|serialno" "$T/calls"'
 check "a target without front= is not asked" 'FRONT=com.chat "$AD" -s emul tap 1 2 && ! grep -q dumpsys "$T/calls"'
 
 check "reboot is refused on a phone" '! "$AD" -s phone reboot 2>/dev/null && ! grep -qE "svc|sysrq" "$T/calls"'
