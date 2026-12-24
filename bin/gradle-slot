@@ -188,11 +188,15 @@ STORE="$(dirname "$(readlink -f "$0")")/apk-store"
 apk_types() { # the APKs these arguments build in their standard form: "debug", "staging", both or nothing
   local a out=""
   [ "$RUN" = 0 ] && [ -x "$STORE" ] || return 0
-  # Settings that change what is inside the APK while the commit stays the same.
-  [ -z "${WAYLAND_ABIS:-}${TERMUX_PACKAGE_VARIANT:-}${TLSTORE_LOCAL:-}" ] || return 0
+  # Settings that change what is inside the APK, or which files come out, while the commit stays the
+  # same. TERMUX_APP_VERSION_NAME is let through: the install scripts put the commit's own hash in it.
+  [ -z "${WAYLAND_ABIS:-}${TERMUX_PACKAGE_VARIANT:-}${TLSTORE_LOCAL:-}${TERMUX_APK_VERSION_TAG:-}" ] || return 0
+  [ -z "${TERMUX_SPLIT_APKS_FOR_DEBUG_BUILDS:-}${JITPACK_NDK_VERSION:-}${GRADLE_USER_HOME:-}" ] || return 0
+  [ -z "$(compgen -e ORG_GRADLE_PROJECT_)" ] || return 0
   for a in "${CMD[@]:1}"; do
     case "$a" in
       -Pwayland=true|-Pghostty=true) ;;
+      -x*|--exclude-task*|-g*|--gradle-user-home*|-Dorg.gradle.project.*) return 0 ;;
       -P*|--project-prop*|-I*|--init-script*|-c|--settings-file*|-b|--build-file*|-p|--project-dir*|--include-build*|-m|--dry-run) return 0 ;;
       assembleDebug|:app:assembleDebug) out="$out debug" ;;
       assembleStaging|:app:assembleStaging) out="$out staging" ;;
@@ -284,6 +288,6 @@ while :; do
 done
 # Kept only when the checkout was the same clean commit before and after the build.
 if [ "$rc" = 0 ] && [ -n "$HEAD0" ] && [ "$(clean_head)" = "$HEAD0" ]; then
-  for t in $APKS; do "$STORE" save --type "$t" </dev/null >/dev/null 2>&1; done
+  for t in $APKS; do "$STORE" save --type "$t" --commit "$HEAD0" </dev/null >/dev/null 2>&1; done
 fi
 exit "$rc"
