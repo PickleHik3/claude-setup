@@ -554,20 +554,58 @@ dev_put() { # <local file> <path on a drop= phone>: a large file out, over adb w
   if [ -n "$ok" ]; then echo "$1 -> $dst (through R2)"; else echo "ad: R2 failed, pushing over adb" >&2; a push "$1" "$dst"; fi
 }
 screenshot() { # <local png>: at full quality, whatever the link
+  front_gate
   if is_relayed; then far_out "$1" "screencap -p" || die "the screenshot did not arrive"; else a exec-out screencap -p >"$1"; fi
 }
 # Wiping an app's data is for emulators: on a phone it takes the user's settings, keys and files with
 # it. Fails closed, whatever name or serial the device was reached by; wipe=ok on a target's line in
 # $TARGETS opts a test device in.
-may_wipe() { # <what>
+is_test_device() {
   [ "$(target_field "${TARGET:-}" wipe)" = ok ] && return 0
-  [[ "$(sh_ 'getprop ro.boot.qemu; getprop ro.kernel.qemu' </dev/null 2>/dev/null | tr -d '\r')" == *1* ]] && return 0
+  [[ "$(sh_ 'getprop ro.boot.qemu; getprop ro.kernel.qemu' </dev/null 2>/dev/null | tr -d '\r')" == *1* ]]
+}
+may_wipe() { # <what>
+  ! is_test_device || return 0
   die "$1 wipes the app's data, and ${TARGET:-$S} is not an emulator. Install without --fresh to keep it, and check a first run on an emulator"
 }
 wipes() { # a raw adb or shell command line that would, also inside sh -c '...' or after ; and &&
   local w line="$*"; line="${line//[\"\'\\]/}"
   for w in "$@"; do case "$w" in -*|wait-for-*) ;; uninstall) return 0 ;; *) break ;; esac; done   # adb's own, past its options
   [[ "$line" =~ (^|[^A-Za-z0-9_.-])(pm|package)[[:space:]]+(clear|uninstall)([^A-Za-z0-9_-]|$) ]]
+}
+# A personal phone is in someone's hand. front=PKG[,PKG...] on its line in $TARGETS keeps input and
+# pictures of its screen to the moments one of those apps has it: asked right before each one, and
+# refused when it cannot be told. AD_ANYWHERE=1 lets one command through, on a screen the user agreed to.
+front_pkgs() { # the front= of this device, by whichever name or serial it was reached
+  local f n
+  ! is_slot "${TARGET:-}" && [ -f "$TARGETS" ] || return 0
+  f="$(target_field "${TARGET:-}" front)"
+  if [ -z "$f" ]; then
+    for n in $(awk '!/^#/ && / front=/ {print $1}' "$TARGETS"); do
+      if [ "$(rserial "$n")" = "$S" ] || [ "$(lease_serial "$n")" = "$S" ]; then f="$(target_field "$n" front)"; break; fi
+    done
+  fi
+  echo "$f"
+}
+front_owner() { # the package that owns the focused window (a popup's title does not name it), or nothing
+  sh_ "dumpsys window | grep -E 'mCurrentFocus=Window|^ *Window #|mOwnerUid='" </dev/null 2>/dev/null | tr -d '\r' | awk '
+    function id(line) { sub(/.*Window\{/, "", line); sub(/ .*/, "", line); return line }
+    /mCurrentFocus=/ { if (focus == "") focus = id($0); next }
+    /Window #/ { w = id($0); next }
+    / package=/ { p = $0; sub(/.* package=/, "", p); sub(/ .*/, "", p); owner[w] = p }
+    END { print owner[focus] }'
+}
+front_gate() { # call it right before the input or the picture, after any wait
+  local want now="" i
+  [ "${AD_ANYWHERE:-0}" != 1 ] || return 0
+  want="$(front_pkgs)"; [ -n "$want" ] || return 0
+  for i in 1 2 3; do now="$(front_owner)" || now=""; [ -z "$now" ] || break; sleep 0.4; done   # none for a moment while windows change
+  [ -z "$now" ] || [[ ",$want," != *",$now,"* ]] || return 0
+  die "not sent: ${now:-nothing that can be told (screen off or locked?)} is in front on ${TARGET:-$S}, not $want. Someone may be using it: leave it and ask. AD_ANYWHERE=1 lets one command through, on a screen the user agreed to"
+}
+drives() { # a raw adb or shell command line that sends input or takes the screen's picture or text
+  local line="$*"; line="${line//[\"\'\\]/}"; line="${line//dumpsys input/}"
+  [[ "$line" =~ (^|[^A-Za-z0-9_.-])(input[[:space:]]+[a-z-]|(screencap|screenrecord|uiautomator|monkey)([^A-Za-z0-9_.-]|$)) ]]
 }
 rscp() { scp -q "${SSH_OPTS[@]}" "$@"; }
 a() {
@@ -746,6 +784,7 @@ gesture() { # <ms> <path>...
   jar="$(dex_jar Gesture.java)" || exit 1
   dev="/data/local/tmp/ad-$(basename "$jar")"
   sh_ "[ -f $dev ]" </dev/null 2>/dev/null || { sh_ "rm -f /data/local/tmp/ad-gesture-*.jar" </dev/null 2>/dev/null || true; a push "$jar" "$dev" >/dev/null 2>&1 || die "could not copy the gesture helper to the device"; }
+  front_gate
   out="$(sh_ "CLASSPATH=$dev app_process / Gesture $*" </dev/null 2>&1)" || rc=$?
   [ $rc = 0 ] && ! grep -q 'Exception' <<<"$out" || die "the gesture was not injected:\n$(tail -4 <<<"$out")"
 }
@@ -854,6 +893,28 @@ case "$cmd" in
         done ;;
       *)     die "usage: ad -s emu|emu2 emu start|stop   (ad emu reap: timer)\n       ad -s REMOTE emu start|stop   (a via=/start= target)" ;;
     esac ;;
+  reboot)  # ad reboot [--forced]   (an emulator: restart Android, back when apps can start)
+    how=proper; for x in "$@"; do case "$x" in --forced) how=forced ;; *) die "usage: ad reboot [--forced]" ;; esac; done
+    is_test_device || die "reboot is for emulators: ${TARGET:-$S} would lose what is running, and its adb over the network"
+    brief() { if [ -n "$VIA" ]; then RTIMEOUT=8 rcmd "$TARGET" "$(rbin "$TARGET")" -s "$S" shell "$1" </dev/null; else timeout 8 adb -s "$S" shell "$1" </dev/null; fi 2>/dev/null | tr -d '\r'; }
+    was="$(brief 'cat /proc/sys/kernel/random/boot_id')" || was=""
+    [ -n "$was" ] || die "cannot read the boot id of ${TARGET:-$S}, so a restart could not be told from none"
+    t0=$SECONDS
+    if [ $how = forced ]; then   # as after a freeze: no shutdown broadcast, nothing saved first
+      [ "$(brief 'su 0 id -u')" = 0 ] || die "--forced needs root (a Google APIs image, not a Play Store one)"
+      brief "su 0 sh -c 'echo b > /proc/sysrq-trigger'" || true
+    else brief 'svc power reboot' || true; fi   # adb reboot would skip the shutdown broadcast that apps hear
+    # Up = a new kernel, the boot done, and the user's storage unlocked: before that an app "does not exist".
+    up=""
+    while [ $((SECONDS - t0)) -lt 240 ]; do
+      sleep 2
+      [ -z "$VIA" ] || RTIMEOUT=8 rcmd "$TARGET" "$(rbin "$TARGET")" connect "$S" </dev/null >/dev/null 2>&1 || true
+      st="$(brief 'cat /proc/sys/kernel/random/boot_id; getprop sys.boot_completed; am get-started-user-state 0')" || st=""
+      [[ "$st" == *$'\n1\n'*RUNNING_UNLOCKED* ]] && [ "${st%%$'\n'*}" != "$was" ] && { up=1; break; }
+    done
+    [ -n "$up" ] || die "${TARGET:-$S} was not back 4 minutes after a $how restart; if it is stuck, 'emu stop' and 'emu start' it"
+    k="$(lease_key "${TARGET:-$S}")"; ! is_slot "$k" || seen_mark "$k"   # a restart this session made is no surprise to it
+    echo "restarted ($how) in $((SECONDS - t0)) s, boot $(brief 'settings get global boot_count' || true)" ;;
   serial)  [ -z "$VIA" ] || die "$TARGET runs on $VIA: it has no serial here, so Gradle cannot install to it; build the APK and use 'ad -s $TARGET install APK'"
            echo "$S" ;;   # for ANDROID_SERIAL
   status)  echo "serial:  $S"
@@ -864,8 +925,10 @@ case "$cmd" in
 
   # --- acting (fast adb input; never changes the keyboard) ------------------------------
   tap)     # with the reader, a tap on a text is found and tapped in the same round trip
-    rc=1
-    if [ -n "${1:-}" ] && { [ $# -eq 1 ] || { [ $# -eq 3 ] && [ "$2" = --wait ]; }; }; then
+    rc=1; guarded="$(front_pkgs)"
+    # Where the front app is asked for, that comes between finding the text and the tap.
+    if [ -n "$guarded" ]; then [ $# -ne 1 ] || set -- "$1" --wait 1
+    elif [ -n "${1:-}" ] && { [ $# -eq 1 ] || { [ $# -eq 3 ] && [ "$2" = --wait ]; }; }; then
       # A second even without --wait: the tap before may still be opening this screen.
       rc=0; xy="$(reader_seek still "${3:-1}" "$1" '[ $# -ne 2 ] || input tap $1 $2')" || rc=$?
     fi
@@ -873,11 +936,12 @@ case "$cmd" in
     if [ $rc = 0 ]; then
       [ -n "$xy" ] || die "no node matching '$1' on screen$([ -z "${3:-}" ] || echo " within $3 s") (run 'ad ui')"; exit
     fi
-    xy="$(resolve_xy "$@")" || exit 1; read -r x y <<<"$xy"; sh_ input tap "$x" "$y" ;;
+    xy="$(resolve_xy "$@")" || exit 1; read -r x y <<<"$xy"; front_gate; sh_ input tap "$x" "$y" ;;
   reader-stop) sh_ "$READER_QUIT" </dev/null ;;   # frees uiautomator and instrumentation tests at once
-  long)    xy="$(resolve_xy "$@")" || exit 1; read -r x y <<<"$xy"; sh_ input swipe "$x" "$y" "$x" "$y" 800 ;;
+  long)    xy="$(resolve_xy "$@")" || exit 1; read -r x y <<<"$xy"; front_gate; sh_ input swipe "$x" "$y" "$x" "$y" 800 ;;
   swipe)   # ad swipe up|down|left|right [ms]  or  ad swipe x1 y1 x2 y2 [ms]
     read -r w h <<<"$(sh_ wm size | tr -d '\r' | tail -1 | awk '{print $3}' | tr x ' ')"
+    front_gate
     case "${1:-}" in
       up)    sh_ input swipe $((w/2)) $((h*7/10)) $((w/2)) $((h*3/10)) "${2:-300}" ;;
       down)  sh_ input swipe $((w/2)) $((h*3/10)) $((w/2)) $((h*7/10)) "${2:-300}" ;;
@@ -885,7 +949,7 @@ case "$cmd" in
       right) sh_ input swipe $((w*2/10)) $((h/2)) $((w*8/10)) $((h/2)) "${2:-300}" ;;
       *)     sh_ input swipe "$@" ;;
     esac ;;
-  type)    sh_ input text "$(esc "$*")" ;;   # ASCII only
+  type)    front_gate; sh_ input text "$(esc "$*")" ;;   # ASCII only
   pinch)   # ad pinch in|out [TEXT | X Y] [--dist PX] [--angle DEG] [MS]   (two fingers, about the screen centre or an element)
     dir="${1:-}"; shift || true
     [ "$dir" = in ] || [ "$dir" = out ] || die "usage: ad pinch in|out [TEXT | X Y] [--dist PX] [--angle DEG] [MS]"
@@ -916,15 +980,15 @@ case "$cmd" in
     [[ "$ms" =~ ^[0-9]+$ ]] && [ $# -ge 1 ] || die "usage: ad fingers MS x,y:x,y x,y:x,y [...]   (each path is one finger; e.g. a two-finger swipe down: ad fingers 300 400,600:400,1500 700,600:700,1500)"
     for p in "$@"; do [[ "$p" =~ ^[0-9]+,[0-9]+(:[0-9]+,[0-9]+)+$ ]] || die "fingers: '$p' is not a path (x,y:x,y[:x,y ...], whole pixels)"; done
     gesture "$ms" "$@" ;;
-  key)     for k in "$@"; do sh_ input keyevent "KEYCODE_${k#KEYCODE_}"; done ;;
-  back)    sh_ input keyevent KEYCODE_BACK ;;
-  home)    sh_ input keyevent KEYCODE_HOME ;;
+  key)     front_gate; for k in "$@"; do sh_ input keyevent "KEYCODE_${k#KEYCODE_}"; done ;;
+  back)    front_gate; sh_ input keyevent KEYCODE_BACK ;;
+  home)    front_gate; sh_ input keyevent KEYCODE_HOME ;;
   launch)  act="$(sh_ cmd package resolve-activity --brief -c android.intent.category.LAUNCHER "$1" | tail -1 | tr -d '\r')"
            [ -n "$act" ] || die "no launcher activity for $1 (installed?)"; sh_ am start -W -n "$act" | grep -E 'Status|TotalTime|Error' ;;
 
   # --- looking (fast, no LLM) --------------------------------------------------------
   top)     sh_ dumpsys window 2>/dev/null | grep -E 'mCurrentFocus|mFocusedApp' | sed 's/^ *//' ;;
-  ui)      ui_dump "$@" ;;
+  ui)      front_gate; ui_dump "$@" ;;   # the screen's text is as private as its picture
   find)    ui_dump --find "$1" ;;
   wait)    # ad wait TEXT [SECONDS] [--gone]   (default 10 s; exit 1 when it did not happen)
     text="${1:?usage: ad wait TEXT [SECONDS] [--gone]}"; shift; secs=10; gone=""
@@ -934,6 +998,7 @@ case "$cmd" in
   shot)    out="${1:-/tmp/ad-$(date +%H%M%S).png}"; mkdir -p "$(dirname "$out")"; screenshot "$out"; echo "$out" ;;
   record)  # ad record SECONDS [out.mp4]  (screenrecord; frame loop where there is no encoder)
     secs="${1:-10}"; out="${2:-/tmp/ad-$(date +%H%M%S).mp4}"; mkdir -p "$(dirname "$out")"
+    front_gate
     if sh_ screenrecord --time-limit "$secs" /sdcard/ad-rec.mp4 2>/dev/null; then
       dev_get /sdcard/ad-rec.mp4 "$out" || die "the recording did not arrive; it is on the device as /sdcard/ad-rec.mp4"; sh_ rm -f /sdcard/ad-rec.mp4; echo "$out"; exit 0
     fi
@@ -1075,6 +1140,7 @@ case "$cmd" in
   # --- raw -------------------------------------------------------------------------------
   adb)     # on a relayed phone a large file goes through R2 here too, as it does on a files=xfer host
     ! wipes "$@" || may_wipe "$*"
+    ! drives "$@" || front_gate
     if [ $# -eq 3 ] && [ "$1" = push ] && [ -z "$VIA" ] && [ -f "$2" ] && [ "$(stat -c %s "$2")" -ge "$R2_MIN" ] \
       && is_relayed && sh_ 'command -v curl' </dev/null >/dev/null 2>&1; then dev_put "$2" "$3"; exit; fi
     if [ "${1:-}" = pull ] && { [ $# -eq 2 ] || [ $# -eq 3 ]; } && [ "${2:0:1}" != - ] && is_relayed && sh_ "[ -f $(printf '%q' "$2") ]" </dev/null; then
@@ -1082,12 +1148,13 @@ case "$cmd" in
       dev_get "$2" "$dst"; echo "$2 -> $dst"; exit
     fi
     a "$@" ;;
-  shell)   ! wipes shell "$@" || may_wipe "$*"; sh_ "$@" ;;
+  shell)   ! wipes shell "$@" || may_wipe "$*"; ! drives "$@" || front_gate; sh_ "$@" ;;
 
   help|*)
     sed -n '/^# ad —/,/^set -e/p' "$0" | head -3
     grep -E '^  [a-z|-]+\)' "$0" | sed -E 's/^  ([a-z|-]+)\).*/  \1/' | tr '\n' ' '; echo
     echo "  lease acquire|release|status: one driver per device; changing a device needs its lease"
+    echo "  a target with front=PKG in $TARGETS takes input and screenshots only while that app is in front; AD_ANYWHERE=1 for one command"
     echo "  emulator pool: -s emu (writable) and emu2 (read-only, reset on stop); 2 slots, no more"
     echo "  lease acquire --any [--for MIN] [--wait] \"purpose\": lease the first free emulator slot (remote emulator targets first)"
     echo "  remote targets: a via=SSH_ALIAS line runs adb on that host; with start=/stop= it is a remote emulator slot (see targets.example)"
