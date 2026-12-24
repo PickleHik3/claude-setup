@@ -19,6 +19,8 @@ claude.mainBranch` names it). Before a branch lands there, it gets one review.
      tacked on, and keep the final ones.
    - **Checks.** The tests the change touches and the project's contract checks
      (`scripts/contract-tests.sh` in termux-launcher).
+   - **Order.** Undo, and any state that depends on the order of steps, gets a seeded random test:
+     mixes of every step, each Undo held against what stood before that step.
 
    Done when each path that applies has been tried, or goes in the brief as not tried.
 2. **Commit** everything on the branch. The review covers the head commit; a later commit needs a
