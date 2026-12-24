@@ -9,6 +9,7 @@
   cx collect <out-dir> [--from NAME|all] [--count N] [--since EPOCH]
   cx stamp <worktree> --report FILE --verdict merge|fix-first|reject
   cx stamp <worktree> --kind skip --reason TEXT
+  cx stamp <worktree> --kind small --reason TEXT   a small change on top of a commit reviewed as merge
 
 Each job prints the report path on success. Exit 0 ok, 75 usage limit, 1 other failure.
 `cx review` falls back Codex > claude on ~/.claude_lib > claude on the own account (CX_CLAUDE,
@@ -344,8 +345,57 @@ def stamp_accepts(sha):
         rec = json.loads((state_root() / "stamps" / sha).read_text())
     except (OSError, ValueError):
         return False
-    return isinstance(rec, dict) and (rec.get("kind") in ("skip", "asset") or
+    return isinstance(rec, dict) and (rec.get("kind") in ("skip", "asset", "small") or
                                       (rec.get("kind") == "review" and rec.get("verdict") == "merge"))
+
+
+SMALL_LINES = 30  # why 30: docs/review-rounds.md
+
+
+def is_docs_or_test(path):
+    """Paths a small stamp takes at any size: documents, and test code."""
+    parts = path.split("/")
+    name = parts[-1]
+    if parts[0] == "agents" or any(p in ("skills", "agent-skills", "cx-prompts") for p in parts[:-1]):
+        return False    # what an agent runs on
+    return (name.endswith(".md") or parts[0] == "docs"
+            or any(p in ("test", "androidTest", "tests") for p in parts[:-1])
+            or name.startswith("test_") or name.rsplit(".", 1)[0].endswith("_test"))
+
+
+def last_review(wt):
+    """(sha, verdict) of the last review of this branch in this worktree."""
+    here = (str(Path(wt).resolve()), git(wt, "rev-parse", "--abbrev-ref", "HEAD"))
+    last = (0, "", "")
+    for f in (state_root() / "stamps").glob("*"):
+        try:
+            rec = json.loads(f.read_text())
+            if rec.get("kind") == "review" and (rec.get("worktree"), rec.get("branch")) == here:
+                last = max(last, (f.stat().st_mtime_ns, f.name, rec.get("verdict") or ""))
+        except (OSError, ValueError, AttributeError):
+            continue
+    return last[1:]
+
+
+def small_problem(wt, base):
+    """None when base..HEAD is small enough to go in without another review, else why not."""
+    if git(wt, "rev-list", "--merges", "-n", "1", base + "..HEAD"):
+        return "a branch was merged in since"
+    r = subprocess.run(["git", "-C", str(wt), "diff", "--numstat", "--no-renames", "-z", base, "HEAD"],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        return "git could not compare the two commits"
+    lines = 0
+    for row in filter(None, r.stdout.split("\0")):
+        added, removed, path = row.split("\t", 2)
+        if is_docs_or_test(path):
+            continue
+        if added == "-":
+            return "%s is a binary file" % path
+        lines += int(added) + int(removed)
+    if lines > SMALL_LINES:
+        return "%d lines of code changed since, and %d is the most" % (lines, SMALL_LINES)
+    return None
 
 
 def precheck(kind, out=None, brief=None, nano=True):
@@ -1222,10 +1272,29 @@ def cmd_asset(a):
 
 
 def cmd_stamp(a):
-    if a.kind == "skip" and not a.reason:
-        print("cx stamp: --kind skip needs --reason", file=sys.stderr)
+    if a.kind in ("skip", "small") and not a.reason:
+        print("cx stamp: --kind %s needs --reason" % a.kind, file=sys.stderr)
         return 1
-    if a.kind != "skip" and not a.report:
+    if a.kind == "small":
+        base, verdict = last_review(a.worktree)
+        why = None
+        if not base:
+            why = "this branch has no review yet"
+        elif git(a.worktree, "merge-base", base, "HEAD") != base:
+            why, base = "a rebase or an amend took out the reviewed commit %s" % base[:12], ""
+        elif verdict != "merge":
+            why = "the last review (%s) said %s" % (base[:12], verdict or "nothing usable")
+        elif base == git(a.worktree, "rev-parse", "HEAD"):
+            print("%s is already reviewed as merge" % base)
+            return 0
+        else:
+            why = small_problem(a.worktree, base)
+        if why:
+            print("cx stamp: not a small change, %s: have it reviewed%s" % (
+                why, " (git diff %s..HEAD)" % base[:12] if base else ""), file=sys.stderr)
+            return 1
+        a.reason = "%s (on %s)" % (a.reason, base[:12])
+    if a.kind not in ("skip", "small") and not a.report:
         print("cx stamp: --report FILE is required", file=sys.stderr)
         return 1
     if a.report and not Path(a.report).is_file():
@@ -1260,7 +1329,7 @@ def main(argv=None):
     p.add_argument("--count", type=int, default=1); p.add_argument("--since", type=int)
     p.set_defaults(f=cmd_collect)
     p = sub.add_parser("stamp"); p.add_argument("worktree"); p.add_argument("--report")
-    p.add_argument("--kind", choices=["review", "asset", "skip"], default="review")
+    p.add_argument("--kind", choices=["review", "asset", "skip", "small"], default="review")
     p.add_argument("--reason"); p.add_argument("--verdict", choices=["merge", "fix-first", "reject"])
     p.set_defaults(f=cmd_stamp)
     a = ap.parse_args(argv)

@@ -23,8 +23,8 @@ claude.mainBranch` names it). Before a branch lands there, it gets one review.
      mixes of every step, each Undo held against what stood before that step.
 
    Done when each path that applies has been tried, or goes in the brief as not tried.
-2. **Commit** everything on the branch. The review covers the head commit; a later commit needs a
-   new review.
+2. **Commit** everything on the branch. The review covers the head commit; step 4 says what a later
+   commit needs.
 3. **Review.** Spawn the `code-reviewer` agent with:
    - the worktree path and the base (the main working branch);
    - what the change is for, in the user's words, and anything deliberately left for later, so it
@@ -36,18 +36,26 @@ claude.mainBranch` names it). Before a branch lands there, it gets one review.
    It writes the report, stamps the head commit with its verdict and returns the P0 and P1
    findings. Run it in the background and carry on checking the change meanwhile. Keep the device
    or emulator leased until the last round's verdict is in: a finding is often settled by one look.
-4. **Fix.** Read the whole report and check each finding against the code. Fix every one that holds
-   and that a user could run into, **whatever its rating**: the same bug has been rated P1 by one
-   review and P3 by the next. What is left (no user can reach it, or it is the user's decision)
-   goes to the user by name. After fixes, review again (step 3) as a **second round**: name the
-   commit the first round stamped and its report, say which finding each new commit answers, and
-   ask for `git diff <stamped>..HEAD` only. A second round costs about a third of a first, so a
-   one-line follow-up gets one too, docs included: every round on release notes has found a false
-   line. Stop once a round raises only cases no user would meet, and give the user those findings:
-   merging over a `fix-first` verdict is the user's decision.
+4. **Fix.** Read the whole report and check each finding against the code, then make every fix in one
+   batch:
+   - **P0 and P1** that hold: fix them all.
+   - **P2 and P3** that hold: fix those someone meets in **normal use**, going by the scenario in the
+     finding. The rest (a rare order of steps, a missing test, leftovers, wording in a comment) go to
+     the user when you report the merge, one line each. They don't hold the merge up.
+
+   What the batch needs next depends on the last verdict:
+   - **After `merge`:** run the tests it touches, then
+     `cx stamp <worktree> --kind small --reason TEXT`. It takes docs, tests and a few lines of code on
+     top of the reviewed commit. When it refuses, the batch gets a second round.
+   - **After `fix-first`:** a **second round**. Review again (step 3): name the commit the last round
+     stamped and its report, say which finding each new commit answers, and ask for
+     `git diff <stamped>..HEAD` only.
+
+   Done when the head commit has a `merge` or a small stamp. Merging over a `fix-first` verdict is the
+   user's decision.
 5. **Whole suite**, for a change the touched tests cannot cover (`scripts/touched-tests.sh` names on
-   stderr what it leaves to the full suite): once, on the commit that got the `merge` verdict. Only
-   one runs at a time on the machine, and each commit after it needs another.
+   stderr what it leaves to the full suite): once, on the stamped head that will be merged. Only one
+   runs at a time on the machine, and each commit after it needs another.
 6. **Merge** with the project's merge command (`scripts/merge-gated.sh <branch>` in
    termux-launcher, `git merge --no-ff <branch>` elsewhere), then tell the user what landed.
    Propose an owed device check only when it is high value and high importance; it is written down
@@ -68,7 +76,7 @@ A merge that needs no review (docs only, a revert):
 `cx stamp <worktree> --kind skip --reason TEXT`. Stamp and merge in separate Bash calls: the gate
 reads the whole command before any of it runs.
 
-`hooks/review-gate.py` denies a merge into the main working branch whose head has no `merge`
-stamp. Without `claude.mainBranch` set, it gates branches in `.claude/worktrees/` and
+`hooks/review-gate.py` denies a merge into the main working branch whose head has no `merge`, small
+or skip stamp. Why the rounds are kept few: `docs/review-rounds.md` in claude-setup. Without `claude.mainBranch` set, it gates branches in `.claude/worktrees/` and
 `worktree-agent-*` branches instead. Long-lived branches that merge in reviewed already (dev into
 v2-redesign) are listed with `git config --add claude.noReviewBranch <name>`.

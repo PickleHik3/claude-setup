@@ -548,6 +548,102 @@ class T(unittest.TestCase):
         rc, _, _ = self.run_cx("stamp", str(self.wt), "--kind", "skip", "--reason", "docs only")
         self.assertEqual(rc, 0)
 
+    # ---- small stamps ----
+    def commit(self, path, text, *more):
+        f = self.wt / path
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(text) if isinstance(text, bytes) else f.write_text(text)
+        for args in (["add", "-A"], ["commit", "-qm", path]):
+            subprocess.run(["git", "-C", str(self.wt), "-c", "user.name=t", "-c", "user.email=t@t"] + args,
+                           check=True, capture_output=True)
+        return self.sha()
+
+    def reviewed(self, verdict="merge"):
+        rep = self.d / "r.md"
+        rep.write_text("VERDICT: %s\n" % verdict)
+        self.assertEqual(self.run_cx("stamp", str(self.wt), "--report", str(rep), "--verdict", verdict)[0], 0)
+        return self.sha()
+
+    def small(self):
+        rc, _, err = self.run_cx("stamp", str(self.wt), "--kind", "small", "--reason", "x")
+        return rc, err
+
+    def test_small_stamp_needs_a_merge_review_behind_it(self):
+        self.commit("app/a.java", "a\n")
+        rc, err = self.small()
+        self.assertEqual(rc, 1)
+        self.assertIn("no review yet", err)
+        self.reviewed("fix-first")
+        self.commit("app/a.java", "b\n")
+        rc, err = self.small()
+        self.assertEqual(rc, 1)
+        self.assertIn("said fix-first", err)
+        self.assertFalse((self.d / "state" / "stamps" / self.sha()).exists())
+
+    def test_small_stamp_takes_docs_tests_and_a_few_lines(self):
+        base = self.reviewed()
+        self.commit("docs/a.txt", "x\n" * 500)
+        self.commit("AGENTS.md", "x\n" * 500)
+        self.commit("app/src/test/java/ATest.java", "x\n" * 500)
+        self.commit("app/src/main/A.java", "x\n" * 30)
+        self.assertEqual(self.small(), (0, ""))
+        st = self.stamp()
+        self.assertEqual(st["kind"], "small")
+        self.assertIn(base[:12], st["reason"])
+        self.assertTrue(cx.stamp_accepts(self.sha()))
+
+    def test_small_stamps_add_up_from_the_reviewed_commit(self):
+        self.reviewed()
+        self.commit("app/A.java", "x\n" * 20)
+        self.assertEqual(self.small()[0], 0)
+        self.commit("app/B.java", "x\n" * 20)
+        rc, err = self.small()
+        self.assertEqual(rc, 1)
+        self.assertIn("40 lines", err)
+
+    def test_small_stamp_refuses_binaries_moves_and_merges(self):
+        self.commit("app/big.java", "x\n" * 40)
+        self.reviewed()
+        base = self.sha()
+        g = lambda *a: subprocess.run(["git", "-C", str(self.wt), "-c", "user.name=t", "-c", "user.email=t@t"] + list(a),
+                                      check=True, capture_output=True)
+        self.commit("app/i.png", b"\0\1\2")
+        self.assertIn("binary", self.small()[1])
+        g("reset", "-q", "--hard", base)
+        g("mv", "app/big.java", "app/moved.java")
+        g("commit", "-qm", "move")
+        self.assertIn("80 lines", self.small()[1])
+        g("reset", "-q", "--hard", base)
+        g("checkout", "-q", "-b", "side")
+        self.commit("docs/s.md", "x\n")
+        g("checkout", "-q", "-")
+        self.commit("docs/t.md", "x\n")
+        g("merge", "-q", "--no-ff", "side", "-m", "m")
+        self.assertIn("merged in", self.small()[1])
+
+    def test_small_stamp_goes_by_the_branchs_own_last_review(self):
+        self.reviewed()
+        self.commit("app/A.java", "x\n")
+        self.reviewed("fix-first")
+        subprocess.run(["git", "-C", str(self.wt), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q",
+                        "--amend", "-m", "amended"], check=True, capture_output=True)
+        self.assertIn("took out the reviewed commit", self.small()[1])
+        self.reviewed()
+        subprocess.run(["git", "-C", str(self.wt), "checkout", "-q", "-b", "other"], check=True, capture_output=True)
+        self.commit("app/B.java", "x\n")
+        self.assertIn("no review yet", self.small()[1])
+
+    def test_small_stamp_counts_what_agents_run_on(self):
+        for path in ("skills/a/SKILL.md", "agents/a.md", "resources/agent-skills/a/b.md", "bin/cx-prompts/a.md"):
+            self.assertFalse(cx.is_docs_or_test(path), path)
+        for path in ("docs/agents/testing.md", "README.md", "app/src/test/skills.md"):
+            self.assertTrue(cx.is_docs_or_test(path), path)
+
+    def test_small_stamp_leaves_a_review_as_it_is(self):
+        self.reviewed()
+        self.assertEqual(self.small()[0], 0)
+        self.assertEqual(self.stamp()["kind"], "review")
+
     # ---- manual route ----
     def manual_brief(self, section=True):
         b = self.d / "mbrief.md"
