@@ -129,6 +129,11 @@ keyboard, gestures, motion and the final look still need a device.
 
 - **Install:** `$A install app.apk` keeps the app's data; `--fresh` (emulators) uninstalls first so
   the first run shows. Then launch it and check `$A crash`. Phones are usually arm64.
+- **An older version, to compare with:** don't check it out and build it. `apk-store get COMMIT` prints the
+  path of the APK already built from that commit (`--abi arm64-v8a` for a phone, `--type staging`), and
+  `$A install "$(apk-store get v2-redesign^1)"` swaps it in with the app's data kept. When it has none, it
+  names the nearest one; build only if that will not do, and the build is then stored for the next session.
+  Keep a patched or signed build others may want with `apk-store put FILE NAME`, not in your scratchpad.
 - **Files:** `$A adb push FILE PATH` and `$A adb pull PATH FILE`. On a relayed target, large files go
   through Cloudflare R2 by themselves, both ways (installs, pushes, pulls, screenshots, recordings,
   logs), so don't upload by hand or shrink a recording first. Pack a folder into one file. `xfer` must
