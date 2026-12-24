@@ -918,13 +918,13 @@ case "$cmd" in
     else brief 'svc power reboot' || true; fi   # adb reboot would skip the shutdown broadcast that apps hear
     # Up = a new kernel, the boot done, and the user's storage unlocked: before that an app "does not exist".
     up=""
-    while [ $((SECONDS - t0)) -lt 240 ]; do
+    while [ $((SECONDS - t0)) -lt 420 ]; do   # 174 s seen on a busy machine
       sleep 2
       [ -z "$VIA" ] || RTIMEOUT=8 rcmd "$TARGET" "$(rbin "$TARGET")" connect "$S" </dev/null >/dev/null 2>&1 || true
       st="$(brief 'cat /proc/sys/kernel/random/boot_id; getprop sys.boot_completed; am get-started-user-state 0')" || st=""
       [[ "$st" == *$'\n1\n'*RUNNING_UNLOCKED* ]] && [ "${st%%$'\n'*}" != "$was" ] && { up=1; break; }
     done
-    [ -n "$up" ] || die "${TARGET:-$S} was not back 4 minutes after a $how restart; if it is stuck, 'emu stop' and 'emu start' it"
+    [ -n "$up" ] || die "${TARGET:-$S} was not back 7 minutes after a $how restart; if it is stuck, 'emu stop' and 'emu start' it"
     k="$(lease_key "${TARGET:-$S}")"; ! is_slot "$k" || seen_mark "$k"   # a restart this session made is no surprise to it
     echo "restarted ($how) in $((SECONDS - t0)) s, boot $(brief 'settings get global boot_count' || true)" ;;
   serial)  [ -z "$VIA" ] || die "$TARGET runs on $VIA: it has no serial here, so Gradle cannot install to it; build the APK and use 'ad -s $TARGET install APK'"
