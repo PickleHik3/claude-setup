@@ -6,8 +6,10 @@ or `gradlew` run by a shell (`sh ./gradlew build`), anywhere in a chain, unless 
 are `--version -v --help -h --status`. Also denied: `--stop` passed to gradlew or gradle-slot
 (it kills every session's daemons mid-build). Also denied: a unit-test task (`test`,
 `testDebugUnitTest`, `:app:testDebugUnitTest`) through gradle-slot with no `--tests` filter, unless
-`FULL_SUITE=1` stands before it: a whole suite takes minutes, one class seconds. Allowed: `gradle-slot ...` and `gradlew` appearing
-only as an argument (`git add gradlew`, `cat gradlew`). Heredoc bodies and comments are data;
+`FULL_SUITE=1` stands before it: a whole suite takes minutes, one class seconds. The filters may come
+from the repo's picker, `$(scripts/touched-tests.sh <base>)`; any other substitution cannot be read
+here and does not count. Allowed: `gradle-slot ...` and `gradlew` appearing only as an argument
+(`git add gradlew`, `cat gradlew`). Heredoc bodies and comments are data;
 assignments and wrappers (`VAR=x`, `env`, `nice`, `timeout N`, ...) before a command are skipped;
 a string handed to another shell (`bash -c '...'`, `ssh host '...'`) is checked the same way.
 When gradle-slot is not on PATH only `--stop` is denied. Fails open: a command it cannot read is
@@ -115,7 +117,8 @@ def mask_quotes(command):
 
 def tokenize(command):
     """Tokens with quotes kept; a quoted word with spaces or operators stays one token."""
-    text = mask_quotes(strip_comments(strip_heredocs(command)))
+    text = PICKER.sub("--tests=picked", strip_comments(strip_heredocs(command)))
+    text = mask_quotes(text)
     for r in REDIRS:
         text = r.sub(" ", text)
     lex = shlex.shlex(text.replace("\n", " ; "), posix=False, punctuation_chars=";&|()")
@@ -134,6 +137,8 @@ def base_of(word):
     return word.rsplit("/", 1)[-1]
 
 
+# The repo's test picker, substituted into the command: it prints the --tests filters.
+PICKER = re.compile(r"\$\([^()`]*touched-tests\.sh[^()`]*\)|`[^`]*touched-tests\.sh[^`]*`")
 TEST_TASK = re.compile(r"test(\w*UnitTest)?")
 
 
@@ -222,7 +227,9 @@ SLOT_REASON = (
 SUITE_REASON = (
     "Run the tests you touched, not a whole suite: add `--tests '<class or package pattern>'` "
     "(one Robolectric class takes about 10 s; a module's suite takes minutes and holds a build slot "
-    "the other sessions are waiting for). For a whole suite on purpose, prefix the command with "
+    "the other sessions are waiting for), or let the repo pick them: "
+    "`$(scripts/touched-tests.sh <base>)`, written in the command itself. For a whole suite on "
+    "purpose, prefix the command with "
     "`FULL_SUITE=1` or use the repo's suite script (termux-launcher: `scripts/full-suite.sh`), and "
     "run it with run_in_background.")
 
