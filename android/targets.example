@@ -8,8 +8,9 @@
 # a line allows it there: only for a test device that holds nothing of yours.
 # front=PKG[,PKG...] on a phone someone carries: ad sends input to it and takes pictures of its screen only
 # while one of those apps is in front. AD_ANYWHERE=1 lets one command through. Give every line that
-# reaches the same phone the same front=.
-phone    <tailscale-host-or-ip>:5555 drop=phone-termux front=com.example.app
+# reaches the same phone the same front=. hw=SERIALNO (its `getprop ro.serialno`) also catches the phone
+# when it is reached by a serial no line names, over USB say.
+phone    <tailscale-host-or-ip>:5555 drop=phone-termux front=com.example.app hw=<serialno>
 tablet   <tailscale-host-or-ip>:5555 drop=tablet-termux
 # A remote emulator slot: adb runs on SSH_ALIAS (an ssh host from ~/.ssh/config), and HOST:PORT is
 # the emulator's serial as that host sees it. `ad lease acquire --any` takes it before the local

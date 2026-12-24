@@ -523,13 +523,14 @@ is_relayed() { if [ -n "$VIA" ]; then via_r2; else [ -n "$(target_field "$TARGET
 # via= host, or the phone's own shell) saves it, uploads it with a signed link when it is large, and
 # otherwise, or when it has no curl or the upload fails, answers with the bytes themselves. The link
 # goes in on stdin, never on a command line that ps would show.
-far_out() { # <local file> <device command>
+far_out() { # <local file> <device command> [what to run right before it]
   local key="drops/$TARGET-back-$$-$RANDOM" url="" part="$1.part" how rc=0 dir=/data/local/tmp run="$2" script
   if [ -n "$VIA" ]; then dir=/tmp; run="$(printf '%q ' "$(rbin "$TARGET")" -s "$S" shell "$2")</dev/null"; fi   # shell, not exec-out: it passes the exit status on
   if command -v xfer >/dev/null; then url="$(xfer url "$key" 30m --put 2>/dev/null)" || url=""; fi
   script="read -r url; f=$dir/ad-back-$$-$RANDOM; { $run; } >\$f || { rm -f \$f; exit 1; }
     if [ -n \"\$url\" ] && [ \$(stat -c %s \$f) -ge $R2_MIN ] && command -v curl >/dev/null && curl -fsS --max-time 900 -T \$f -K - <<<\"url = \\\"\$url\\\"\" >/dev/null
     then echo R; else echo D; cat \$f; fi; rm -f \$f"
+  ${3:-true}
   if [ -n "$VIA" ]; then rrun "$VIA" bash -c "$script" <<<"$url" >"$part" || rc=$?; else sh_ "$script" <<<"$url" >"$part" || rc=$?; fi
   how="$(head -c 1 "$part" 2>/dev/null)"
   case "$rc$how" in
@@ -554,18 +555,17 @@ dev_put() { # <local file> <path on a drop= phone>: a large file out, over adb w
   if [ -n "$ok" ]; then echo "$1 -> $dst (through R2)"; else echo "ad: R2 failed, pushing over adb" >&2; a push "$1" "$dst"; fi
 }
 screenshot() { # <local png>: at full quality, whatever the link
-  front_gate
-  if is_relayed; then far_out "$1" "screencap -p" || die "the screenshot did not arrive"; else a exec-out screencap -p >"$1"; fi
+  if is_relayed; then far_out "$1" "screencap -p" front_gate || die "the screenshot did not arrive"; else front_gate; a exec-out screencap -p >"$1"; fi
 }
 # Wiping an app's data is for emulators: on a phone it takes the user's settings, keys and files with
 # it. Fails closed, whatever name or serial the device was reached by; wipe=ok on a target's line in
 # $TARGETS opts a test device in.
-is_test_device() {
-  [ "$(target_field "${TARGET:-}" wipe)" = ok ] && return 0
+is_emulator() {
   [[ "$(sh_ 'getprop ro.boot.qemu; getprop ro.kernel.qemu' </dev/null 2>/dev/null | tr -d '\r')" == *1* ]]
 }
 may_wipe() { # <what>
-  ! is_test_device || return 0
+  [ "$(target_field "${TARGET:-}" wipe)" != ok ] || return 0
+  ! is_emulator || return 0
   die "$1 wipes the app's data, and ${TARGET:-$S} is not an emulator. Install without --fresh to keep it, and check a first run on an emulator"
 }
 wipes() { # a raw adb or shell command line that would, also inside sh -c '...' or after ; and &&
@@ -576,13 +576,15 @@ wipes() { # a raw adb or shell command line that would, also inside sh -c '...' 
 # A personal phone is in someone's hand. front=PKG[,PKG...] on its line in $TARGETS keeps input and
 # pictures of its screen to the moments one of those apps has it: asked right before each one, and
 # refused when it cannot be told. AD_ANYWHERE=1 lets one command through, on a screen the user agreed to.
+# hw=SERIALNO (`getprop ro.serialno`) beside it knows the phone by any route: USB, wireless debugging.
 front_pkgs() { # the front= of this device, by whichever name or serial it was reached
-  local f n
+  local f n hw=""
   ! is_slot "${TARGET:-}" && [ -f "$TARGETS" ] || return 0
   f="$(target_field "${TARGET:-}" front)"
   if [ -z "$f" ]; then
     for n in $(awk '!/^#/ && / front=/ {print $1}' "$TARGETS"); do
-      if [ "$(rserial "$n")" = "$S" ] || [ "$(lease_serial "$n")" = "$S" ]; then f="$(target_field "$n" front)"; break; fi
+      [ -n "$hw" ] || hw="$(sh_ getprop ro.serialno </dev/null 2>/dev/null | tr -d '\r')" || true
+      if [ "$(rserial "$n")" = "$S" ] || { [ -n "$hw" ] && [ "$(target_field "$n" hw)" = "$hw" ]; } || [ "$(lease_serial "$n")" = "$S" ]; then f="$(target_field "$n" front)"; break; fi
     done
   fi
   echo "$f"
@@ -605,7 +607,16 @@ front_gate() { # call it right before the input or the picture, after any wait
 }
 drives() { # a raw adb or shell command line that sends input or takes the screen's picture or text
   local line="$*"; line="${line//[\"\'\\]/}"; line="${line//dumpsys input/}"
-  [[ "$line" =~ (^|[^A-Za-z0-9_.-])(input[[:space:]]+[a-z-]|(screencap|screenrecord|uiautomator|monkey)([^A-Za-z0-9_.-]|$)) ]]
+  [[ "$line" =~ (^|[^A-Za-z0-9_.-])(input[[:space:]]+[a-z-]|(screencap|screenrecord|uiautomator|monkey|sendevent|Gesture)([^A-Za-z0-9_.-]|$)) ]]
+}
+raw() { # <function> args...: run a raw line; one that drives the screen, itself or in a script on stdin, asks first
+  local fn="$1" script; shift
+  if drives "$@"; then front_gate
+  elif [ ! -t 0 ] && [[ " $* " =~ (^|[ /])(sh|bash|shell)([[:space:]]+-[a-z]+)*[[:space:]]*$ ]] && [ -n "$(front_pkgs)" ]; then
+    script="$(cat)"; ! drives "$script" || front_gate
+    "$fn" "$@" <<<"$script"; return
+  fi
+  "$fn" "$@"
 }
 rscp() { scp -q "${SSH_OPTS[@]}" "$@"; }
 a() {
@@ -895,7 +906,7 @@ case "$cmd" in
     esac ;;
   reboot)  # ad reboot [--forced]   (an emulator: restart Android, back when apps can start)
     how=proper; for x in "$@"; do case "$x" in --forced) how=forced ;; *) die "usage: ad reboot [--forced]" ;; esac; done
-    is_test_device || die "reboot is for emulators: ${TARGET:-$S} would lose what is running, and its adb over the network"
+    is_emulator || die "reboot is for emulators: ${TARGET:-$S} would lose what is running, and its adb over the network"
     brief() { if [ -n "$VIA" ]; then RTIMEOUT=8 rcmd "$TARGET" "$(rbin "$TARGET")" -s "$S" shell "$1" </dev/null; else timeout 8 adb -s "$S" shell "$1" </dev/null; fi 2>/dev/null | tr -d '\r'; }
     was="$(brief 'cat /proc/sys/kernel/random/boot_id')" || was=""
     [ -n "$was" ] || die "cannot read the boot id of ${TARGET:-$S}, so a restart could not be told from none"
@@ -925,18 +936,18 @@ case "$cmd" in
 
   # --- acting (fast adb input; never changes the keyboard) ------------------------------
   tap)     # with the reader, a tap on a text is found and tapped in the same round trip
-    rc=1; guarded="$(front_pkgs)"
-    # Where the front app is asked for, that comes between finding the text and the tap.
-    if [ -n "$guarded" ]; then [ $# -ne 1 ] || set -- "$1" --wait 1
-    elif [ -n "${1:-}" ] && { [ $# -eq 1 ] || { [ $# -eq 3 ] && [ "$2" = --wait ]; }; }; then
+    # (on a phone with front=, found first: who is in front is asked between the two)
+    rc=1; act='[ $# -ne 2 ] || input tap $1 $2'; [ -z "$(front_pkgs)" ] || act=""
+    if [ -n "${1:-}" ] && { [ $# -eq 1 ] || { [ $# -eq 3 ] && [ "$2" = --wait ]; }; }; then
       # A second even without --wait: the tap before may still be opening this screen.
-      rc=0; xy="$(reader_seek still "${3:-1}" "$1" '[ $# -ne 2 ] || input tap $1 $2')" || rc=$?
+      rc=0; xy="$(reader_seek still "${3:-1}" "$1" "$act")" || rc=$?
     fi
     [ $rc != 3 ] || die "the connection failed around the tap: look (ad ui) before tapping '$1' again"
     if [ $rc = 0 ]; then
-      [ -n "$xy" ] || die "no node matching '$1' on screen$([ -z "${3:-}" ] || echo " within $3 s") (run 'ad ui')"; exit
-    fi
-    xy="$(resolve_xy "$@")" || exit 1; read -r x y <<<"$xy"; front_gate; sh_ input tap "$x" "$y" ;;
+      [ -n "$xy" ] || die "no node matching '$1' on screen$([ -z "${3:-}" ] || echo " within $3 s") (run 'ad ui')"
+      [ -z "$act" ] || exit 0
+    else xy="$(resolve_xy "$@")" || exit 1; fi
+    read -r x y <<<"$xy"; front_gate; sh_ input tap "$x" "$y" ;;
   reader-stop) sh_ "$READER_QUIT" </dev/null ;;   # frees uiautomator and instrumentation tests at once
   long)    xy="$(resolve_xy "$@")" || exit 1; read -r x y <<<"$xy"; front_gate; sh_ input swipe "$x" "$y" "$x" "$y" 800 ;;
   swipe)   # ad swipe up|down|left|right [ms]  or  ad swipe x1 y1 x2 y2 [ms]
@@ -980,7 +991,7 @@ case "$cmd" in
     [[ "$ms" =~ ^[0-9]+$ ]] && [ $# -ge 1 ] || die "usage: ad fingers MS x,y:x,y x,y:x,y [...]   (each path is one finger; e.g. a two-finger swipe down: ad fingers 300 400,600:400,1500 700,600:700,1500)"
     for p in "$@"; do [[ "$p" =~ ^[0-9]+,[0-9]+(:[0-9]+,[0-9]+)+$ ]] || die "fingers: '$p' is not a path (x,y:x,y[:x,y ...], whole pixels)"; done
     gesture "$ms" "$@" ;;
-  key)     front_gate; for k in "$@"; do sh_ input keyevent "KEYCODE_${k#KEYCODE_}"; done ;;
+  key)     for k in "$@"; do front_gate; sh_ input keyevent "KEYCODE_${k#KEYCODE_}"; done ;;
   back)    front_gate; sh_ input keyevent KEYCODE_BACK ;;
   home)    front_gate; sh_ input keyevent KEYCODE_HOME ;;
   launch)  act="$(sh_ cmd package resolve-activity --brief -c android.intent.category.LAUNCHER "$1" | tail -1 | tr -d '\r')"
@@ -989,7 +1000,7 @@ case "$cmd" in
   # --- looking (fast, no LLM) --------------------------------------------------------
   top)     sh_ dumpsys window 2>/dev/null | grep -E 'mCurrentFocus|mFocusedApp' | sed 's/^ *//' ;;
   ui)      front_gate; ui_dump "$@" ;;   # the screen's text is as private as its picture
-  find)    ui_dump --find "$1" ;;
+  find)    front_gate; ui_dump --find "$1" ;;
   wait)    # ad wait TEXT [SECONDS] [--gone]   (default 10 s; exit 1 when it did not happen)
     text="${1:?usage: ad wait TEXT [SECONDS] [--gone]}"; shift; secs=10; gone=""
     for x in "$@"; do case "$x" in --gone) gone=1 ;; *[!0-9]*) die "wait: '$x' is not a number of seconds" ;; *) secs="$x" ;; esac; done
@@ -1140,15 +1151,14 @@ case "$cmd" in
   # --- raw -------------------------------------------------------------------------------
   adb)     # on a relayed phone a large file goes through R2 here too, as it does on a files=xfer host
     ! wipes "$@" || may_wipe "$*"
-    ! drives "$@" || front_gate
     if [ $# -eq 3 ] && [ "$1" = push ] && [ -z "$VIA" ] && [ -f "$2" ] && [ "$(stat -c %s "$2")" -ge "$R2_MIN" ] \
       && is_relayed && sh_ 'command -v curl' </dev/null >/dev/null 2>&1; then dev_put "$2" "$3"; exit; fi
     if [ "${1:-}" = pull ] && { [ $# -eq 2 ] || [ $# -eq 3 ]; } && [ "${2:0:1}" != - ] && is_relayed && sh_ "[ -f $(printf '%q' "$2") ]" </dev/null; then
       dst="${3:-.}"; [ ! -d "$dst" ] || dst="${dst%/}/$(basename "$2")"
       dev_get "$2" "$dst"; echo "$2 -> $dst"; exit
     fi
-    a "$@" ;;
-  shell)   ! wipes shell "$@" || may_wipe "$*"; ! drives "$@" || front_gate; sh_ "$@" ;;
+    raw a "$@" ;;
+  shell)   ! wipes shell "$@" || may_wipe "$*"; if [ $# -eq 0 ]; then raw a shell; else raw sh_ "$@"; fi ;;
 
   help|*)
     sed -n '/^# ad —/,/^set -e/p' "$0" | head -3

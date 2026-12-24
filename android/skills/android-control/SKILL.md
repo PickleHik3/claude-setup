@@ -67,8 +67,9 @@ Every agent shares the adb server on port 5037; keep `ANDROID_ADB_SERVER_PORT` u
   before you change `night`, `font`, `locale`, `airplane`, `size` or `density`, and restore what you
   changed. Note `$A -s NAME top` first and leave the same app in front. A locked screen is the
   user's to unlock.
-  A phone whose targets line has `front=PKG` takes input, screenshots, recordings and `ui` only while
-  that app is in front; `ad` looks right before each one and refuses otherwise. A refusal means someone
+  A phone whose targets line has `front=PKG` takes input, screenshots, `ui` and `find` only while that
+  app is in front: `ad` looks right before each one and refuses otherwise. A recording is checked at its
+  start only, so keep it short. A refusal means someone
   may be using the phone: stop and ask. `AD_ANYWHERE=1` before one command is for a screen the user
   agreed to, such as a permission dialog or a wake-up.
 - **A test tablet** may run an experimental OS: separate its glitches from app bugs.
