@@ -572,7 +572,7 @@ class T(unittest.TestCase):
         self.commit("app/a.java", "a\n")
         rc, err = self.small()
         self.assertEqual(rc, 1)
-        self.assertIn("no reviewed commit", err)
+        self.assertIn("no review yet", err)
         self.reviewed("fix-first")
         self.commit("app/a.java", "b\n")
         rc, err = self.small()
@@ -620,6 +620,24 @@ class T(unittest.TestCase):
         self.commit("docs/t.md", "x\n")
         g("merge", "-q", "--no-ff", "side", "-m", "m")
         self.assertIn("merged in", self.small()[1])
+
+    def test_small_stamp_goes_by_the_branchs_own_last_review(self):
+        self.reviewed()
+        self.commit("app/A.java", "x\n")
+        self.reviewed("fix-first")
+        subprocess.run(["git", "-C", str(self.wt), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q",
+                        "--amend", "-m", "amended"], check=True, capture_output=True)
+        self.assertIn("took out the reviewed commit", self.small()[1])
+        self.reviewed()
+        subprocess.run(["git", "-C", str(self.wt), "checkout", "-q", "-b", "other"], check=True, capture_output=True)
+        self.commit("app/B.java", "x\n")
+        self.assertIn("no review yet", self.small()[1])
+
+    def test_small_stamp_counts_what_agents_run_on(self):
+        for path in ("skills/a/SKILL.md", "agents/a.md", "resources/agent-skills/a/b.md", "bin/cx-prompts/a.md"):
+            self.assertFalse(cx.is_docs_or_test(path), path)
+        for path in ("docs/agents/testing.md", "README.md", "app/src/test/skills.md"):
+            self.assertTrue(cx.is_docs_or_test(path), path)
 
     def test_small_stamp_leaves_a_review_as_it_is(self):
         self.reviewed()

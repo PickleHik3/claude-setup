@@ -356,21 +356,25 @@ def is_docs_or_test(path):
     """Paths a small stamp takes at any size: documents, and test code."""
     parts = path.split("/")
     name = parts[-1]
+    if parts[0] == "agents" or any(p in ("skills", "agent-skills", "cx-prompts") for p in parts[:-1]):
+        return False    # what an agent runs on
     return (name.endswith(".md") or parts[0] == "docs"
             or any(p in ("test", "androidTest", "tests") for p in parts[:-1])
             or name.startswith("test_") or name.rsplit(".", 1)[0].endswith("_test"))
 
 
 def last_review(wt):
-    """(sha, verdict) of the newest commit behind HEAD, HEAD included, that a review stamped."""
-    for sha in git(wt, "rev-list", "--first-parent", "-n", "200", "HEAD").split():
+    """(sha, verdict) of the last review of this branch in this worktree."""
+    here = (str(Path(wt).resolve()), git(wt, "rev-parse", "--abbrev-ref", "HEAD"))
+    last = (0, "", "")
+    for f in (state_root() / "stamps").glob("*"):
         try:
-            rec = json.loads((state_root() / "stamps" / sha).read_text())
-        except (OSError, ValueError):
+            rec = json.loads(f.read_text())
+            if rec.get("kind") == "review" and (rec.get("worktree"), rec.get("branch")) == here:
+                last = max(last, (f.stat().st_mtime_ns, f.name, rec.get("verdict") or ""))
+        except (OSError, ValueError, AttributeError):
             continue
-        if isinstance(rec, dict) and rec.get("kind") == "review":
-            return sha, rec.get("verdict") or ""
-    return "", ""
+    return last[1:]
 
 
 def small_problem(wt, base):
@@ -1275,7 +1279,9 @@ def cmd_stamp(a):
         base, verdict = last_review(a.worktree)
         why = None
         if not base:
-            why = "no reviewed commit is behind this head (a rebase or an amend loses it)"
+            why = "this branch has no review yet"
+        elif git(a.worktree, "merge-base", base, "HEAD") != base:
+            why, base = "a rebase or an amend took out the reviewed commit %s" % base[:12], ""
         elif verdict != "merge":
             why = "the last review (%s) said %s" % (base[:12], verdict or "nothing usable")
         elif base == git(a.worktree, "rev-parse", "HEAD"):

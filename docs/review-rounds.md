@@ -29,8 +29,9 @@ findings in a first report against 3.7. Which of the two weighs more was not sep
 
 - P2 and P3 are fixed when someone meets them in normal use; the rest are listed for the user.
 - `cx stamp --kind small` replaces the round for a small change after a `merge` verdict. It counts from the
-  last reviewed commit, so small changes add up, and it refuses over 30 lines of code (`SMALL_LINES` in
-  `bin/cx`), a binary file, a merged branch, and a head whose last review said `fix-first`.
+  branch's last review, so small changes add up. It refuses over 30 lines of code (`SMALL_LINES` in
+  `bin/cx`; skills and agent files count as code), a binary file, a merged branch, a rebased or amended
+  one, and one whose last review said `fix-first`.
 
 ## To look at again
 
