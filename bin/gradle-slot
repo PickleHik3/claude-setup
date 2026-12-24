@@ -11,11 +11,12 @@
 # A build that starts while another slot is held gets --max-workers=4 per slot it holds (test forks
 # follow it); one that starts alone keeps the project's own limit. Workers per slot:
 # $GRADLE_SLOT_WORKERS, else ~/.config/gradle-slots/workers, else 4; 0 turns the cap off. A build
-# that names its own --max-workers keeps it. Each job adds a line to jobs.tsv in
+# that names its own --max-workers keeps it. A debug or staging APK built from a clean commit is
+# kept in apk-store, for whoever needs that version. Each job adds a line to jobs.tsv in
 # ~/.local/state/gradle-slots ($GRADLE_SLOT_LOG); gradle-slot-report reads it. Why: docs/gradle-slots.md.
 set -u
 
-usage() { sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; }
 die() { echo "gradle-slot: $*" >&2; exit 2; }
 
 DIR="${GRADLE_SLOTS_DIR:-$HOME/.cache/gradle-slots}"
@@ -183,6 +184,32 @@ cleanup() {
   rm -f "$WAITNOTE"
   log_job "$rc" 2>/dev/null
 }
+STORE="$(dirname "$(readlink -f "$0")")/apk-store"
+apk_types() { # the APKs these arguments build in their standard form: "debug", "staging", both or nothing
+  local a out=""
+  [ "$RUN" = 0 ] && [ -x "$STORE" ] || return 0
+  # Settings that change what is inside the APK while the commit stays the same.
+  [ -z "${WAYLAND_ABIS:-}${TERMUX_PACKAGE_VARIANT:-}${TLSTORE_LOCAL:-}" ] || return 0
+  for a in "${CMD[@]:1}"; do
+    case "$a" in
+      -Pwayland=true|-Pghostty=true) ;;
+      -P*|--project-prop*|-I*|--init-script*|-c|--settings-file*|-b|--build-file*|-p|--project-dir*|--include-build*|-m|--dry-run) return 0 ;;
+      assembleDebug|:app:assembleDebug) out="$out debug" ;;
+      assembleStaging|:app:assembleStaging) out="$out staging" ;;
+    esac
+  done
+  echo "$out"
+}
+clean_head() { # the commit checked out here, or nothing when the checkout has changes
+  [ -z "$(git status --porcelain 2>&1)" ] && git rev-parse HEAD 2>/dev/null
+}
+APKS="$(apk_types)" HEAD0=""
+if [ -n "$APKS" ]; then
+  for t in $APKS; do
+    have="$("$STORE" get HEAD --type "$t" 2>/dev/null)" && [ -n "$(clean_head)" ] &&
+      echo "note: this commit's $t APK is already built: $have (apk-store get COMMIT)" >&2
+  done
+fi
 START="$(now)"; waited=0
 trap cleanup EXIT
 CHILD=""
@@ -246,6 +273,7 @@ fi
 closers="0<&7 7<&- 8>&-"
 for i in "${HELD[@]}"; do closers="$closers $((9 + i))>&-"; done
 export GRADLE_SLOT_HELD=1
+[ -n "$APKS" ] && HEAD0="$(clean_head)"
 trap fwd INT TERM HUP   # only now: from here a signal is passed to the child
 eval '"${CMD[@]}" '"$closers"' &'
 CHILD=$!
@@ -254,4 +282,8 @@ while :; do
   wait "$CHILD"; rc=$?
   kill -0 "$CHILD" 2>/dev/null || break
 done
+# Kept only when the checkout was the same clean commit before and after the build.
+if [ "$rc" = 0 ] && [ -n "$HEAD0" ] && [ "$(clean_head)" = "$HEAD0" ]; then
+  for t in $APKS; do "$STORE" save --type "$t" </dev/null >/dev/null 2>&1; done
+fi
 exit "$rc"

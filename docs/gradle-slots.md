@@ -55,6 +55,18 @@ From session transcripts, foreground build calls only; background builds were no
 - All six slots held, 22 December 15:32: load 54. Two minutes later, still all held and one job
   queued: 38% of the CPU idle, 47 of 62 GB of memory in use.
 
+## Older versions come from the store
+
+`bin/apk-store` keeps every debug or staging APK that a build through `gradle-slot` makes from a clean commit
+(x86_64 and arm64-v8a). termux-launcher's merge gate builds each merge, so each merge's debug APK is there.
+
+Why: from 22 to 24 December 2026 sessions checked out an older commit and built it to compare with, 11 times
+for a debug APK that the merge gate had already built and the next merge had overwritten (15 minutes of
+builds). Others kept 161 APKs, 15.7 GB, in their own scratchpads, where no other session looks.
+
+Not stored: a build with uncommitted changes, with `-P` options or variables that change what is inside, and
+one nested in a `--run` job. A release build is unsigned; sign it, then `apk-store put`.
+
 ## To decide from the first week of the log
 
 - Do jobs wait for a slot while the CPU has room? Then raise `~/.config/gradle-slots/slots`.
@@ -65,6 +77,7 @@ From session transcripts, foreground build calls only; background builds were no
 
 ## Change log
 
+- 2026-12-24: `apk-store`, filled by `gradle-slot`.
 - 2026-12-22: worker cap for builds that start beside others; job log and `gradle-slot-report`;
   `gradle-orphans`, run by `/wrap-up`, after six test workers of a deleted worktree were found idle
   13 hours after their daemon had gone.

@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+# apk-store: APKs already built on this machine, kept by commit, so an older version is installed
+# instead of built again. Usage:
+#   apk-store get COMMIT|NAME [--type debug|staging] [--abi x86_64|arm64-v8a]   print the APK's path
+#   apk-store ls [TEXT]                     what is stored, newest first
+#   apk-store put FILE NAME [--abi ABI]     keep a build that is no plain commit (patched, signed release)
+#   apk-store save --type TYPE              keep this checkout's build; gradle-slot runs it after a build
+#   apk-store prune                         delete down to the size limit; every save and put does it
+# get defaults to debug and x86_64 (the emulators); a phone wants --abi arm64-v8a. COMMIT is anything git
+# resolves in the current repo (v2-redesign, abc123^1), or the start of a stored hash outside one.
+# Only a clean checkout is saved under its commit. Entries live in $APK_STORE (default
+# ~/.cache/apk-store)/<repo>/<commit>-<type>/<abi>.apk. Limit: $APK_STORE_GB, else 40. Over it, the
+# entries unused for longest go first; a commit on the main working branch (git config
+# claude.mainBranch) counts as used three days later than it was, since it is what others compare with.
+set -u
+
+usage() { sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; }
+die() { echo "apk-store: $*" >&2; exit "${RC:-2}"; }
+
+ROOT="${APK_STORE:-$HOME/.cache/apk-store}"
+GB="${APK_STORE_GB:-40}"
+case "$GB" in ''|*[!0-9]*) die "APK_STORE_GB must be a whole number" ;; esac
+common="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+REPO=""; [ -n "$common" ] && REPO="$(basename "$(dirname "$common")")"
+
+cmd="${1:-}"; [ $# -gt 0 ] && shift
+TYPE="" ABI="" ARGS=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --type|--abi) [ $# -ge 2 ] || die "$1 needs a value"
+      if [ "$1" = --type ]; then TYPE="$2"; else ABI="$2"; fi; shift 2 ;;
+    -h|--help) usage; exit 0 ;;
+    -*) die "unknown option $1" ;;
+    *) ARGS+=("$1"); shift ;;
+  esac
+done
+case "$TYPE$ABI" in */*|*..*) die "--type and --abi are plain words" ;; esac
+
+publish() { # <filled temp dir> <entry>: the entry appears whole or not at all
+  rm -rf "$2.old.$$"
+  [ -e "$2" ] && mv -T "$2" "$2.old.$$"
+  mv -T "$1" "$2"; local rc=$?
+  rm -rf "$2.old.$$"
+  return $rc
+}
+entries() { # "<last used> <KB> <dir>" per entry
+  local d
+  for d in "$ROOT"/*/*/; do
+    d="${d%/}"; [ -f "$d/info" ] || continue
+    echo "$(stat -c %Y "$d/info") $(du -sk --apparent-size "$d" | cut -f1) $d"
+  done
+}
+prune() {
+  local list total limit=$((GB * 1048576)) mainlist kb d branch git
+  find "$ROOT" -mindepth 2 -maxdepth 2 -type d \( -name '.new.*' -o -name '*.old.*' \) -mmin +60 -exec rm -rf {} + 2>/dev/null
+  list="$(entries)"; total="$(awk '{s+=$2} END{print s+0}' <<<"$list")"
+  [ "$total" -gt "$limit" ] || return 0
+  mainlist="$(mktemp)"
+  while read -r git; do
+    branch="$(git --git-dir="$git" config claude.mainBranch 2>/dev/null)" || continue
+    git --git-dir="$git" rev-list "$branch" -- 2>/dev/null >> "$mainlist"
+  done < <(sed -n 's/^git=//p' "$ROOT"/*/*/info | sort -u)
+  while read -r _ kb d; do
+    [ "$total" -gt "$limit" ] || break
+    rm -rf "$d"; total=$((total - kb)); echo "apk-store: over $GB GB, dropped $(basename "$d")" >&2
+  done < <(awk 'NR==FNR{m[$1]=1; next} {n=$3; sub(/.*\//,"",n); sub(/-.*/,"",n); print $1 + (n in m ? 259200 : 0), $2, $3}' \
+             "$mainlist" - <<<"$list" | sort -n)
+  rm -f "$mainlist"
+}
+
+case "$cmd" in
+  save)
+    [ -n "$REPO" ] || die "save: not in a git checkout"
+    case "$TYPE" in debug|staging) ;; *) die "save: --type debug or --type staging (a release build is unsigned: sign it, then put)" ;; esac
+    top="$(git rev-parse --show-toplevel)"; sha="$(git rev-parse HEAD)"
+    [ -z "$(git status --porcelain)" ] || die "save: the checkout has changes, so the APK is not commit ${sha:0:10}; use put FILE NAME"
+    entry="$ROOT/$REPO/$sha-$TYPE"
+    if [ -f "$entry/info" ]; then touch "$entry/info"; exit 0; fi
+    new="$ROOT/$REPO/.new.$$"; mkdir -p "$new" || die "cannot write to $ROOT"
+    trap 'rm -rf "$new"' EXIT
+    n=0
+    for abi in x86_64 arm64-v8a; do
+      for f in "$top/app/build/outputs/apk/$TYPE"/*"_$abi.apk"; do
+        [ -f "$f" ] || continue
+        cp --reflink=auto "$f" "$new/$abi.apk" || die "copy of $f failed"
+        n=$((n + 1)); break
+      done
+    done
+    [ "$n" -gt 0 ] || die "save: no $TYPE APK in $top/app/build/outputs/apk/$TYPE"
+    printf 'git=%s\ncommit=%s\nsubject=%s\nfrom=%s\n' "$common" "$sha" "$(git show -s --format=%s HEAD)" "$(basename "$top")" > "$new/info"
+    publish "$new" "$entry" || die "could not store $entry"
+    prune ;;
+  put)
+    [ "${#ARGS[@]}" = 2 ] || die "put: needs FILE and NAME"
+    f="${ARGS[0]}" name="${ARGS[1]}"
+    [ -f "$f" ] || die "put: no such file: $f"
+    case "$name" in .*|*[!A-Za-z0-9._-]*) die "put: NAME is letters, digits, dots, - and _" ;; esac
+    [[ "$name" =~ ^[0-9a-f]{40}(-|$) ]] && die "put: a commit's own build is stored by save"
+    if [ -z "$ABI" ]; then
+      ABI="$(unzip -Z1 "$f" 'lib/*' 2>/dev/null | cut -d/ -f2 | sort -u)"
+      case "$ABI" in x86_64|arm64-v8a) ;; *) die "put: say --abi: the APK holds $(echo ${ABI:-no libraries})" ;; esac
+    fi
+    dir="$ROOT/${REPO:-other}"; entry="$dir/$name"
+    new="$dir/.new.$$"; mkdir -p "$new" || die "cannot write to $ROOT"
+    trap 'rm -rf "$new"' EXIT
+    [ -d "$entry" ] && cp --reflink=auto "$entry"/*.apk "$new/" 2>/dev/null   # its other ABI stays
+    cp --reflink=auto "$f" "$new/$ABI.apk" || die "copy of $f failed"
+    printf 'git=%s\nsubject=put from %s\nfrom=%s\n' "$common" "$(basename "$f")" "$(basename "$PWD")" > "$new/info"
+    publish "$new" "$entry" || die "could not store $entry"
+    prune
+    echo "$entry/$ABI.apk" ;;
+  get)
+    [ "${#ARGS[@]}" = 1 ] || die "get: needs one COMMIT or NAME"
+    want="${ARGS[0]}" type="${TYPE:-debug}" abi="${ABI:-x86_64}" entry="" sha=""
+    for d in "$ROOT"/${REPO:-*}/"$want"; do [ -f "$d/info" ] && entry="$d"; done
+    if [ -z "$entry" ]; then
+      [ -n "$REPO" ] && sha="$(git rev-parse --verify --quiet "$want^{commit}")"
+      if [ -n "$sha" ]; then d="$ROOT/$REPO/$sha-$type"; [ -f "$d/info" ] && entry="$d"
+      elif [[ "$want" =~ ^[0-9a-f]{7,40}$ ]]; then
+        for d in "$ROOT"/*/"$want"*-"$type"; do [ -f "$d/info" ] && entry="$d"; done
+      fi
+    fi
+    if [ -z "$entry" ]; then
+      echo "apk-store: no $type build of $want${sha:+ (${sha:0:10})}" >&2
+      if [ -n "$sha" ]; then
+        i=0
+        while read -r c; do
+          [ -f "$ROOT/$REPO/$c-$type/info" ] && { echo "nearest stored before it: ${c:0:10}, $i merges or commits back: $(git show -s --format=%s "$c")" >&2; break; }
+          i=$((i + 1))
+        done < <(git rev-list --first-parent -n 100 "$sha")
+      fi
+      exit 1
+    fi
+    [ -f "$entry/$abi.apk" ] || RC=1 die "$(basename "$entry") has no $abi APK, only: $(cd "$entry" && ls -- *.apk | tr '\n' ' ')"
+    touch "$entry/info"
+    echo "$entry/$abi.apk" ;;
+  ls)
+    entries | sort -rn | while read -r used kb d; do
+      n="$(basename "$d")"; [[ "$n" =~ ^([0-9a-f]{10})[0-9a-f]{30}-(.*)$ ]] && n="${BASH_REMATCH[1]} ${BASH_REMATCH[2]}"
+      printf '%s  %-24s %4d MB  %s  [%s]\n' "$(date -d "@$used" '+%m-%d %H:%M')" "$n" $((kb / 1024)) \
+        "$(sed -n 's/^subject=//p' "$d/info")" "$(cd "$d" && ls -- *.apk | sed 's/\.apk$//' | tr '\n' ' ' | sed 's/ $//')"
+    done | { if [ "${#ARGS[@]}" -gt 0 ]; then grep -iF -- "${ARGS[0]}"; else cat; fi; } ;;
+  prune) prune ;;
+  -h|--help|help) usage ;;
+  *) usage >&2; exit 2 ;;
+esac
