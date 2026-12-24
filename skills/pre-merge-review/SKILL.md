@@ -32,7 +32,8 @@ claude.mainBranch` names it). Before a branch lands there, it gets one review.
    - a report path: `<scratchpad>/reviews/<branch>.md`.
 
    It writes the report, stamps the head commit with its verdict and returns the P0 and P1
-   findings. Run it in the background and carry on checking the change meanwhile.
+   findings. Run it in the background and carry on checking the change meanwhile. Keep the device
+   or emulator leased until the last round's verdict is in: a finding is often settled by one look.
 4. **Fix.** Read the whole report and check each finding against the code. Fix every one that holds
    and that a user could run into, **whatever its rating**: the same bug has been rated P1 by one
    review and P3 by the next. What is left (no user can reach it, or it is the user's decision)
@@ -42,7 +43,10 @@ claude.mainBranch` names it). Before a branch lands there, it gets one review.
    one-line follow-up gets one too, docs included: every round on release notes has found a false
    line. Stop once a round raises only cases no user would meet, and give the user those findings:
    merging over a `fix-first` verdict is the user's decision.
-5. **Merge** with the project's merge command (`scripts/merge-gated.sh <branch>` in
+5. **Whole suite**, for a change the touched tests cannot cover (`scripts/touched-tests.sh` names on
+   stderr what it leaves to the full suite): once, on the commit that got the `merge` verdict. Only
+   one runs at a time on the machine, and each commit after it needs another.
+6. **Merge** with the project's merge command (`scripts/merge-gated.sh <branch>` in
    termux-launcher, `git merge --no-ff <branch>` elsewhere), then tell the user what landed.
    Propose an owed device check only when it is high value and high importance; it is written down
    only once the user says yes in chat.
