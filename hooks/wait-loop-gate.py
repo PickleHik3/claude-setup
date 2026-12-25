@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PreToolUse hook on Bash: deny a polling loop on a process or a log.
+"""PreToolUse hook on Bash: deny a polling loop on a process or a log, and a long foreground sleep.
 
 Denied: an `until` or `while` loop that uses `pgrep` in its condition or body, or one that polls
 with `grep -q` together with `sleep`. `pgrep -f` matches the loop's own `bash -c` command line, so
@@ -9,6 +9,11 @@ without a loop. A string handed to another shell (`ssh host '...'`, `bash -c '..
 the same way, and inside an open loop it counts for that loop. Assignments and wrappers
 (`VAR=x`, `env`, `nice`, `timeout N`, ...) before a command are skipped. Fails open: a command it
 cannot read is allowed.
+
+Also denied: a single `sleep` over LONGEST_SLEEP seconds in a call that does not set
+`run_in_background`. The session can do nothing else until it ends, answering the user included.
+Allowed: shorter sleeps, however many, one the shell itself puts in the background (`sleep 90 &`),
+and one whose length is not a plain number.
 """
 import json
 import re
@@ -30,6 +35,8 @@ GREP_SHORT_VALUE = "efmABCdD"
 GREP_LONG_VALUE = {"--regexp", "--file", "--max-count", "--context", "--after-context",
                    "--before-context", "--label", "--include", "--exclude", "--exclude-from",
                    "--exclude-dir", "--directories", "--devices", "--binary-files"}
+LONGEST_SLEEP = 60
+UNITS = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}
 ASSIGN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 
 
@@ -173,28 +180,75 @@ def has_wait_loop(command, outer=()):
     return any(k in ("until", "while") and g and s for k, g, s in stack[len(outer):])
 
 
+def longest_sleep(command):
+    """Seconds of the longest `sleep` the command waits for, 0 when there is none."""
+    tokens = tokenize(command)
+    longest = 0
+    starts, runner, wrapping = True, False, False
+    i = 0
+    while i < len(tokens):
+        word = unquote(tokens[i])
+        base = word.rsplit("/", 1)[-1]
+        i += 1
+        if tokens[i - 1] in SEPARATORS:
+            starts, runner, wrapping = True, False, False
+        elif not starts:
+            if runner and " " in word:
+                longest = max(longest, longest_sleep(word))
+        elif base == "sleep":
+            starts = False
+            total = 0
+            while i < len(tokens) and tokens[i] not in SEPARATORS:
+                m = re.fullmatch(r"(\d+(?:\.\d+)?|\.\d+)([smhd]?)", unquote(tokens[i]))
+                if m:
+                    total += float(m.group(1)) * UNITS[m.group(2)]
+                i += 1
+            if i == len(tokens) or tokens[i] != "&":
+                longest = max(longest, total)
+        elif base in WRAPPERS:
+            wrapping = True
+        elif wrapping and word in WRAPPER_VALUE_OPTS:
+            i += 1
+        elif not (ASSIGN.match(word) or base in LEADERS or wrapping
+                  and (word.startswith("-") or re.fullmatch(r"\d+(\.\d+)?[smhd]?", word))):
+            starts = False
+            runner = base in RUNNERS
+    return longest
+
+
+def deny(reason):
+    json.dump({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": "deny",
+        "permissionDecisionReason": reason,
+    }}, sys.stdout)
+
+
 def main():
     try:
         d = json.load(sys.stdin)
         if d.get("tool_name") != "Bash":
             return
-        command = (d.get("tool_input") or {}).get("command") or ""
-        if not re.search(r"\b(until|while)\b", command):
-            return
-        hit = has_wait_loop(command)
+        tool_input = d.get("tool_input") or {}
+        command = tool_input.get("command") or ""
+        loop = bool(re.search(r"\b(until|while)\b", command)) and has_wait_loop(command)
+        slept = 0
+        if "sleep" in command and not tool_input.get("run_in_background"):
+            slept = longest_sleep(command)
     except Exception:
         return
-    if hit:
-        json.dump({"hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "deny",
-            "permissionDecisionReason": (
-                "A polling loop on a process or a log (until/while with pgrep, or grep -q with "
-                "sleep) outlives the job it waits for and blocks the shell; `pgrep -f` also "
-                "matches the loop's own command line, so it never ends. Instead run the job with "
-                "`run_in_background` and wait for its completion notice, or run it in the "
-                "foreground with `timeout: 600000` (10 minutes, the Bash tool's maximum)."),
-        }}, sys.stdout)
+    if loop:
+        deny("A polling loop on a process or a log (until/while with pgrep, or grep -q with "
+             "sleep) outlives the job it waits for and blocks the shell; `pgrep -f` also "
+             "matches the loop's own command line, so it never ends. Instead run the job with "
+             "`run_in_background` and wait for its completion notice, or run it in the "
+             "foreground with `timeout: 600000` (10 minutes, the Bash tool's maximum).")
+    elif slept > LONGEST_SLEEP:
+        deny("A foreground `sleep` over %d seconds blocks the session, and the user's messages "
+             "wait with it. Start the job you are waiting for with `run_in_background`: its "
+             "completion notice brings you back, so work on something else or end the turn. For "
+             "something that gives no notice, put the wait in the background too: this same "
+             "command with `run_in_background`." % LONGEST_SLEEP)
 
 
 if __name__ == "__main__":

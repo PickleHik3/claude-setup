@@ -100,7 +100,7 @@ if not any("pkill-gate.py" in h.get("command", "") for entry in pre for h in ent
                            "command": 'python3 "%s/hooks/pkill-gate.py"' % config_dir,
                            "timeout": 10}]})
 # A polling loop on a process or a log (until/while with pgrep, or grep -q with sleep) never ends
-# or outlives its job (hooks/wait-loop-gate.py). Fails open. An existing entry is kept as it is.
+# or outlives its job, and a long foreground sleep blocks the session (hooks/wait-loop-gate.py). Fails open. An existing entry is kept as it is.
 if not any("wait-loop-gate.py" in h.get("command", "") for entry in pre for h in entry.get("hooks", [])):
     pre.append({"matcher": "^Bash$",
                 "hooks": [{"type": "command",

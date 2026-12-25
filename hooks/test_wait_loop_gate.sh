@@ -2,8 +2,8 @@
 # wait-loop-gate cases: empty stdout = allow, "deny" in stdout = deny.
 cd "$(dirname "$0")" || exit 1
 fail=0
-check() {  # name expected command
-  json=$(python3 -c 'import json,sys; print(json.dumps({"tool_name":"Bash","tool_input":{"command":sys.argv[1]}}))' "$3")
+check() {  # name expected command [background]
+  json=$(python3 -c 'import json,sys; print(json.dumps({"tool_name":"Bash","tool_input":{"command":sys.argv[1],"run_in_background":len(sys.argv)>2}}))' "$3" ${4:+x})
   out=$(printf '%s' "$json" | python3 wait-loop-gate.py)
   got=allow; [[ $out == *deny* ]] && got=deny
   if [[ $got == "$2" ]]; then echo "ok   $1 -> $got"; else echo "FAIL $1: wanted $2, got $got"; fail=1; fi
@@ -47,6 +47,22 @@ check "while with sleep, no polling" allow 'while read x; do sleep 1; done < lis
 check "loop text only in a string" allow 'echo "until ! pgrep -f x; do sleep 5; done"'
 check "no loop at all" allow 'ls -la'
 check "empty command" allow ''
+check "long sleep" deny 'sleep 285; tail -3 build.log'
+check "the same in the background" allow 'sleep 285; tail -3 build.log' background
+check "a polling loop in the background" deny 'until ! pgrep -x java; do sleep 5; done' background
+check "sleep in minutes" deny 'cd /tmp && sleep 2m && ls'
+check "sleep adds its arguments up" deny 'sleep 40 30'
+check "a minute" allow 'sleep 60; cat log'
+check "many short sleeps" allow 'tap 1; sleep 30; tap 2; sleep 30; tap 3; sleep 30'
+check "long sleep in a loop" deny 'for i in 1 2; do sleep 90; done'
+check "long sleep on another host" deny "ssh host 'sleep 100; cat log'"
+check "wrapped long sleep" deny 'nice -n 5 sleep 100'
+check "a timeout is no sleep" allow 'timeout 300 ./run.sh; sleep 2'
+check "sleep under a short timeout" deny 'timeout 300 sleep 200'
+check "sleep put in the background by the shell" allow 'sleep 200 & echo $!'
+check "sleep of a variable length" allow 'sleep "$n"'
+check "sleep as an argument" allow 'grep -n sleep 100 file; echo sleep 300'
+check "sleep in a heredoc" allow $'cat > x.sh <<\'EOF\'\nsleep 300\nEOF'
 out=$(printf '%s' '{"tool_name":"Read","tool_input":{"file_path":"/x"}}' | python3 wait-loop-gate.py)
 [[ -z $out ]] && echo "ok   non-Bash tool -> allow" || { echo "FAIL non-Bash tool"; fail=1; }
 out=$(printf 'not json' | python3 wait-loop-gate.py)
