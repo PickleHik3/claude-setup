@@ -6,7 +6,8 @@ T="$(mktemp -d)"
 trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$T"' EXIT
 export GRADLE_SLOTS_DIR="$T/locks" GRADLE_SLOT_POLL=0.3 HOME="$T/home"
 unset GRADLE_SLOT_HELD GRADLE_SLOTS GRADLE_SLOT_LABEL GRADLE_SLOT_CAP GRADLE_SLOT_WORKERS GRADLE_SLOT_LOG \
-  GRADLE_USER_HOME XDG_STATE_HOME
+  GRADLE_USER_HOME XDG_STATE_HOME GRADLE_SLOT_DAEMON
+export GRADLE_SLOT_DAEMONS=0  # the checks up to "A daemon of its own" read Gradle's arguments as given
 mkdir -p "$T/proj/sub" "$T/home"
 cat > "$T/proj/gradlew" <<'EOS'
 #!/bin/sh
@@ -30,9 +31,20 @@ cd "$T/proj" || exit 1
 FAKE_RC=7 "$GS" :app:build --info; rc=$?
 check "args, cwd and exit status pass through" '[ $rc = 7 ] && [ "$(cat $FAKE_LOG)" = "$T/proj|:app:build --info" ]'
 : > "$FAKE_LOG"
-(cd sub && "$GS" test)
-check "gradlew found from a subdir, cwd kept" '[ "$(cat $FAKE_LOG)" = "$T/proj/sub|test" ]'
+(cd sub && "$GS" build)
+check "gradlew found from a subdir, cwd kept" '[ "$(cat $FAKE_LOG)" = "$T/proj/sub|build" ]'
 (cd / && "$GS" x 2>/dev/null); check "no gradlew exits 2" '[ $? = 2 ]'
+
+# A whole unit suite runs only on purpose; the filter is read as Gradle gets it.
+: > "$FAKE_LOG"; F="--tests a.B" E=""
+"$GS" :app:testDebugUnitTest $F; check "filter from a variable runs" '[ $? = 0 ]'
+"$GS" :app:testDebugUnitTest $E 2> "$T/err0"; check "an empty one exits 2" '[ $? = 2 ] && grep -q "no --tests" "$T/err0"'
+"$GS" testDebugUnitTest 2>/dev/null; check "all modules exits 2" '[ $? = 2 ]'
+FULL_SUITE=1 "$GS" testDebugUnitTest; check "FULL_SUITE=1 runs it" '[ $? = 0 ]'
+"$GS" --label "full-suite wt" -- testDebugUnitTest; check "full-suite.sh's label runs it" '[ $? = 0 ]'
+GRADLE_SLOT_HELD=1 "$GS" testDebugUnitTest; check "a script inside a slot runs it" '[ $? = 0 ]'
+"$GS" build -x test; check "an excluded test task runs" '[ $? = 0 ]'
+check "only those reached Gradle" '[ "$(wc -l < "$FAKE_LOG")" = 5 ]'
 
 # N=1: second call waits behind the first.
 : > "$FAKE_LOG"
@@ -158,6 +170,45 @@ check "log: a job that left the queue" '[ "$(row 2)" = quitter ] && [ "$(row 12)
 n=$(wc -l < "$J"); GRADLE_SLOT_LOG=/proc/nope/x "$GS" nolog 2>/dev/null; rc=$?
 check "an unwritable log does not fail the build" '[ $rc = 0 ] && [ "$(wc -l < "$J")" = "$n" ]'
 kill "$(cat "$T/fakepid")" 2>/dev/null; wait "$ph" 2>/dev/null
+
+# A daemon of its own for each slot, and one build at a time in a checkout.
+export GRADLE_SLOT_DAEMONS=1 GRADLE_SLOTS=3 FAKE_LOG="$T/log2" GS
+unset FAKE_SLEEP FAKE_RC FAKE_PIDFILE
+mkdir -p "$T/a"; cd "$T/a" || exit 1
+git init -q .; git config user.email x@x; git config user.name x
+cat > gradlew <<'EOS'
+#!/bin/sh
+echo "start $*" >> "$FAKE_LOG"
+sleep "${FAKE_SLEEP:-0}"
+[ -n "$NEST" ] && NEST= "$GS" inner
+echo "end $*" >> "$FAKE_LOG"
+EOS
+chmod +x gradlew; git add -A; git commit -qm x; git worktree add -q "$T/b" 2>/dev/null
+FAKE_SLEEP=2 "$GS" one 2>/dev/null & p1=$!
+waitfor "$FAKE_LOG" "start .*one"
+"$GS" two 2> "$T/e2" & p2=$!
+(cd "$T/b" && "$GS" other 2> "$T/e3")
+check "another worktree builds beside it" '! grep -q "this checkout" "$T/e3" && ! grep -q "end .*one" "$FAKE_LOG"'
+wait "$p1" "$p2"
+check "a second build in the same checkout waits" '[ "$(grep -n "start .*two" "$FAKE_LOG" | cut -d: -f1)" -gt "$(grep -n "end .*one" "$FAKE_LOG" | cut -d: -f1)" ]'
+check "and says which build it waits for" 'grep -q "waiting for the other build in this checkout (a one, since" "$T/e2"'
+check "each slot has its daemon" 'grep -q "daemon-1 .*one" "$FAKE_LOG" && grep -q "daemon-2 .*other" "$FAKE_LOG"'
+: > "$FAKE_LOG"; NEST=1 timeout 20 "$GS" outer 2>/dev/null
+check "a nested build runs at once, on the same daemon" '[ "$(grep -c "start .*daemon-1 " "$FAKE_LOG")" = 2 ]'
+: > "$FAKE_LOG"; "$GS" one --no-daemon 2>/dev/null
+check "--no-daemon is left alone" '! grep -q registry "$FAKE_LOG"'
+FAKE_SLEEP=30 "$GS" held 2>/dev/null & p1=$!
+waitfor "$FAKE_LOG" "start .*held"
+"$GS" --label leaver gone 2>/dev/null & p2=$!
+sleep 1.5
+check "status counts a build that waits for its checkout" '"$GS" --status | grep -q "queued: 1"'
+kill -TERM "$p2"; wait "$p2"
+check "a build can leave while it waits for its checkout" '[ "$(row 2)" = leaver ] && [ "$(row 12)" = queued ]'
+kill -9 "$p1"; wait "$p1" 2>/dev/null
+FAKE_SLEEP=0 timeout 20 "$GS" after 2> "$T/e4"
+check "a killed gradle-slot leaves no checkout lock with its gradlew" 'grep -q "end .*after" "$FAKE_LOG" && ! grep -q "this checkout" "$T/e4" && ! grep -q "end .*held" "$FAKE_LOG"'
+"$GS" build -Psecret=hunter2 2>/dev/null
+check "the checkout's note holds no option value" '! grep -q hunter "$(git rev-parse --absolute-git-dir)/gradle-slot.owner"'
 
 [ $fail = 0 ] && echo "all passed"
 exit $fail

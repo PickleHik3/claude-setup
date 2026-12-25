@@ -7,7 +7,9 @@
 # N slots: $GRADLE_SLOTS, else the number in ~/.config/gradle-slots/slots, else 3. Locks live in
 # $GRADLE_SLOTS_DIR (default ~/.cache/gradle-slots): slot-1.lock .. slot-N.lock and queue.lock.
 # The kernel drops a flock when its process dies, so a crash leaves no stale slot. Limits builds,
-# never daemons: no --stop, no --no-daemon.
+# never daemons: no --stop, no --no-daemon. Each slot has a warm daemon of its own (GRADLE_SLOT_DAEMONS=0 for
+# the shared ones), and a second build in the same checkout waits for the first. A unit-test task with no
+# --tests is refused; FULL_SUITE=1 before the command runs a whole suite.
 # A build that starts while another slot is held gets --max-workers=4 per slot it holds (test forks
 # follow it); one that starts alone keeps the project's own limit. Workers per slot:
 # $GRADLE_SLOT_WORKERS, else ~/.config/gradle-slots/workers, else 4; 0 turns the cap off. A build
@@ -16,7 +18,7 @@
 # ~/.local/state/gradle-slots ($GRADLE_SLOT_LOG); gradle-slot-report reads it. Why: docs/gradle-slots.md.
 set -u
 
-usage() { sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; }
 die() { echo "gradle-slot: $*" >&2; exit 2; }
 
 DIR="${GRADLE_SLOTS_DIR:-$HOME/.cache/gradle-slots}"
@@ -128,10 +130,37 @@ cap_workers() { # <n>: add --max-workers=n to a gradlew call, unless it sets its
   CAPPED="$1"
 }
 
+slot_daemon() { # <dir>: use the Gradle daemon kept in <dir>. Gradle stops a daemon 10 s after its build when
+  # another one that fits was used since, so with one registry for all slots one build in five starts cold.
+  local a
+  [ "$RUN" = 0 ] && [ -n "$1" ] || return 0
+  for a in "${CMD[@]:1}"; do
+    case "$a" in -Dorg.gradle.daemon.registry.base=*|--no-daemon) return 0 ;; esac
+  done
+  CMD=("${CMD[0]}" "-Dorg.gradle.daemon.registry.base=$1" "-Dorg.gradle.daemon.idletimeout=600000" "${CMD[@]:1}")
+}
+
 # Nested under a build that already holds a slot: run directly, under the holder's cap.
 if [ "${GRADLE_SLOT_HELD:-}" = 1 ]; then
   case "${GRADLE_SLOT_CAP:-}" in ''|*[!0-9]*) ;; *) cap_workers "$GRADLE_SLOT_CAP" ;; esac
+  slot_daemon "${GRADLE_SLOT_DAEMON:-}"
   exec "${CMD[@]}"
+fi
+
+# A whole unit suite only on purpose: it takes minutes and a slot the other sessions wait for. Asked
+# here, where a filter that came from a variable or a script is a plain argument.
+if [ "$RUN" = 0 ] && [ "${FULL_SUITE:-}" != 1 ] && [ "${LABEL#full-suite}" = "$LABEL" ]; then
+  suite=0 filtered=0 skip=0
+  for a in "${CMD[@]:1}"; do
+    [ "$skip" = 1 ] && { skip=0; continue; }
+    case "$a" in
+      --tests|--tests=*) filtered=1 ;;
+      -x|--exclude-task) skip=1 ;;
+      -*) ;;
+      *) [[ "${a##*:}" =~ ^test([A-Za-z0-9_]*UnitTest)?$ ]] && suite=1 ;;
+    esac
+  done
+  [ "$suite" = 1 ] && [ "$filtered" = 0 ] && die "no --tests filter reached Gradle, so this would run the whole suite. Add --tests '<class or package>', or the repo's own picker (termux-launcher: \$(scripts/touched-tests.sh <base>)). A whole suite on purpose: scripts/full-suite.sh, or FULL_SUITE=1 before the command, in the background."
 fi
 
 mkdir -p "$DIR" || die "cannot create $DIR"
@@ -223,12 +252,24 @@ trap 'exit 130' INT       # while queued: run the EXIT cleanup, then leave
 trap 'exit 143' TERM HUP
 exec 7<&0                 # the child gets our stdin back (a background child would get /dev/null)
 exec 8>>"$DIR/queue.lock"
+wait_note() { printf 'pid=%s\nlabel=%s\ncwd=%s\n' "$$" "$LABEL" "$PWD" > "$WAITNOTE"; }  # for --status
 announce() { # once, on the first wait
   [ "$waited" = 1 ] && return
   waited=1
-  printf 'pid=%s\nlabel=%s\ncwd=%s\n' "$$" "$LABEL" "$PWD" > "$WAITNOTE"
+  wait_note
   echo "waiting for a Gradle slot (held by: $(holders))" >&2
 }
+# One build at a time in a checkout: two write the same build/ folder and break each other. Taken before
+# the queue, so a build that waits for its own checkout holds up nobody else. fd 9; the child gets none.
+own="$(git rev-parse --absolute-git-dir 2>/dev/null)"
+if [ "$RUN" = 0 ] && [ -n "$own" ] && exec 9>>"$own/gradle-slot.lock"; then
+  if ! flock -n 9; then
+    wait_note
+    echo "waiting for the other build in this checkout ($(cat "$own/gradle-slot.owner" 2>/dev/null))" >&2
+    until flock -w 1 9; do :; done
+  fi
+  echo "$LABEL $(work_of), since $(date +%H:%M)" > "$own/gradle-slot.owner"
+fi
 if ! flock -n 8; then
   announce
   # Wait in 1 s slices: bash runs a trap only between commands, so a signal ends the wait within 1 s.
@@ -265,6 +306,9 @@ GOT="$(now)"; CPU0="$(cpu_now)"
 MEM="$(awk '/^MemAvailable:/{printf "%d", $2/1048576}' /proc/meminfo 2>/dev/null)"; MEM="${MEM:--}"
 flock -u 8; exec 8>&-
 unset GRADLE_SLOT_CAP
+export GRADLE_SLOT_DAEMON="$DIR/daemon-${HELD[0]}"
+[ "${GRADLE_SLOT_DAEMONS:-1}" = 0 ] && GRADLE_SLOT_DAEMON=""
+slot_daemon "$GRADLE_SLOT_DAEMON"
 if [ "$OTHERS" -gt 0 ] && [ "$W" -gt 0 ]; then
   export GRADLE_SLOT_CAP=$((W * K))
   cap_workers "$GRADLE_SLOT_CAP"
@@ -274,7 +318,7 @@ fi
 [ "$waited" = 1 ] && echo "got Gradle slot ${HELD[*]} after $(( $(now) - START ))s" >&2
 
 # The child gets no lock fd, so a daemon it spawns cannot inherit a slot.
-closers="0<&7 7<&- 8>&-"
+closers="0<&7 7<&- 8>&- 9>&-"
 for i in "${HELD[@]}"; do closers="$closers $((9 + i))>&-"; done
 export GRADLE_SLOT_HELD=1
 [ -n "$APKS" ] && HEAD0="$(clean_head)"
