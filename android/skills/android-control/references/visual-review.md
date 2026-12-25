@@ -38,7 +38,8 @@ side, rough corners, text touching an icon. They come from four gaps:
    `ad -s phone frames 3 out/anim -- tap "<trigger>"`. Read `sheet.png` for the
    sequence, then crop the frames where edges move:
    `magick out/anim/f012.png -crop 400x200+80+60 +repage -filter point -resize 400% out/f012-zoom.png`.
-   Judge motion on the phone: the emulator renders on the CPU, so its timing isn't real.
+   Judge how it looks on a slot with a GPU (a remote one) or the phone, and frame times on the phone only: a
+   local slot renders on the CPU, so its motion isn't real.
 6. **Independent review.** This is part of "done", not optional. You built the change,
    so you see what you intended; a fresh agent sees what is there. Give the reviewer only:
    - the crop and full-screen paths, plus the folder's `zoom-index.tsv` (each crop's real
