@@ -63,6 +63,25 @@ check "sleep put in the background by the shell" allow 'sleep 200 & echo $!'
 check "sleep of a variable length" allow 'sleep "$n"'
 check "sleep as an argument" allow 'grep -n sleep 100 file; echo sleep 300'
 check "sleep in a heredoc" allow $'cat > x.sh <<\'EOF\'\nsleep 300\nEOF'
+check "sleep in a heredoc with an escaped word" allow $'cat > x.sh <<\\EOF\nsleep 300\nEOF'
+check "sleep in a heredoc after an apostrophe" allow $'echo "it\'s"; cat > x.sh <<\'EOF\'\nsleep 300\nEOF'
+check "long sleep after a heredoc" deny $'echo "it\'s"; cat > x.sh <<\'EOF\'\nhi\nEOF\nsleep 300'
+check "group in the background" allow '(sleep 120; kill $pid) & ./run.sh'
+check "braces in the background" allow '{ sleep 120; x; } &'
+check "loop in the background" allow 'while true; do sleep 90; done & ./run.sh'
+check "chain in the background" allow 'sleep 120 && x &'
+check "another shell in the background" allow "nohup sh -c 'sleep 120; x' >/dev/null 2>&1 &"
+check "all output to a file, in the background" allow 'sleep 120 &> log &'
+check "group in the foreground" deny '(sleep 120; ls); x &'
+check "long sleep before a background job" deny 'sleep 120; x &'
+check "long sleep in the condition of an if" deny 'if sleep 120; then ls; fi'
+check "long sleep in a case" deny 'case $x in a) sleep 120;; esac'
+check "long sleep in a substitution" deny 'x=$(sleep 120; date); echo "$x"'
+check "redirected long sleep" deny 'sleep 300 2>&1; ls'
+check "all output to a file" deny 'sleep 300 &> log; ls'
+check "sleep a timeout ends sooner" allow 'timeout 30 sleep 300; timeout -k 5 30 bash -c "sleep 300"'
+check "the timeout ends with its command" deny 'timeout 30 ls; sleep 300'
+check "loop beside a command that cannot be read" deny "until ! pgrep -x java; do sleep 5; done; ssh h \"say 'tis done\""
 out=$(printf '%s' '{"tool_name":"Read","tool_input":{"file_path":"/x"}}' | python3 wait-loop-gate.py)
 [[ -z $out ]] && echo "ok   non-Bash tool -> allow" || { echo "FAIL non-Bash tool"; fail=1; }
 out=$(printf 'not json' | python3 wait-loop-gate.py)
