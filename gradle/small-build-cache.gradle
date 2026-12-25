@@ -1,0 +1,7 @@
+// Gradle deletes a build cache entry once nobody has used it for this many days. Its own default is 7;
+// a day of builds here adds about 21 GB, and what builds still use stays. It cleans at most once a day.
+if (org.gradle.util.GradleVersion.current() >= org.gradle.util.GradleVersion.version("9.0")) {
+    beforeSettings { settings ->
+        settings.caches.buildCache.setRemoveUnusedEntriesAfterDays(2)
+    }
+}

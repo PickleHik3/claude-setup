@@ -4,7 +4,7 @@
 # The config directory is $CLAUDE_CONFIG_DIR when set, else ~/.claude. Run it once per profile:
 #   CLAUDE_CONFIG_DIR=~/.claude_work ./install.sh
 # Touches only that directory, ~/.local/bin, ~/.config/systemd/user, ~/.config/fish/conf.d,
-# ~/.config/agent-browser and ~/.config/ad.
+# ~/.config/agent-browser, ~/.config/ad and ~/.gradle/init.d.
 # Existing real files are moved aside to <name>.bak before a link replaces them.
 # CLAUDE_SETUP_NO_SYSTEM=1 skips the plugin install and systemctl (for testing).
 set -euo pipefail
@@ -48,6 +48,8 @@ fi
 link skills/wrap-up "$CLAUDE/skills/wrap-up"
 link skills/pre-merge-review "$CLAUDE/skills/pre-merge-review"
 link bin/agent-tidy "$HOME/.local/bin/agent-tidy"
+# Every Gradle build of this user reads it.
+link gradle/small-build-cache.gradle "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/small-build-cache.gradle"
 link bin/cc-usage "$HOME/.local/bin/cc-usage"
 link bin/cx "$HOME/.local/bin/cx"
 link bin/claude-memory-link "$HOME/.local/bin/claude-memory-link"
@@ -218,7 +220,7 @@ if [ "${CLAUDE_SETUP_NO_SYSTEM:-}" != 1 ]; then
       echo "agent-browser is not installed: npm i -g agent-browser && agent-browser install"
     fi
   fi
-  echo "The agent-tidy timer is off by default. Enable it with: systemctl --user enable --now agent-tidy.timer"
+  echo "The agent-tidy timer is off by default. Read what agent-tidy would remove, then: systemctl --user enable --now agent-tidy.timer"
   if [ "$ANDROID" = 1 ]; then
     echo "Android: enable the emulator reaper with: systemctl --user enable --now emu-reaper.timer"
   fi

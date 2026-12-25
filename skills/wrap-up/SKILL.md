@@ -54,5 +54,5 @@ Touch nothing another session owns.
 7. **Report** in five lines or fewer: what landed, what is parked and where (with its handoff),
    what is unpushed, and the retro file with its commit.
 
-Nothing else cleans up after this. `agent-tidy` (timer off by default) removes only merged, clean
-worktrees whose last commit is over a day old.
+`agent-tidy` (timer off by default) later removes merged, clean worktrees idle for a day, and APKs and
+traces in the scratch folders two days after their last use. Everything else you leave stays.

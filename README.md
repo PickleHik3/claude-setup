@@ -35,7 +35,8 @@ adds device driving for apps.
 | `skills/agent-browser/`, `bin/ab-dashboard`, `systemd/agent-browser-dashboard.service` | The browser for agents: one session per task, sign-ins kept under a restore key, and a dashboard where the user watches a session or signs in. The dashboard runs on 127.0.0.1:4848, reached over `tailscale serve` on 4849; `ab-dashboard` prints its private link |
 | `skills/wrap-up/` | `/wrap-up`: land or park a session's branches, remove its worktrees and stop orphaned Gradle workers |
 | `fish/claude-images.fish` | Sets `CLAUDE_CODE_FORCE_TERMINAL_IMAGES=1` in herdr-core shells, where Claude Code's image check fails though the clients draw pictures |
-| `bin/agent-tidy`, `systemd/agent-tidy.*` | Daily cleanup of merged agent worktrees (dry run unless `--apply`; timer off by default) |
+| `bin/agent-tidy`, `systemd/agent-tidy.*` | Daily cleanup of merged, idle agent worktrees, and of APKs and traces two days old in the scratch folders (dry run unless `--apply`; timer off by default). `bin/test_agent_tidy.sh` tests it in a throwaway home |
+| `gradle/small-build-cache.gradle` | Gradle init script: build cache entries unused for two days go (Gradle's default is seven) |
 | `android/` | Optional module, see below |
 
 ## Install
