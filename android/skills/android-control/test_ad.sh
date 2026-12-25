@@ -200,15 +200,22 @@ check "a player of our own started by hand asks first" '! FRONT=com.chat "$AD" -
 
 # The player itself is Java and runs only on a device: here its stdin is kept, to see what it is told.
 mkdir -p "$T/cache/ad"; echo jar >"$T/cache/ad/play-$(sha256sum Play.java | cut -c1-12).jar"
-printf '#!/usr/bin/env bash\nawk -v end="${BEYOND:-2}" "{ print } /^--\$/ && ++n == end { exit }" >"$T/played"\n' >"$T/far/app_process"; chmod +x "$T/far/app_process"
+cat >"$T/far/app_process" <<'EOS'
+#!/usr/bin/env bash
+awk '{ print } /^--$/ && ++n == 2 { exit }' >"$T/played"
+[ -z "${LASTS:-}" ] || { cat >/dev/null; echo ended >>"$T/played"; }   # a script still under way: it goes on until its stdin closes
+EOS
+chmod +x "$T/far/app_process"
 play() { rm -f "$T/played"; printf "$1" | XDG_CACHE_HOME="$T/cache" "$AD" -s "${2:-emul}" play - 2>"$T/err"; }
-for g in "tap 1" "tap 1 2 3" "tap a b" "swipe 1 2 3 4" "down 1 2" "down 1 2\ntap 3 4\nup" "up" "move 1 2 3" "mark two words" "key back;reboot" "sh input tap 1 2" "wait" "tap 1 2\nfly" "# nothing"; do
+for g in "tap 1" "tap 1 2 3" "tap a b" "swipe 1 2 3 4" "down 1 2" "down 1 2\ntap 3 4\nup" "up" "move 1 2 3" "mark two words" "key HOME\ntap 1 2" "key back;reboot" "sh input tap 1 2" "wait" "tap 1 2\nfly" "# nothing"; do
   check "a script with a wrong line is not played at all: $g" '! play "$g" && [ ! -e "$T/played" ] && grep -q "not played:" "$T/err"'
 done
 check "it says which line" '! play "# a\ntap 1 2\ntap 1\n"; grep -q "line 3: wrong number of words: tap 1" "$T/err"'
 check "a good one is, whole" 'play "mark a\ndown 1 2\nmove 3 4 50 flat\nmove 5 6 50\nup\nkey BACK\n" && [ "$(sed "1,/^--$/d" "$T/played" | wc -l)" = 7 ]'
 check "on a phone with front= it is told who may be in front" 'FRONT=com.me play "tap 1 2\n" held && [ "$(head -1 "$T/played")" = com.me,com.me.two ] && grep -q "dumpsys window" "$T/played"'
 check "and is not started when somebody else is" '! FRONT=com.chat play "tap 1 2\n" held && [ ! -e "$T/played" ]'
+check "a script under way ends with the ad that began it" 'rm -f "$T/played"; XDG_CACHE_HOME="$T/cache" LASTS=1 timeout --foreground 1 "$AD" -s emul play - <<<"tap 1 2" 2>/dev/null; sleep 1; grep -q ended "$T/played"'
+check "and once the user wants the phone back" '(sleep 1; "$AD" -s held word busy "need it back" >/dev/null) & LASTS=1 FRONT=com.me play "tap 1 2\n" held; wait $!; "$AD" -s held word free "go on" >/dev/null; grep -q ended "$T/played"'
 check "it is in the call log, with how it ended" 'AD_LOG="$T/log" play "tap 1 2\n"; grep -q "\"play\"" "$T/log"'
 check "a device nobody carries is not asked" 'play "tap 1 2\n" && [ -z "$(head -1 "$T/played")" ]'
 rm -f "$T"/dev/data/local/tmp/ad-play-*.jar

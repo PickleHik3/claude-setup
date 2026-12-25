@@ -112,7 +112,8 @@ and the build, and "do not change anything" for a read-only question. Leave the 
 - `$A play FILE` (or `-` for stdin) plays a gesture script on the device with exact timing, for motion you film
   or trace. One step a line: `tap X Y`, `hold X Y MS`, `swipe X1 Y1 X2 Y2 MS` (lifts at speed: a fling),
   `down X Y`, `move X Y MS [flat]` (eased unless `flat`), `up`, `key BACK`, `wait MS`, and `mark NAME`, which
-  prints the time and names it in a system trace.
+  prints the time and names it in a system trace. A key needs a `wait` before the next touch. On a personal
+  phone a touch comes up to half a second late when the wait before it is shorter than that.
 
 **Verify.** A step is done when `ad` shows the end state. Read text for facts and a picture for looks:
 a picture costs far more to read.

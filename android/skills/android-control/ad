@@ -879,13 +879,14 @@ play_check() { # the script on stdin
     { sub(/\r$/, "") } /^[ \t]*(#|$)/ { next }
     { lines++ }
     $1 == "mark" { if (NF != 2) bad("a mark is one word"); next }
-    $1 == "wait" { need(1); next }
+    $1 == "wait" { need(1); key = 0; next }
     $1 == "move" { flat = 0; if (NF == 5 && $5 == "flat") { flat = 1; NF = 4 } need(3); if (!down) bad("no finger is down"); next }
     $1 == "up"   { need(0); if (!down) bad("no finger is down"); down = 0; next }
     $1 !~ /^(tap|hold|swipe|key|down)$/ { bad("not a step") }
     down { bad("a finger is still down") }
+    key && $1 != "key" { bad("a key needs a wait before the next touch: it may bring something else in front") }
     $1 == "tap"  { need(2) } $1 == "hold" { need(3) } $1 == "swipe" { need(5) } $1 == "down" { need(2); down = 1 }
-    $1 == "key"  { if (NF != 2 || $2 !~ /^[A-Z0-9_]+$/) bad("a key is a name (BACK) or a number") }
+    $1 == "key"  { if (NF != 2 || $2 !~ /^[A-Z0-9_]+$/) bad("a key is a name (BACK) or a number"); key = 1 }
     END { if (said) exit 1; if (down) { print "the last finger never comes up"; exit 1 } if (!lines) { print "it has no steps"; exit 1 } }'
 }
 

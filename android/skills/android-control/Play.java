@@ -10,7 +10,8 @@
 //    never show; another program's are told by the time of the phone's last activity;
 //  - another app is in front: Android is asked at every touch and key;
 //  - something else has the screen (a panel, the lock screen), an alarm goes off or a call is there. That look takes
-//    a moment, so it is good for LOOK_MS, and one that falls due after a wait is made inside it: the wait keeps its length.
+//    a moment, so one is good for the taps of LOOK_MS, never past a key or a drag, which may open a panel. One that
+//    falls due after a wait is made inside it: the wait keeps its length.
 import android.content.ComponentName;
 import android.os.SystemClock;
 import android.view.InputDevice;
@@ -103,11 +104,11 @@ public class Play {
             case "wait": pause(Long.parseLong(p[1]), touchesNext(script, at)); break;
             case "tap": check(); down(f(p[1]), f(p[2])); rest(45); up(); break;
             case "hold": check(); down(f(p[1]), f(p[2])); rest(Long.parseLong(p[3])); up(); break;
-            case "swipe": check(); down(f(p[1]), f(p[2])); move(f(p[3]), f(p[4]), Long.parseLong(p[5]), true); up(); break;
+            case "swipe": check(); down(f(p[1]), f(p[2])); move(f(p[3]), f(p[4]), Long.parseLong(p[5]), true); up(); lookedAt = 0; break;
             case "down": check(); down(f(p[1]), f(p[2])); break;
-            case "move": move(f(p[1]), f(p[2]), Long.parseLong(p[3]), p.length > 4); break;
+            case "move": move(f(p[1]), f(p[2]), Long.parseLong(p[3]), p.length > 4); lookedAt = 0; break;
             case "up": up(); break;
-            case "key": check(); key(keyCode(p[1])); break;
+            case "key": check(); key(keyCode(p[1])); lookedAt = 0; break;
             default: throw new Stop("not a step: " + line);
         }
     }
