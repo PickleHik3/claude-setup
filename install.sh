@@ -61,6 +61,7 @@ link hooks/wait-loop-gate.py "$CLAUDE/hooks/wait-loop-gate.py"
 link hooks/gradle-gate.py "$CLAUDE/hooks/gradle-gate.py"
 link bin/gradle-slot "$HOME/.local/bin/gradle-slot"
 link bin/gradle-slot-report "$HOME/.local/bin/gradle-slot-report"
+link bin/pace-report "$HOME/.local/bin/pace-report"
 link bin/apk-store "$HOME/.local/bin/apk-store"
 link bin/gradle-orphans "$HOME/.local/bin/gradle-orphans"
 # Pictures on for Claude Code inside herdr-core terminals (fish/claude-images.fish).

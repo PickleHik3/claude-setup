@@ -37,3 +37,6 @@ findings in a first report against 3.7. Which of the two weighs more was not sep
 
 If a bug reaches the main branch through a small stamp, lower `SMALL_LINES`. The stamps name the commit each
 one stands on: `grep -l '"kind": "small"' ~/.local/state/cx/stamps/*`.
+
+Reports are kept in `~/.local/state/cx/reports/<commit>.md` since 25 December. One file can hold several
+rounds: count only what stands after its last `VERDICT:` line.
