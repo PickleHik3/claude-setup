@@ -36,5 +36,11 @@ check "adb only as an argument" allow 'which adb; echo "adb -s emulator-5554"'
 check "the serial of another command" allow 'scrcpy -s emulator-5554'
 check "ad itself" allow 'ad -s phone shot out.png'
 check "no adb at all" allow 'ls -la'
+printf 'word=busy\nsaid=need it back\nserial=me.phone:5555\nserial=100.64.0.5:5555\n' > "$L/.word.HW1"
+printf 'word=free\nsaid=take it\nserial=100.64.0.4:5555\n' > "$L/.word.HW2"
+lease mine me $((now + 600)) 100.64.0.5:5555
+check "a phone its user has back, by any address, my lease or not" deny 'adb -s 100.64.0.5:5555 shell input tap 1 1'
+check "and by its name" deny 'adb -s me.phone:5555 logcat -d'
+check "a phone they gave" allow 'adb -s 100.64.0.4:5555 shell ls'
 check "unbalanced quote fails open" allow "adb -s emulator-5554 shell 'echo"
 exit $fail

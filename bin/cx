@@ -335,6 +335,18 @@ def write_stamp(wt, kind, report, verdict="", reason="", reviewer=None):
            "branch": git(wt, "rev-parse", "--abbrev-ref", "HEAD")}
     if reviewer:
         rec["reviewer"] = reviewer
+    # Whose merge this will be: pace-report ties a merge to its session through the stamp on its head.
+    if os.environ.get("CLAUDE_CODE_SESSION_ID"):
+        rec["session"] = os.environ["CLAUDE_CODE_SESSION_ID"]
+    if kind == "review" and report:
+        # Reports live in scratchpads: later rounds write over them and a reboot clears them.
+        try:
+            keep = state_root() / "reports"
+            keep.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(report, keep / (sha + ".md"))
+            rec["copy"] = str(keep / (sha + ".md"))
+        except OSError as e:
+            print("cx: the report was not kept: %s" % e, file=sys.stderr)
     (d / sha).write_text(json.dumps(rec) + "\n")
     return sha
 

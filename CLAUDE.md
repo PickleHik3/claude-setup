@@ -6,7 +6,8 @@
   `pre-merge-review` skill runs that review with the `code-reviewer` agent.
 - Memory holds what the repo and git can't: no commit hashes, merge or push status, or owed
   checks. Delete a work entry once its work is merged, keeping only a decision not written down
-  elsewhere.
+  elsewhere. When I repeat what a note or rule already says, don't reword it: propose the script,
+  default or removed step that makes it unnecessary.
 - An owed device check is written down only when I say yes to it in chat. Propose one only when
   it is high value and high importance; the rest are recorded nowhere (termux-launcher:
   `docs/agents/testing.md`, "Owed checks").

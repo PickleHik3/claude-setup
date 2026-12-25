@@ -1,0 +1,254 @@
+#!/usr/bin/env python3
+"""How fast changes land and how many come back, in spans of a week or around a date. Read-only.
+
+  pace-report [--spans 4] [--days 7] [--until YYYY-MM-DDTHH:MM]
+  pace-report --at YYYY-MM-DDTHH:MM [--days 7]     the days before a change to the pipeline against the days after it
+  pace-report --prompts [--days 7]                 what was typed, one prompt a line, to count defect reports in by hand
+
+Pace   work minutes from the first prompt of a change to its merge, for a change of 300 lines of main code. Work is
+       the time between two model requests of the session and its subagents, at most 10 minutes each, so waiting for the
+       developer mostly drops out. Sessions are weighed by the root of their number of merges.
+Late   fix commits of the week that change lines another merge brought in 2 hours to 4 days before.
+A week against the next shows a change of Pace from about 35%, of Late from about 10 points. Less is noise, and one
+heavy session can make it: read the ranges, never the bare number. The counters below them move sooner.
+
+Reads: git, ~/.local/state/cx/stamps (a merge's session is the `session` of the stamp on its head), history.jsonl of
+every profile, usage.db, the gradle-slot and ad logs. """
+import argparse, bisect, collections, concurrent.futures, csv, datetime as dt, glob, json, math, os, random, re, sqlite3
+import statistics as st, subprocess, sys, time
+
+HOME = os.path.expanduser("~")
+STATE = os.environ.get("XDG_STATE_HOME") or HOME + "/.local/state"
+GAP, SIZE_EXP, REF_LINES = 600, 0.29, 300      # SIZE_EXP: fitted on 363 merges of 8-21 Dec 2026
+LATE = (2 * 3600, 4 * 86400)
+DAY = 86400
+CODE = re.compile(r"/src/main/.*\.(java|kt|xml|glsl|agsl|c|h|cpp|rs|sh)$|^scripts/")
+TEXTS = re.compile(r"/res/values")
+NOT_CODE = re.compile(r"/(test|androidTest)/|/res/values")
+HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+")
+
+
+def args():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--spans", type=int)
+    ap.add_argument("--days", type=float, default=7)
+    ap.add_argument("--until", help="end of the last span, local time (default: now)")
+    ap.add_argument("--at", help="local time of a change: one span before it, one after")
+    ap.add_argument("--repo", default=HOME + "/Projects/termux-launcher/app/termux-launcher")
+    ap.add_argument("--branch", default="v2-redesign")
+    ap.add_argument("--stamps", default=STATE + "/cx/stamps")
+    ap.add_argument("--db", default=os.environ.get("CC_USAGE_DB") or HOME + "/.claude-memory/claude-setup/usage.db")
+    ap.add_argument("--sessions", default=STATE + "/cx/merge-sessions.json",
+                    help="json {merge hash prefix: session id} for merges from before stamps named their session")
+    ap.add_argument("--prompts", action="store_true")
+    o = ap.parse_args()
+    o.span = o.days * DAY
+    o.spans = o.spans or (1 if o.prompts else 2 if o.at else 4)
+    day = lambda x: dt.datetime.fromisoformat(x).timestamp()
+    o.end = day(o.at) + o.span if o.at else day(o.until) if o.until else time.time()
+    o.begin = o.end - o.spans * o.span
+    return o
+
+
+def typed(o):
+    """{session: [(time, text)]} of what the developer typed in this project."""
+    out = collections.defaultdict(list)
+    for f in glob.glob(HOME + "/.claude*/history.jsonl"):
+        for line in open(f, errors="replace"):
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue
+            t = d.get("timestamp", 0) / 1000
+            if o.begin - 14 * DAY < t <= o.end and "termux-launcher" in d.get("project", ""):
+                out[d.get("sessionId")].append((t, d.get("display", "")))
+    for v in out.values():
+        v.sort()
+    return out
+
+
+def interval(rows, value, n=400):
+    """95% range of value(rows), drawing whole sessions again: merges of one session are alike."""
+    by = collections.defaultdict(list)
+    for r in rows:
+        by[r["sid"]].append(r)
+    keys = list(by)
+    v = sorted(value([r for k in random.choices(keys, k=len(keys)) for r in by[k]]) for _ in range(n))
+    return v[int(.025 * n)], v[int(.975 * n)]
+
+
+def pace(key):
+    def value(rows):
+        by = collections.defaultdict(list)
+        for r in rows:
+            by[r["sid"]].append(math.log(max(1, r[key])) - SIZE_EXP * math.log(r["lines"] / REF_LINES))
+        w = [math.sqrt(len(v)) for v in by.values()]
+        return math.exp(sum(st.mean(v) * k for v, k in zip(by.values(), w)) / sum(w))
+    return value
+
+
+def main():
+    o = args()
+    random.seed(1)
+    env = dict(os.environ, GIT_NO_LAZY_FETCH="1")
+
+    def git(*a):
+        r = subprocess.run(["git", "-C", o.repo, *a], capture_output=True, text=True, env=env, errors="replace")
+        return r.stdout if r.returncode == 0 else ""
+
+    prompts = typed(o)
+    if o.prompts:
+        for t, sid, x in sorted((t, sid, x) for sid, v in prompts.items() for t, x in v if t >= o.begin):
+            if len(x.split()) > 3 and not re.match(r"/(?!goal)|!|read the brief at |<", x.lower()):
+                print(f"{dt.datetime.fromtimestamp(t):%d %H:%M} {(sid or '?')[:8]} {' '.join(x.split())[:300]}")
+        return
+
+    # Merges, their session, size and time.
+    known = json.load(open(o.sessions)) if os.path.exists(o.sessions) else {}
+    merges, owner, landed = [], {}, {}
+    lines = git("log", "--first-parent", f"--since=@{int(o.begin - 14 * DAY)}", f"--until=@{int(o.end)}",
+                "--format=%H|%ct|%P|%s", o.branch).splitlines()[::-1]
+    if not lines:
+        sys.exit("pace-report: no commits on %s in %s" % (o.branch, o.repo))
+    for l in lines:
+        h, t, par, s = l.split("|", 3)
+        par = par.split()
+        landed[h] = int(t)
+        own = git("log", "--no-merges", "--format=%H %at", par[0] + ".." + par[1]).split() if len(par) > 1 else []
+        for c in own[::2] + [h]:
+            owner.setdefault(c, h)
+        if len(par) > 1:
+            merges.append(dict(h=h, t=int(t), base=par[0], head=par[1], first=min(map(int, own[1::2]), default=int(t))))
+    con = sqlite3.connect(f"file:{o.db}?mode=ro", uri=True)
+    before, requests, missing = collections.defaultdict(list), {}, 0
+    for m in merges:
+        try:
+            sid = json.load(open(os.path.join(o.stamps, m["head"]))).get("session")
+        except (OSError, ValueError):
+            sid = None
+        sid = sid or next((known[m["h"][:n]] for n in range(8, 14) if m["h"][:n] in known), None)
+        if not sid:
+            missing += m["t"] >= o.begin
+            continue
+        # A session often has two branches open: the change begins after the last merge before this branch's first commit.
+        prev = max([t for t in before[sid] if t < m["first"]] or [0])
+        before[sid].append(m["t"])
+        m["sid"] = sid
+        if m["t"] < o.begin:
+            continue
+        ask = next((t for t, _ in prompts.get(sid, []) if prev < t <= m["first"]), prev)
+        if not ask:
+            continue
+        if sid not in requests:
+            requests[sid] = [r[0] for r in con.execute("SELECT epoch FROM requests WHERE session=? ORDER BY epoch", (sid,))]
+        r = requests[sid]
+        p = [ask, *r[bisect.bisect_left(r, ask):bisect.bisect_right(r, m["t"])], m["t"]]
+        m["work"] = sum(min(b - a, GAP) for a, b in zip(p, p[1:])) / 60
+        m["wall"] = (m["t"] - ask) / 60
+        m["lines"] = 0
+        for l in git("diff", "--numstat", m["base"] + "..." + m["head"]).splitlines():
+            q = l.split("\t")
+            if len(q) == 3 and q[0] != "-" and CODE.search(q[2]) and not TEXTS.search(q[2]):
+                m["lines"] += int(q[0]) + int(q[1])
+
+    # Fixes that repair the last days' merges, by blame of the lines they change.
+    trunk = [l.split("|", 1)[0] for l in lines]
+    when = [landed[h] for h in trunk]
+    fixes = [c for c, s in (l.split("|", 1) for l in git("log", "--no-merges", f"--since=@{int(o.begin - 9 * DAY)}",
+             "--format=%H|%s", lines[-1].split("|")[0]).splitlines())
+             if re.match(r"fix[(:]", s) and c in owner and landed[owner[c]] >= o.begin]
+
+    def late(c):
+        ranges, path = collections.defaultdict(list), None
+        for l in git("show", "--format=", "-U0", "--no-renames", c, "--", "*.java", "*.kt", "*.rs", "*.xml", "*.glsl",
+                     "*.agsl", "*.sh").split("\n"):
+            if l.startswith("--- "):
+                path = l[6:] if l.startswith("--- a/") and not NOT_CODE.search(l) else None
+            elif path and l.startswith("@@"):
+                a, n = HUNK.match(l).groups()
+                if n != "0":
+                    ranges[path].append(f"{a},+{n or 1}")
+        me = owner[c]
+        old = trunk[max(0, bisect.bisect_left(when, landed[me] - LATE[1]) - 1)]     # nothing before it can count
+        for p, v in ranges.items():
+            for l in git("blame", "-l", "-s", *[x for r in v[:40] for x in ("-L", r)], c + "^", "^" + old, "--", p).split("\n"):
+                src = owner.get(l.split(" ", 1)[0]) if l and l[0] != "^" else None
+                if src and src != me and LATE[0] < landed[me] - landed[src] <= LATE[1]:
+                    return True
+        return False
+    with concurrent.futures.ThreadPoolExecutor(4) as pool:
+        fixed = list(zip(fixes, pool.map(late, fixes)))
+    session_of = {m["h"]: m.get("sid", m["h"]) for m in merges}
+
+    # What went on beside it.
+    stamps = collections.defaultdict(list)
+    for f in glob.glob(o.stamps + "/*"):
+        try:
+            d = json.load(open(f))
+        except (OSError, ValueError):
+            continue
+        if d.get("kind") == "review" and "termux-launcher" in d.get("worktree", ""):
+            stamps[d["branch"]].append((dt.datetime.strptime(d["time"], "%Y-%m-%dT%H:%M:%S%z").timestamp(), d["verdict"]))
+    busy = con.execute("SELECT r.epoch, r.session, r.model, r.effort FROM requests r JOIN agents a ON a.session=r.session AND "
+                       "a.agent_id=r.agent_id WHERE r.agent_id='main' AND a.project LIKE '%termux-launcher%' AND r.epoch BETWEEN ? AND ?",
+                       (o.begin, o.end)).fetchall()
+    suites = collections.Counter()
+    try:
+        for r in csv.DictReader(open(STATE + "/gradle-slots/jobs.tsv", errors="replace"), delimiter="\t", quoting=csv.QUOTE_NONE):
+            if r["result"] != "queued" and r["work"].split()[:1] == ["testDebugUnitTest"]:
+                suites[int((int(r["start"]) - o.begin) // o.span)] += 1
+    except (OSError, ValueError, TypeError):
+        pass
+    device = collections.Counter()
+    for i in range(int((o.end - o.begin) // DAY) + 2):
+        try:
+            for l in open(f"{STATE}/ad/log/{dt.datetime.fromtimestamp(o.begin + i * DAY):%Y-%m-%d}.jsonl", errors="replace"):
+                m = re.match(r'\{"t":(\d+),"ms":(\d+).*?"cmd":"(\w*)', l)
+                if m and m.group(3) not in ("lease", "reap", "emu"):
+                    device[int((int(m.group(1)) / 1000 - o.begin) // o.span)] += int(m.group(2)) / 60000
+        except OSError:
+            pass
+
+    table = []
+    for w in range(o.spans):
+        a, b = o.begin + w * o.span, o.begin + (w + 1) * o.span
+        ms = [m for m in merges if a <= m["t"] < b]
+        v = [m for m in ms if m.get("lines")]
+        fx = [dict(sid=session_of.get(owner[c], owner[c]), late=y) for c, y in fixed if a <= landed[owner[c]] < b]
+        share = lambda rows: 100 * st.mean(r["late"] for r in rows)
+        row = [("from", f"{dt.datetime.fromtimestamp(a):%d %b %H:%M}")]
+        if len({m["sid"] for m in v}) >= 5:
+            lo, hi = interval(v, pace("work"))
+            row += [("Pace, work min", f"{pace('work')(v):.0f} ({lo:.0f}-{hi:.0f})"), ("  elapsed min", f"{pace('wall')(v):.0f}")]
+        else:
+            row += [("Pace, work min", "too few"), ("  elapsed min", "-")]
+        if fx:
+            lo, hi = interval(fx, share)
+            row += [("Late fixes, % of fixes", f"{share(fx):.0f} ({lo:.0f}-{hi:.0f})"), ("  late / all fixes", f"{sum(r['late'] for r in fx)}/{len(fx)}")]
+        else:
+            row += [("Late fixes, % of fixes", "-"), ("  late / all fixes", "-")]
+        first = [min(x) for x in stamps.values() if a <= min(x)[0] < b]
+        rounds = [len(x) for x in stamps.values() if a <= min(x)[0] < b]
+        hours = collections.defaultdict(set)
+        eff = collections.Counter()
+        for e, s, mod, ef in busy:
+            if a <= e < b:
+                hours[int(e // 600)].add(s)
+                eff[f"{re.sub('^claude-', '', mod)} {ef or '?'}"] += 1
+        n = max(1, len(ms))
+        row += [("merges (with a session)", f"{len(ms)} ({len(v)})"),
+                ("lines of main code, median", f"{st.median(m['lines'] for m in v):.0f}" if v else "-"),
+                ("sessions at once", f"{st.mean(map(len, hours.values())):.1f}" if hours else "-"),
+                ("first review sent back %", f"{100 * st.mean(x[1] != 'merge' for x in first):.0f}" if first else "-"),
+                ("reviews per branch", f"{st.mean(rounds):.1f}" if rounds else "-"),
+                ("device min per merge", f"{device[w] / n:.0f}"), ("whole suites per merge", f"{suites[w] / n:.2f}" if suites[w] else "-")]
+        row += [("main model", ", ".join(f"{k} {100 * c / sum(eff.values()):.0f}%" for k, c in eff.most_common(2)))]
+        table.append(row)
+    wide = [max(len(x[1]) for x in r) for r in table]
+    for i, (name, _) in enumerate(table[0]):
+        print(f"{name:27}" + "  ".join(r[i][1].rjust(k) for r, k in zip(table, wide)))
+    if missing:
+        print(f"{missing} merges name no session and are left out of Pace")
+
+
+main()

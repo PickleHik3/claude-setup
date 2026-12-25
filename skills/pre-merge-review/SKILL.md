@@ -29,7 +29,11 @@ claude.mainBranch` names it). Before a branch lands there, it gets one review.
    - the worktree path and the base (the main working branch);
    - what the change is for, in the user's words, and anything deliberately left for later, so it
      does not report that as a gap;
-   - for a change that shows on screen, the paths of the final pictures;
+   - for a bug fix, what was seen that showed the cause and the same look after the fix, or "from
+     reading only";
+   - for a change that shows on screen, the paths of the final pictures. If the user approved a
+     picture or mock-up of it, add one picture with that beside the build, and list the differences
+     you kept;
    - the paths not tried;
    - a report path: `<scratchpad>/reviews/<branch>.md`.
 
@@ -48,7 +52,7 @@ claude.mainBranch` names it). Before a branch lands there, it gets one review.
      `cx stamp <worktree> --kind small --reason TEXT`. It takes docs, tests and a few lines of code on
      top of the reviewed commit. When it refuses, the batch gets a second round.
    - **After `fix-first`:** a **second round**. Review again (step 3): name the commit the last round
-     stamped and its report, say which finding each new commit answers, and ask for
+     stamped and its report (`~/.local/state/cx/reports/<commit>.md`), say which finding each new commit answers, and ask for
      `git diff <stamped>..HEAD` only.
 
    Done when the head commit has a `merge` or a small stamp. Merging over a `fix-first` verdict is the

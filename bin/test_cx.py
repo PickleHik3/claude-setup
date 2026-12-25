@@ -540,13 +540,25 @@ class T(unittest.TestCase):
     def test_stamp_by_hand(self):
         rep = self.d / "r.md"
         rep.write_text("VERDICT: fix-first\n")
+        os.environ["CLAUDE_CODE_SESSION_ID"] = "s1"
         rc, _, _ = self.run_cx("stamp", str(self.wt), "--report", str(rep), "--verdict", "fix-first")
         self.assertEqual(rc, 0)
-        self.assertEqual(json.loads((self.d / "state" / "stamps" / self.sha()).read_text())["verdict"], "fix-first")
+        rec = json.loads((self.d / "state" / "stamps" / self.sha()).read_text())
+        self.assertEqual((rec["verdict"], rec["session"]), ("fix-first", "s1"))
         rc, _, _ = self.run_cx("stamp", str(self.wt), "--kind", "skip")
         self.assertEqual(rc, 1)
         rc, _, _ = self.run_cx("stamp", str(self.wt), "--kind", "skip", "--reason", "docs only")
         self.assertEqual(rc, 0)
+
+    def test_each_round_keeps_its_own_report(self):
+        rep = self.d / "r.md"
+        shas = []
+        for verdict in ("fix-first", "merge"):
+            shas.append(self.commit("app/a.java", verdict))
+            rep.write_text("VERDICT: %s\n" % verdict)
+            self.assertEqual(self.run_cx("stamp", str(self.wt), "--report", str(rep), "--verdict", verdict)[0], 0)
+        kept = [(self.d / "state" / "reports" / (s + ".md")).read_text() for s in shas]
+        self.assertEqual(kept, ["VERDICT: fix-first\n", "VERDICT: merge\n"])
 
     # ---- small stamps ----
     def commit(self, path, text, *more):

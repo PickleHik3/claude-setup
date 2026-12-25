@@ -24,7 +24,9 @@ Look for:
 - changes that have nothing to do with what it is for
 - for a change that shows on screen, the pictures the brief names: open each one and report what is
   misaligned, uneven, cut, a different size from its siblings or out of place. A change to layout,
-  size, colour or motion that comes with no pictures is a P1
+  size, colour or motion that comes with no pictures is a P1. Where a picture shows the approved
+  design beside the build, report each difference the brief does not list: a control or behaviour
+  missing or changed is a P1, a look is a P2
 - stray debug code, leftover logging, commented-out code
 - secrets, keys and large binaries added by mistake
 
@@ -39,7 +41,9 @@ Write the report to the path you were given, nothing before or after this format
    finding means fix-first.
 2. One finding per line, most severe first:
    `[P0|P1|P2|P3] path:line - what is wrong - the scenario where it fails`
-3. Last line: what you could not check.
+3. Last line: what you could not check. For a bug fix that names nothing seen, say "cause from reading
+   only", and name a second cause that would give the same symptom if the code offers one. This is no
+   finding and does not change the verdict.
 
 Then record the review, so the merge gate lets a `merge` verdict through:
 `cx stamp <worktree> --report <report path> --verdict merge|fix-first|reject`.

@@ -1,22 +1,60 @@
 #!/usr/bin/env bash
 # agent-tidy: remove what agent sessions leave behind, without touching open work.
 #
-# For every git repo under ~/Projects (or the repos given as arguments):
-#   - a linked worktree is removed when its branch is merged into one of the repo's long-lived
-#     branches, it has no tracked changes and no untracked non-ignored files, it is not locked
-#     (Claude Code locks the worktree of a running agent), and its last commit is over a day old;
-#   - its branch is then deleted (git branch -d, which refuses anything unmerged);
-#   - empty leftover folders under .claude/worktrees are removed;
-#   - work-logs/ files older than 14 days are deleted.
-# Unmerged worktrees are listed, never touched. Dry run unless --apply.
+#   agent-tidy [--apply] [REPO...]     a dry run, which changes nothing, unless --apply
+#
+# In every git repo under ~/Projects (or the repos given), a linked worktree goes, and its branch with
+# it, when all of this holds; the rest is listed with the reason it stays:
+#   - its branch is merged where work ends up: git config claude.mainBranch and claude.noReviewBranch, or
+#     main and master in a repo that names neither. Merged into another branch, such as a testing one, it is
+#     still open. The worktree of a branch in LONG_LIVED always stays;
+#   - the branch has commits of its own. One that still stands on a long-lived line is work just started;
+#   - nothing in it is uncommitted or untracked, and what git ignores there is build output (BUILD);
+#   - it is not locked (Claude Code locks a running agent's worktree) and no process stands in it;
+#   - neither its last commit nor its last git command is under a day old.
+# In the session scratch folders, APKs and Perfetto traces nobody wrote or read for two days go: one can
+# be built or taken again. Pictures, recordings, notes and scripts stay, and so does any file that a
+# memory note names.
 set -u
 APPLY=0
 [ "${1:-}" = "--apply" ] && { APPLY=1; shift; }
-LONG_LIVED="main master dev pre nix-edition io-vaj-package"
+LONG_LIVED="main master dev pre nix-edition io-vaj-package trmx-edition"
+BUILD='^((.*/)?(build|\.gradle|\.kotlin|\.cxx|\.externalNativeBuild|target|node_modules|__pycache__)/|(.*/)?local\.properties|(.*/)?[^/]*\.(apk|so|class|pyc))$'
 MIN_AGE=$((24 * 3600))
+SCRATCH="${AGENT_TIDY_SCRATCH:-$HOME/.cache/claude-tmp/claude-$(id -u)/s}"
+MEMORY="$HOME/.claude-memory"
+export GIT_OPTIONAL_LOCKS=0        # looking at a worktree must not make it look used
 now=$(date +%s)
 
 run() { if [ $APPLY = 1 ]; then "$@"; else echo "  would: $*"; fi; }
+standing="$(readlink /proc/[0-9]*/cwd 2>/dev/null | sort -u)"
+in_use() { grep -qE "^$(sed 's/[][\.*^$+?(){}|]/\\&/g' <<<"$1")(/|\$)" <<<"$standing"; }   # <dir>
+
+keep_reason() { # <worktree> <branch>: why it stays, or nothing
+  local p="$1" b="$2" t tip merged="" odd f last=0 when gitdir
+  case " ${targets[*]} $LONG_LIVED " in *" $b "*) echo "a long-lived branch"; return ;; esac
+  tip="$(git -C "$repo" rev-parse "refs/heads/$b")" || { echo "no such branch"; return; }
+  for t in "${lines[@]}"; do
+    # A merged branch hangs off the line it went into; one with no commits of its own still stands on the line
+    # it was cut from, and may hang off another that has taken that one in.
+    grep -qx "$tip" < <(git -C "$repo" rev-list --first-parent "refs/heads/$t") && { echo "no commits of its own yet"; return; }
+  done
+  for t in "${targets[@]}"; do
+    git -C "$repo" merge-base --is-ancestor "refs/heads/$b" "refs/heads/$t" 2>/dev/null && { merged=$t; break; }
+  done
+  [ -n "$merged" ] || { echo "not merged"; return; }
+  odd="$(git -C "$p" status --porcelain --ignored=matching 2>&1)" || { echo "git status failed there"; return; }
+  grep -qv '^!! ' <<<"${odd:-!! }" && { echo "uncommitted or untracked files"; return; }
+  odd="$(sed -n 's/^!! //p' <<<"$odd" | tr -d '"' | grep -vE "$BUILD" | head -3 | tr '\n' ' ')"
+  [ -z "$odd" ] || { echo "ignored files that are no build output: $odd"; return; }
+  in_use "$p" && { echo "a process stands in it"; return; }
+  gitdir="$(git -C "$p" rev-parse --absolute-git-dir)" || { echo "no git folder"; return; }
+  for f in "$gitdir/index" "$gitdir/logs/HEAD" "$gitdir/HEAD"; do
+    when="$(stat -c %Y "$f" 2>/dev/null)" && [ "$when" -gt "$last" ] && last=$when
+  done
+  when="$(git -C "$repo" log -1 --format=%ct "refs/heads/$b")"; [ "$when" -gt "$last" ] && last=$when
+  [ $((now - last)) -ge $MIN_AGE ] || echo "merged into $merged, but used within a day"
+}
 
 repos=("$@")
 if [ ${#repos[@]} = 0 ]; then
@@ -26,14 +64,18 @@ fi
 
 for repo in "${repos[@]}"; do
   git -C "$repo" rev-parse --git-dir >/dev/null 2>&1 || continue
-  targets=()
-  for b in $LONG_LIVED; do
-    git -C "$repo" rev-parse -q --verify "refs/heads/$b" >/dev/null && targets+=("$b")
+  targets=() lines=()
+  ends="$(git -C "$repo" config --get-all claude.mainBranch; git -C "$repo" config --get-all claude.noReviewBranch)"
+  for b in ${ends:-main master} $LONG_LIVED; do
+    case " ${lines[*]-} " in *" $b "*) continue ;; esac
+    git -C "$repo" rev-parse -q --verify "refs/heads/$b" >/dev/null || continue
+    lines+=("$b")
+    case " $(tr '\n' ' ' <<<"${ends:-main master}") " in *" $b "*) targets+=("$b") ;; esac
   done
   [ ${#targets[@]} = 0 ] && continue
-  git -C "$repo" worktree prune
+  [ $APPLY = 0 ] || git -C "$repo" worktree prune
 
-  main_wt=$(git -C "$repo" rev-parse --show-toplevel)
+  main_wt=$(git -C "$repo" worktree list --porcelain | sed -n '1s/^worktree //p')
   path="" branch="" locked=0
   while IFS= read -r line; do
     case "$line" in
@@ -42,43 +84,34 @@ for repo in "${repos[@]}"; do
       locked*) locked=1 ;;
       "")
         if [ -n "$path" ] && [ "$path" != "$main_wt" ]; then
-          why=""
           if [ $locked = 1 ]; then why="locked (agent running)"
+          elif [ ! -d "$path" ]; then why="its folder is gone (git worktree prune)"
           elif [ -z "$branch" ]; then why="detached HEAD"
-          elif [ -n "$(git -C "$path" status --porcelain 2>/dev/null)" ]; then why="uncommitted or untracked files"
-          else
-            merged=0
-            for t in "${targets[@]}"; do
-              git -C "$repo" merge-base --is-ancestor "$branch" "$t" 2>/dev/null && { merged=1; break; }
-            done
-            age=$(( now - $(git -C "$repo" log -1 --format=%ct "$branch" 2>/dev/null || echo "$now") ))
-            if [ $merged = 0 ]; then why="not merged"
-            elif [ $age -lt $MIN_AGE ]; then why="merged, but touched within a day"
-            fi
+          else why="$(keep_reason "$path" "$branch")"
           fi
           if [ -n "$why" ]; then
             echo "keep   $path [$branch]: $why"
           else
             echo "remove $path [$branch]"
-            run git -C "$repo" worktree remove --force "$path"
-            case " $LONG_LIVED " in *" $branch "*) ;; *) run git -C "$repo" branch -d "$branch" ;; esac
+            # No --force: git looks once more for edits and untracked files, and refuses.
+            run git -C "$repo" worktree remove "$path" && run git -C "$repo" branch -d "$branch"
           fi
         fi
         path="" ;;
     esac
   done < <(git -C "$repo" worktree list --porcelain; echo)
-
-  if [ -d "$repo/.claude/worktrees" ]; then
-    for d in "$repo"/.claude/worktrees/*/; do
-      [ -d "$d" ] || continue
-      [ -z "$(find "$d" \( -type f -o -type l \) -print -quit)" ] || continue
-      [ -n "$(find "$d" -maxdepth 0 -mmin +1440)" ] || { echo "keep   empty $d: created within a day"; continue; }
-      echo "remove empty $d"; run rm -r -- "$d"
-    done
-  fi
-  if [ -d "$repo/work-logs" ]; then
-    n=$(find "$repo/work-logs" -type f -mtime +14 | wc -l)
-    [ "$n" -gt 0 ] && { echo "remove $n work-logs files older than 14 days in $repo"; run find "$repo/work-logs" -type f -mtime +14 -delete; }
-  fi
 done
+
+if [ -d "$SCRATCH" ]; then
+  named="$(grep -rhoE '[A-Za-z0-9_.-]+\.(apk|pftrace|perfetto-trace)' "$MEMORY" --include='*.md' 2>/dev/null | sort -u)"
+  n=0 bytes=0
+  while IFS= read -r -d '' rec; do
+    size=${rec%% *}; f=${rec#* }
+    grep -qxF -- "${f##*/}" <<<"$named" && { echo "keep   $f: a memory note names it"; continue; }
+    n=$((n + 1)); bytes=$((bytes + size))
+    [ $APPLY = 0 ] || rm -f -- "$f"
+  done < <(find "$SCRATCH" -mindepth 3 -path '*/scratchpad/*' -name .git -prune -o -type f \
+             \( -name '*.apk' -o -name '*.pftrace' -o -name '*.perfetto-trace' \) -mmin +2880 -amin +2880 -printf '%s %p\0')
+  echo "$([ $APPLY = 1 ] && echo removed || echo "would remove") $n APKs and traces, $((bytes / 1048576)) MB, from the scratch folders"
+fi
 [ $APPLY = 1 ] || echo "(dry run; pass --apply to act)"
