@@ -84,8 +84,10 @@ esac
 EOS
 # The focused window, $FRONT's, is a popup: only its owner says whose it is. With LEAVES=1 that is another app's from
 # the second look at the screen on.
+# $NOTE is what a notification of the clock or the phone says.
 cat >"$T/far/dumpsys" <<'EOS'
 #!/usr/bin/env bash
+[ "$1" = notification ] && [ -n "${NOTE:-}" ] && echo "    NotificationRecord(0x1: pkg=com.clock id=1: Notification($NOTE vis=PRIVATE))"
 [ "$1" = window ] && [ -n "${FRONT:-}" ] || exit 0
 own="$FRONT"; [ -z "${LEAVES:-}" ] || [ "$(cat "$T/dumps" 2>/dev/null || echo 0)" -lt 2 ] || own=com.chat
 printf '  Window #1 Window{aa u0 StatusBar}:\n    mOwnerUid=1 package=com.android.systemui appop=NONE\n'
@@ -189,6 +191,35 @@ sleep 2; "$AD" -s held word busy "need it back" >/dev/null; AD_OWNER=two "$AD" -
 check "one who waited for the lease does not get it after busy" '[ $wrc != 0 ] && grep -q "need it back" "$T/wait" && "$AD" lease status | grep -qv "second"'
 "$AD" -s held word free "go on" >/dev/null; "$AD" -s held lease acquire x >/dev/null 2>&1; "$AD" -s 10.0.0.8:5555 lease acquire t >/dev/null 2>&1
 check "free again: input goes through, and the front app is still asked" 'FRONT=com.me "$AD" -s held tap 1 2 && sent && ! FRONT=com.chat "$AD" -s held tap 3 4 2>/dev/null && ! grep -q "input tap 3 4" "$T/calls"'
+rings="channel=Firing flags=ONGOING_EVENT|HIGH_PRIORITY|LOCAL_ONLY category=alarm"
+for n in "$rings" "channel=x flags=HIGH_PRIORITY category=call" "channel=x flags=ONGOING_EVENT category=call" "channel=x flags=0xe2 color=0x0 category=alarm"; do
+  check "an alarm or a call keeps input away: $n" '! NOTE="$n" FRONT=com.me "$AD" -s held tap 1 2 2>"$T/err" && ! sent && grep -q "an alarm is going off or a call is there" "$T/err"'
+done
+check "an alarm that is only announced does not" 'ok=1; for n in ONGOING_EVENT "0x62 color=0x80"; do NOTE="channel=Upcoming flags=$n category=alarm" FRONT=com.me "$AD" -s held tap 1 2 && sent || ok=0; done; [ $ok = 1 ]'
+check "a player of our own started by hand asks first" '! FRONT=com.chat "$AD" -s held shell "CLASSPATH=/data/local/tmp/x.jar app_process / X" 2>/dev/null && ! grep -q "app_process" "$T/calls"'
+
+# The player itself is Java and runs only on a device: here its stdin is kept, to see what it is told.
+mkdir -p "$T/cache/ad"; echo jar >"$T/cache/ad/play-$(sha256sum Play.java | cut -c1-12).jar"
+cat >"$T/far/app_process" <<'EOS'
+#!/usr/bin/env bash
+awk '{ print } /^--$/ && ++n == 2 { exit }' >"$T/played"
+[ -z "${LASTS:-}" ] || { cat >/dev/null; echo ended >>"$T/played"; }   # a script still under way: it goes on until its stdin closes
+EOS
+chmod +x "$T/far/app_process"
+play() { rm -f "$T/played"; printf "$1" | XDG_CACHE_HOME="$T/cache" "$AD" -s "${2:-emul}" play - 2>"$T/err"; }
+for g in "tap 1" "tap 1 2 3" "tap a b" "swipe 1 2 3 4" "down 1 2" "down 1 2\ntap 3 4\nup" "up" "move 1 2 3" "mark two words" "key HOME\ntap 1 2" "key back;reboot" "sh input tap 1 2" "wait" "tap 1 2\nfly" "# nothing"; do
+  check "a script with a wrong line is not played at all: $g" '! play "$g" && [ ! -e "$T/played" ] && grep -q "not played:" "$T/err"'
+done
+check "it says which line" '! play "# a\ntap 1 2\ntap 1\n"; grep -q "line 3: wrong number of words: tap 1" "$T/err"'
+check "a good one is, whole" 'play "mark a\ndown 1 2\nmove 3 4 50 flat\nmove 5 6 50\nup\nkey BACK\n" && [ "$(sed "1,/^--$/d" "$T/played" | wc -l)" = 7 ]'
+check "on a phone with front= it is told who may be in front" 'FRONT=com.me play "tap 1 2\n" held && [ "$(head -1 "$T/played")" = com.me,com.me.two ] && grep -q "dumpsys window" "$T/played"'
+check "and is not started when somebody else is" '! FRONT=com.chat play "tap 1 2\n" held && [ ! -e "$T/played" ]'
+check "a script under way ends with the ad that began it" 'rm -f "$T/played"; XDG_CACHE_HOME="$T/cache" LASTS=1 timeout --foreground 1 "$AD" -s emul play - <<<"tap 1 2" 2>/dev/null; sleep 1; grep -q ended "$T/played"'
+check "and once the user wants the phone back" '(sleep 1; "$AD" -s held word busy "need it back" >/dev/null) & LASTS=1 FRONT=com.me play "tap 1 2\n" held; wait $!; "$AD" -s held word free "go on" >/dev/null; grep -q ended "$T/played"'
+check "it is in the call log, with how it ended" 'AD_LOG="$T/log" play "tap 1 2\n"; grep -q "\"play\"" "$T/log"'
+check "a device nobody carries is not asked" 'play "tap 1 2\n" && [ -z "$(head -1 "$T/played")" ]'
+rm -f "$T"/dev/data/local/tmp/ad-play-*.jar
+
 check "a target without front= is not asked" 'FRONT=com.chat "$AD" -s emul tap 1 2 && ! grep -q dumpsys "$T/calls"'
 
 check "reboot is refused on a phone" '! "$AD" -s phone reboot 2>/dev/null && ! grep -qE "svc|sysrq" "$T/calls"'

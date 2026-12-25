@@ -68,8 +68,10 @@ Every agent shares the adb server on port 5037; keep `ANDROID_ADB_SERVER_PORT` u
   changed. Note `$A -s NAME top` first and leave the same app in front. A locked screen is the
   user's to unlock.
   A phone whose targets line has `front=PKG` takes input, screenshots, `ui` and `find` only while that
-  app is in front: `ad` looks right before each one and refuses otherwise. A recording is checked at its
-  start only, so keep it short. A refusal means someone
+  app is in front and no alarm or call is there: `ad` looks right before each one and refuses otherwise. A
+  recording is checked at its start only, so keep it short. Several touches in a row go through `$A play`: it
+  looks before each, and stops when somebody touches the phone. A script of your own on the phone sends its
+  touches into whatever is there. A refusal means someone
   may be using the phone: stop and ask. `AD_ANYWHERE=1` before one command is for a screen the user
   agreed to, such as a permission dialog or a wake-up.
   `$A -s NAME word` shows what the user last said about it, for every session until they say otherwise.
@@ -107,6 +109,11 @@ and the build, and "do not change anything" for a read-only question. Leave the 
   a fling. `$A back`, `$A home`, `$A launch PKG`, `$A open "myapp://path"`.
 - `$A pinch out "Map"`, and `$A fingers MS x,y:x,y x,y:x,y` for any other multi-finger gesture (one
   path per finger).
+- `$A play FILE` (or `-` for stdin) plays a gesture script on the device with exact timing, for motion you film
+  or trace. One step a line: `tap X Y`, `hold X Y MS`, `swipe X1 Y1 X2 Y2 MS` (lifts at speed: a fling),
+  `down X Y`, `move X Y MS [flat]` (eased unless `flat`), `up`, `key BACK`, `wait MS`, and `mark NAME`, which
+  prints the time and names it in a system trace. A key needs a `wait` before the next touch. On a personal
+  phone a touch comes up to half a second late when the wait before it is shorter than that.
 
 **Verify.** A step is done when `ad` shows the end state. Read text for facts and a picture for looks:
 a picture costs far more to read.
