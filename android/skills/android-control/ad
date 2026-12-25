@@ -396,6 +396,32 @@ word_say() { # <target>: that word in one line
   if [ -z "$w" ]; then echo "$1: no word from the user yet: ask before you use it"
   else echo "$1: $w since $(date -d "@$(word_get "$1" at)" '+%d %b %H:%M'), by the user's word: $(word_get "$1" said)"; fi
 }
+word_serials() { # <target>: each serial raw adb may know this phone by, for hooks/device-lease-gate.py
+  local n hw; hw="$(target_field "$1" hw)"; [ -z "$hw" ] || echo "$hw"
+  for n in $(awk '!/^#/ && / front=/ {print $1}' "$TARGETS"); do
+    [ "$n" = "$1" ] || { [ -n "$hw" ] && [ "$(target_field "$n" hw)" = "$hw" ]; } || continue
+    rserial "$n"; lease_serial "$n"
+  done
+}
+phone_of() { # <target or serial>: the target with front= it is, for a lease; front_name says it once a device is picked
+  local n s hw theirs
+  [ -f "$TARGETS" ] && ! is_slot "$1" && ! is_rslot "$1" || return 0
+  [ -z "$(target_field "$1" front)" ] || { echo "$1"; return; }
+  s="$1"; hw="$(target_field "$1" hw)"
+  if [ -z "$(rserial "$1")" ]; then   # no name: a serial or a model, which only the device can place
+    s="$( (AD_LOG_FILE=off; pick "$1") 2>/dev/null)" || return 0
+    hw="$(adb -s "$s" shell getprop ro.serialno </dev/null 2>/dev/null | tr -d '\r')" || hw=""
+  fi
+  for n in $(awk '!/^#/ && / front=/ {print $1}' "$TARGETS"); do
+    theirs="$(target_field "$n" hw)"
+    if [ "$(rserial "$n")" = "$s" ] || { [ -n "$hw" ] && [ "$theirs" = "$hw" ]; } || [ "$(lease_serial "$n")" = "$s" ]; then echo "$n"; return; fi
+  done
+}
+any_busy() { grep -qsx 'word=busy' "$LEASES"/.word.*; }
+busy_gate() { # <target with front=>: stop when its user has it back
+  [ -n "$1" ] && [ "$(word_get "$1" word)" = busy ] && [ "${AD_ANYWHERE:-0}" != 1 ] || return 0
+  die "not done: $(word_say "$1"). Leave the phone and ask. A yes to one check: word free with it, and busy again when it is done. AD_ANYWHERE=1 lets one command through, to put back a setting you changed"
+}
 word_cmd() { # ad -s NAME word [free|busy "the user's words"]
   local t="$TARGET"
   [ -n "$t" ] && [ -n "$(target_field "$t" front)" ] || die "word is for a personal phone: a name in $TARGETS whose line has front="
@@ -403,7 +429,8 @@ word_cmd() { # ad -s NAME word [free|busy "the user's words"]
     '') ;;
     free|busy) [ -n "${2:-}" ] || die "quote what the user said: ad -s $t word $1 \"their words\""
       mkdir -p "$LEASES"
-      printf 'word=%s\nsaid=%s\nat=%s\nby=%s\n' "$1" "${2//$'\n'/ }" "$(date +%s)" "$OWNER" > "$(word_file "$t").tmp"
+      { printf 'word=%s\nsaid=%s\nat=%s\nby=%s\n' "$1" "${2//$'\n'/ }" "$(date +%s)" "$OWNER"
+        word_serials "$t" | sort -u | sed 's/^/serial=/'; } > "$(word_file "$t").tmp"
       mv "$(word_file "$t").tmp" "$(word_file "$t")" ;;
     *) die "usage: ad -s $t word [free|busy \"the user's words\"]" ;;
   esac
@@ -416,10 +443,9 @@ lease_cmd() { # ad -s KEY lease acquire [--for MIN] [--wait] "purpose" | acquire
       local mins=30 wait=0 purpose="" any=0 got
       while [ $# -gt 0 ]; do case "$1" in --for) mins="$2"; shift 2 ;; --wait) wait=1; shift ;; --any) any=1; shift ;; *) purpose="$1"; shift ;; esac; done
       [ -n "$purpose" ] || die "say what the lease is for: ad -s $key lease acquire \"<purpose>\""
-      if [ $any = 0 ] && [ -n "$(target_field "$key" front)" ]; then
-        [ "$(word_get "$key" word)" != busy ] || [ "${AD_ANYWHERE:-0}" = 1 ] || die "$(word_say "$key"). Ask first; when they agree, ad -s $key word free \"their words\""
-        word_say "$key" >&2
-      fi
+      local phone=""
+      [ $any = 1 ] || phone="$(phone_of "${TARGET:-emu}")"
+      [ -z "$phone" ] || { busy_gate "$phone"; word_say "$phone" >&2; }
       local deadline=$(( $(date +%s) + 30 * 60 ))
       if [ $any = 1 ]; then
         is_slot "$key" || is_rslot "$key" || die "--any picks an emulator slot; drop -s $key, or use -s emu"
@@ -433,6 +459,7 @@ lease_cmd() { # ad -s KEY lease acquire [--for MIN] [--wait] "purpose" | acquire
         done
       fi
       while :; do
+        busy_gate "$phone"   # they may have taken it back while this waited
         if lease_locked lease_try "$key" "$mins" "$purpose"; then
           echo "leased $key for $mins min: $purpose"; return
         fi
@@ -517,12 +544,14 @@ case "$cmd" in help|devices|emu) S="" ;; *) S="$(pick "$TARGET")" ;; esac
 
 # Looking needs no lease; anything that can change the device does. A getter (night, font, ...
 # with no value) only looks.
+CHANGES=0
 case "$cmd" in
     help|devices|emu|serial|status|top|ui|find|wait|reader-stop|shot|zoom|record|logcat|crash|pkgs|perms) ;;
-    night|font|anim|airplane|density|size) [ $# -eq 0 ] || need_lease "$(lease_key "${TARGET:-$S}")" ;;
-    locale) [ $# -le 1 ] || need_lease "$(lease_key "${TARGET:-$S}")" ;;
-  *) need_lease "$(lease_key "${TARGET:-$S}")" ;;
+    night|font|anim|airplane|density|size) [ $# -eq 0 ] || CHANGES=1 ;;
+    locale) [ $# -le 1 ] || CHANGES=1 ;;
+  *) CHANGES=1 ;;
 esac
+[ $CHANGES = 0 ] || need_lease "$(lease_key "${TARGET:-$S}")"
 # On a remote target adb runs on its host. exec-out is written to a file there and copied back
 # (streaming adb output through ssh is 10x slower); install, pull and push copy the file with scp,
 # or, with files=xfer on the target's line (a host only the tailnet relay reaches), install and push
@@ -629,7 +658,7 @@ front_gate() { # call it right before the input or the picture, after any wait
   local name want now="" i
   [ "${AD_ANYWHERE:-0}" != 1 ] || return 0
   name="$(front_name)"; [ -n "$name" ] || return 0
-  [ "$(word_get "$name" word)" != busy ] || die "not sent: $(word_say "$name"). Leave the phone and ask"
+  busy_gate "$name"
   want="$(target_field "$name" front)"
   for i in 1 2 3; do now="$(front_owner)" || now=""; [ -z "$now" ] || break; sleep 0.4; done   # none for a moment while windows change
   [ -z "$now" ] || [[ ",$want," != *",$now,"* ]] || return 0
@@ -684,6 +713,7 @@ a() {
   esac
 }
 sh_() { a shell "$@"; }
+[ $CHANGES = 0 ] || ! any_busy || busy_gate "$(front_name)"   # the holder of a lease stops too
 
 # Install an APK on a Tailscale target through R2 (bin/xfer) instead of pushing it over adb: the
 # tailnet relays the phone (11-33 KB/s seen), while both ends reach R2 at their own speed. Upload

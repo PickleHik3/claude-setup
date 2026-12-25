@@ -5,7 +5,8 @@
 per device under ~/.local/state/ad/leases, and refuses its own changing commands without it. A raw
 `adb -s SERIAL ...` goes round that: a chained command once read a phone seconds after its lease
 request had been refused. This hook closes the gap for the case that matters, a lease someone else
-holds now. A device nobody has leased is not gated: take a lease first all the same.
+holds now, and for a phone whose user has it back (`ad -s NAME word busy`), which stops every session, its
+lease holder too. Any other device nobody has leased is not gated: take a lease first all the same.
 
 Denied: a command word that is `adb` by basename, with `-s SERIAL` (or after `ANDROID_SERIAL=SERIAL`),
 anywhere in a chain or in a string handed to a local shell (`bash -c '...'`), when a live lease on
@@ -116,6 +117,23 @@ def sanitized(serial):
     return re.sub(r"[^A-Za-z0-9._-]", "_", serial)
 
 
+def busy_word(serial, directory):
+    """What the user said, when `ad` recorded that they have the phone at `serial` back; else None."""
+    try:
+        names = [name for name in os.listdir(directory) if name.startswith(".word.") and not name.endswith(".tmp")]
+    except OSError:
+        return None
+    for name in names:
+        try:
+            with open(os.path.join(directory, name)) as f:
+                lines = f.read().splitlines()
+        except (OSError, ValueError):
+            continue
+        if "word=busy" in lines and "serial=" + serial in lines:
+            return next((line[5:] for line in lines if line.startswith("said=")), "")
+    return None
+
+
 def held_by_another(serial, owner, directory, now):
     """(key, fields) of a live lease on `serial` that is not `owner`'s, or None."""
     for key, fields in leases(directory):
@@ -141,26 +159,35 @@ def main():
         owner = os.environ.get("AD_OWNER") or os.environ.get("CLAUDE_CODE_SESSION_ID") or d.get("session_id") or ""
         directory = os.environ.get("AD_LEASES") or os.path.expanduser("~/.local/state/ad/leases")
         now = int(time.time())
-        hit = None
+        hit = said = None
         for serial in serials(command):
+            said = busy_word(serial, directory)
+            if said is not None:
+                break
             held = held_by_another(serial, owner, directory, now)
             if held:
                 hit = (serial,) + held
                 break
     except Exception:
         return
-    if hit:
+    if said is not None:
+        deny('The user has the phone at %s back ("%s"), so this adb command was not run, reads included. '
+             "Leave it and ask; `ad` still reads logs (logcat, crash, top)." % (serial, said))
+    elif hit:
         serial, key, fields = hit
         minutes = max(1, (int(fields.get("expires", "0")) - now + 59) // 60)
-        json.dump({"hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "deny",
-            "permissionDecisionReason": (
-                "Another session holds the lease on %s (%s; up to %d min left), so this adb command to %s "
-                "was not run, reads included. Wait for the device (`ad -s %s lease acquire --wait \"purpose\"`) "
-                "and drive it through `ad`; if the lease was refused, stop and say so."
-                % (key, fields.get("purpose") or "no purpose given", minutes, serial, key)),
-        }}, sys.stdout)
+        deny("Another session holds the lease on %s (%s; up to %d min left), so this adb command to %s "
+             "was not run, reads included. Wait for the device (`ad -s %s lease acquire --wait \"purpose\"`) "
+             "and drive it through `ad`; if the lease was refused, stop and say so."
+             % (key, fields.get("purpose") or "no purpose given", minutes, serial, key))
+
+
+def deny(reason):
+    json.dump({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": "deny",
+        "permissionDecisionReason": reason,
+    }}, sys.stdout)
 
 
 if __name__ == "__main__":

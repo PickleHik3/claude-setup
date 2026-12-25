@@ -72,10 +72,12 @@ Every agent shares the adb server on port 5037; keep `ANDROID_ADB_SERVER_PORT` u
   start only, so keep it short. A refusal means someone
   may be using the phone: stop and ask. `AD_ANYWHERE=1` before one command is for a screen the user
   agreed to, such as a permission dialog or a wake-up.
-  `$A -s NAME word` shows what the user last said about it. When they give it or want it back, record
-  that: `word free|busy "their words"`. It counts for every session until they say otherwise: `free`
-  means you need not ask again for a check (an install still needs their yes), `busy` stops input and
-  new leases at once, and with no word you ask, saying what the check is and why an emulator can't show it.
+  `$A -s NAME word` shows what the user last said about it, for every session until they say otherwise.
+  Record it as they say it: `word free "their words"` when they give the phone in general ("it's free"),
+  never for a yes to one check, which covers that check only; `word busy "their words"` when they want it
+  back. `free` means a check needs no new question (an install, or a force-stop that ends their work,
+  still does). `busy` refuses leases, pictures and every change, for the lease's holder too, and raw `adb`. With no
+  word you ask, saying what the check is and why an emulator can't show it.
 - **A test tablet** may run an experimental OS: separate its glitches from app bugs.
 - **Emulators** hold no user data, so destructive steps go there: first runs, cleared data, airplane
   mode, odd sizes. Others share them, so restore what you change.
