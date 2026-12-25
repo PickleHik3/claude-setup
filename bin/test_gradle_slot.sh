@@ -200,9 +200,15 @@ check "--no-daemon is left alone" '! grep -q registry "$FAKE_LOG"'
 FAKE_SLEEP=30 "$GS" held 2>/dev/null & p1=$!
 waitfor "$FAKE_LOG" "start .*held"
 "$GS" --label leaver gone 2>/dev/null & p2=$!
-sleep 1.5; kill -TERM "$p2"; wait "$p2"
+sleep 1.5
+check "status counts a build that waits for its checkout" '"$GS" --status | grep -q "queued: 1"'
+kill -TERM "$p2"; wait "$p2"
 check "a build can leave while it waits for its checkout" '[ "$(row 2)" = leaver ] && [ "$(row 12)" = queued ]'
-pkill -P "$p1"; kill "$p1" 2>/dev/null; wait "$p1" 2>/dev/null
+kill -9 "$p1"; wait "$p1" 2>/dev/null
+FAKE_SLEEP=0 timeout 20 "$GS" after 2> "$T/e4"
+check "a killed gradle-slot leaves no checkout lock with its gradlew" 'grep -q "end .*after" "$FAKE_LOG" && ! grep -q "this checkout" "$T/e4" && ! grep -q "end .*held" "$FAKE_LOG"'
+"$GS" build -Psecret=hunter2 2>/dev/null
+check "the checkout's note holds no option value" '! grep -q hunter "$(git rev-parse --absolute-git-dir)/gradle-slot.owner"'
 
 [ $fail = 0 ] && echo "all passed"
 exit $fail

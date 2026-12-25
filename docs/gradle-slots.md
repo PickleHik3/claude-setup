@@ -42,7 +42,8 @@ quiet machine still keeps one warm daemon.
 
 Two builds in one worktree write the same `build/` folder. Of 43 that overlapped in those three days, 9 failed
 on damaged files, which read like errors in the code. The second now waits, before it queues for a slot, and
-says for which build. Builds inside a `--run` job take no lock.
+says for which build. Builds inside a `--run` job take no lock, and the lock goes with gradle-slot itself: after a
+`kill -9` of it alone, the next build does not wait for the gradlew that lives on.
 
 ## Why a worker cap, and only beside other builds
 

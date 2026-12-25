@@ -7,7 +7,9 @@
 # N slots: $GRADLE_SLOTS, else the number in ~/.config/gradle-slots/slots, else 3. Locks live in
 # $GRADLE_SLOTS_DIR (default ~/.cache/gradle-slots): slot-1.lock .. slot-N.lock and queue.lock.
 # The kernel drops a flock when its process dies, so a crash leaves no stale slot. Limits builds,
-# never daemons: no --stop, no --no-daemon.
+# never daemons: no --stop, no --no-daemon. Each slot has a warm daemon of its own (GRADLE_SLOT_DAEMONS=0 for
+# the shared ones), and a second build in the same checkout waits for the first. A unit-test task with no
+# --tests is refused; FULL_SUITE=1 before the command runs a whole suite.
 # A build that starts while another slot is held gets --max-workers=4 per slot it holds (test forks
 # follow it); one that starts alone keeps the project's own limit. Workers per slot:
 # $GRADLE_SLOT_WORKERS, else ~/.config/gradle-slots/workers, else 4; 0 turns the cap off. A build
@@ -16,7 +18,7 @@
 # ~/.local/state/gradle-slots ($GRADLE_SLOT_LOG); gradle-slot-report reads it. Why: docs/gradle-slots.md.
 set -u
 
-usage() { sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; }
 die() { echo "gradle-slot: $*" >&2; exit 2; }
 
 DIR="${GRADLE_SLOTS_DIR:-$HOME/.cache/gradle-slots}"
@@ -250,10 +252,11 @@ trap 'exit 130' INT       # while queued: run the EXIT cleanup, then leave
 trap 'exit 143' TERM HUP
 exec 7<&0                 # the child gets our stdin back (a background child would get /dev/null)
 exec 8>>"$DIR/queue.lock"
+wait_note() { printf 'pid=%s\nlabel=%s\ncwd=%s\n' "$$" "$LABEL" "$PWD" > "$WAITNOTE"; }  # for --status
 announce() { # once, on the first wait
   [ "$waited" = 1 ] && return
   waited=1
-  printf 'pid=%s\nlabel=%s\ncwd=%s\n' "$$" "$LABEL" "$PWD" > "$WAITNOTE"
+  wait_note
   echo "waiting for a Gradle slot (held by: $(holders))" >&2
 }
 # One build at a time in a checkout: two write the same build/ folder and break each other. Taken before
@@ -261,10 +264,11 @@ announce() { # once, on the first wait
 own="$(git rev-parse --absolute-git-dir 2>/dev/null)"
 if [ "$RUN" = 0 ] && [ -n "$own" ] && exec 9>>"$own/gradle-slot.lock"; then
   if ! flock -n 9; then
+    wait_note
     echo "waiting for the other build in this checkout ($(cat "$own/gradle-slot.owner" 2>/dev/null))" >&2
     until flock -w 1 9; do :; done
   fi
-  echo "$LABEL ${ARGS:0:120}, since $(date +%H:%M)" > "$own/gradle-slot.owner"
+  echo "$LABEL $(work_of), since $(date +%H:%M)" > "$own/gradle-slot.owner"
 fi
 if ! flock -n 8; then
   announce

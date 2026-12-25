@@ -4,7 +4,7 @@
 Denied: a command word that is `gradlew` by basename (`./gradlew`, `/abs/wt/gradlew`, `../gradlew`)
 or `gradlew` run by a shell (`sh ./gradlew build`), anywhere in a chain, unless its only arguments
 are `--version -v --help -h --status`. Also denied: `--stop` passed to gradlew or gradle-slot
-(it kills every session's daemons mid-build). Allowed: `gradle-slot ...` (which itself refuses a
+(it kills other sessions' builds). Allowed: `gradle-slot ...` (which itself refuses a
 whole unit suite nobody asked for) and `gradlew` appearing only as an argument (`git add gradlew`,
 `cat gradlew`). Heredoc bodies and comments are data;
 assignments and wrappers (`VAR=x`, `env`, `nice`, `timeout N`, ...) before a command are skipped;
@@ -196,7 +196,7 @@ def judge(args, found):
 
 
 STOP_REASON = (
-    "Never stop Gradle daemons (`--stop`): they are shared by every session and worktree on this "
+    "Never stop Gradle daemons (`--stop`): they are shared by every build that takes the slot on this "
     "machine, so stopping them kills other builds mid-flight. Daemons stay warm on purpose; the "
     "Gradle slot ledger limits concurrent builds, not daemons.")
 SLOT_REASON = (
