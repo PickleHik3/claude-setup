@@ -17,8 +17,10 @@ wt() { # <name> [commit]: a worktree on a branch of that name, with a commit mer
   [ "${2:-}" = open ] || g merge --no-ff "$1" -m "Merge $1"
 }
 wt done; wt fresh fresh; wt open open; wt edited; wt report; wt stood; wt recent; wt locked
-wt later; wt built
+wt built; wt tried open
 g worktree add "$W/pre" pre; g worktree add --detach "$W/loose" trunk
+# The testing branch takes trunk in, where "fresh" stands, and a branch that trunk has not taken yet.
+git -C "$W/pre" merge -q --no-ff -m "Merge trunk" trunk; git -C "$W/pre" merge -q --no-ff -m "Merge tried" tried
 echo x > "$W/edited/new.txt"; echo x > "$W/report/finding.log"; mkdir -p "$W/built/app/build"; echo x > "$W/built/app/build/a"; echo x > "$W/built/local.properties"
 g worktree lock "$W/locked"
 for f in "$R"/.git/worktrees/*; do case $f in */recent) ;; *) touch -d "$OLD" "$f"/index "$f"/HEAD "$f"/logs/HEAD 2>/dev/null ;; esac; done
@@ -35,7 +37,7 @@ out="$(bash "$AT" --apply)"
 gone() { [ ! -e "$W/$1" ] && ! git -C "$R" rev-parse -q --verify "refs/heads/$1" >/dev/null; }
 check "merged, clean, old: gone with its branch" 'gone done'
 check "build output and local.properties do not hold it" 'gone built'
-for k in fresh open edited report stood recent locked pre loose; do check "$k stays" '[ -d "$W/$k" ]'; done
+for k in fresh open tried edited report stood recent locked pre loose; do check "$k stays" '[ -d "$W/$k" ]'; done
 check "an old APK and trace go" '[ ! -e "$D/old.apk" ] && [ ! -e "$D/old.pftrace" ]'
 check "a new, a named and a cloned one, and pictures stay" '[ -e "$D/new.apk" ] && [ -e "$D/named.apk" ] && [ -e "$D/old.png" ] && [ -e "$D/clone/.git/x.apk" ]'
 [ $fail = 0 ] || echo "$out"
