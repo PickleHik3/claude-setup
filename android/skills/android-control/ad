@@ -419,8 +419,8 @@ phone_of() { # <target or serial>: the target with front= it is, for a lease; fr
 }
 any_busy() { grep -qsx 'word=busy' "$LEASES"/.word.*; }
 busy_gate() { # <target with front=>: stop when its user has it back
-  [ -n "$1" ] && [ "$(word_get "$1" word)" = busy ] && [ "${AD_ANYWHERE:-0}" != 1 ] || return 0
-  die "not done: $(word_say "$1"). Leave the phone and ask. A yes to one check: word free with it, and busy again when it is done. AD_ANYWHERE=1 lets one command through, to put back a setting you changed"
+  [ -n "$1" ] && [ "$(word_get "$1" word)" = busy ] && [ "${AD_ANYWHERE:-0}" != 1 ] && [ "${AD_YES:-0}" != 1 ] || return 0
+  die "not done: $(word_say "$1"). Leave the phone and ask. After a yes to one check, or to put back a setting you changed: AD_YES=1 before each command of it"
 }
 word_cmd() { # ad -s NAME word [free|busy "the user's words"]
   local t="$TARGET"

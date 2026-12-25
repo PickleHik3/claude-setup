@@ -74,7 +74,7 @@ Every agent shares the adb server on port 5037; keep `ANDROID_ADB_SERVER_PORT` u
   agreed to, such as a permission dialog or a wake-up.
   `$A -s NAME word` shows what the user last said about it, for every session until they say otherwise.
   Record it as they say it: `word free "their words"` when they give the phone in general ("it's free"),
-  never for a yes to one check, which covers that check only; `word busy "their words"` when they want it
+  never for a yes to one check, which covers that check only (after a `busy`: `AD_YES=1` before each of its commands); `word busy "their words"` when they want it
   back. `free` means a check needs no new question (an install, or a force-stop that ends their work,
   still does). `busy` refuses leases, pictures and every change, for the lease's holder too, and raw `adb`. With no
   word you ask, saying what the check is and why an emulator can't show it.
