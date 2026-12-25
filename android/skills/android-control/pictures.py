@@ -59,16 +59,38 @@ def sheet(target, names):
     save([named([shrunk(Image.open(f), 620, 480)], os.path.basename(f)[:-4]) for f in files], target)
 
 
+STEP, CELL = 4, 40              # px of the picture: one step of the comparison, and what counts as near
+
+
 def differs(a, b):
-    """The share of the screen that differs, in percent, and the box around it in the picture's own pixels."""
+    """The share of the screen that differs, in percent; a box around each place, the largest first; and whether
+    the status bar's strip differs, which is left out of both: its clock and battery change by themselves."""
     if a.size != b.size:
-        return 100.0, (0, 0, *b.size)
+        return 100.0, [(0, 0, *b.size)], False
     w, h = a.size
-    a, b = [i.convert("RGB").resize((w // 4, h // 4), Image.BOX) for i in (a, b)]
+    a, b = [i.convert("RGB").resize((w // STEP, h // STEP), Image.BOX) for i in (a, b)]
     r, g, bl = ImageChops.difference(a, b).split()
     m = ImageChops.lighter(ImageChops.lighter(r, g), bl).point(lambda v: 255 if v > 16 else 0)
-    box = m.getbbox()
-    return 100 * m.histogram()[255] / (m.width * m.height), box and tuple(4 * v for v in box)
+    strip = (0, 0, m.width, round(0.06 * max(m.size)))
+    bar = m.crop(strip).getbbox() is not None
+    m.paste(0, strip)
+    n = CELL // STEP
+    left = {(x, y) for y in range(-(-m.height // n)) for x in range(-(-m.width // n))
+            if m.crop((x * n, y * n, x * n + n, y * n + n)).getbbox()}
+    boxes = []
+    while left:
+        todo, place = [left.pop()], []
+        while todo:
+            x, y = todo.pop()
+            place.append((x, y))
+            near = {(x + i, y + k) for i in (-1, 0, 1) for k in (-1, 0, 1)} & left
+            left -= near
+            todo += near
+        x, y = min(p[0] for p in place) * n, min(p[1] for p in place) * n
+        box = m.crop((x, y, (max(p[0] for p in place) + 1) * n, (max(p[1] for p in place) + 1) * n)).getbbox()
+        boxes.append(tuple(STEP * v for v in (x + box[0], y + box[1], x + box[2], y + box[3])))
+    boxes.sort(key=lambda b: (b[0] - b[2]) * (b[3] - b[1]))
+    return 100 * m.histogram()[255] / (m.width * m.height), boxes, bar
 
 
 def pair(old, new):
@@ -83,18 +105,17 @@ def pair(old, new):
     same, bar, cells = 0, [], []
     for n in sorted(a & b):
         x, y = Image.open(f"{old}/{n}"), Image.open(f"{new}/{n}")
-        share, box = differs(x, y)
-        if not box:
-            same += 1
+        share, boxes, strip = differs(x, y)
+        if not boxes:
+            same += not strip
+            bar += [n[:-4]] * strip
             continue
-        # The status bar's height: its clock and battery change between any two runs. Said, not hidden.
-        if box[3] <= 0.06 * max(y.size):
-            bar.append(n[:-4])
-            continue
-        print(f"{share:6.2f}%  {n[:-4]}  {box[0]},{box[1]} to {box[2]},{box[3]}")
+        more = f"; {len(boxes) - 5} smaller places" if len(boxes) > 5 else ""
+        print(f"{share:6.2f}%  {n[:-4]}  " + "; ".join("%d,%d to %d,%d" % b for b in boxes[:5]) + more)
         y = y.convert("RGB")
-        ImageDraw.Draw(y).rectangle(box, outline="red", width=5)
-        cells.append(named([shrunk(x, 900, 760), shrunk(y, 900, 760)], f"{n[:-4]}   old | new, the difference in the red box"))
+        for x0, y0, x1, y1 in boxes:    # around the place, not over its edge
+            ImageDraw.Draw(y).rectangle((x0 - 8, y0 - 8, x1 + 8, y1 + 8), outline="red", width=5)
+        cells.append(named([shrunk(x, 900, 760), shrunk(y, 900, 760)], f"{n[:-4]}   old | new, what differs in red"))
     print(f"{same} of {len(a & b)} pictures are the same" + (f"; only the status bar's strip differs in: {' '.join(bar)}" if bar else ""))
     for f in glob.glob(glob.escape(new) + "/pair*.png"):
         os.remove(f)

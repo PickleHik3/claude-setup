@@ -278,20 +278,23 @@ check "ui without the reader ends one that is running" '"$AD" -s emul ui >/dev/n
 check "tap works without the Android SDK" 'ANDROID_SDK_ROOT=/none XDG_CACHE_HOME="$T/none" AD_READER= "$AD" -s emul tap Ready 2>"$T/err" && [ ! -s "$T/err" ] && grep -q "input tap 10 20" "$T/calls"'
 check "files a root adb left do not stop a tap" 'cp "$T/cache/ad/$jar" "$tmpd/ad-$jar"; for f in log token; do rm -f "$tmpd/ad-reader.$f"; echo x >"$tmpd/ad-reader.$f"; chmod 000 "$tmpd/ad-reader.$f"; done; XDG_CACHE_HOME="$T/cache" AD_READER= "$AD" -s emul tap Ready 2>/dev/null && grep -q "input tap 10 20" "$T/calls"'
 
-# Two folders: b differs inside, c in the status bar's strip only, d is in one of them.
+# Two folders: b differs in two places and the status bar's strip, c in the strip only, d is in one of them.
 python3 -I - "$T" <<'EOS'
 import os, sys
 from PIL import Image, ImageDraw
 for side in "old", "new":
     os.makedirs(f"{sys.argv[1]}/{side}")
-    for name, box in ("a", None), ("b", (400, 1000, 599, 1199)), ("c", (900, 20, 999, 99)):
+    for name, box in ("a", None), ("b", (400, 1000, 599, 1199)), ("c", None):
         im = Image.new("RGB", (1080, 2400), "navy")
         if box and side == "new":
             ImageDraw.Draw(im).rectangle(box, fill="white")
+            ImageDraw.Draw(im).rectangle((900, 2000, 939, 2039), fill="white")
+        if name != "a" and side == "new":
+            ImageDraw.Draw(im).rectangle((900, 20, 999, 99), fill="white")
         im.save(f"{sys.argv[1]}/{side}/{name}.png")
 Image.new("RGB", (1080, 2400)).save(sys.argv[1] + "/new/d.png")
 EOS
-check "pair names what differs and where, and what only one side has" '"$AD" pair "$T/old" "$T/new" >"$T/out" && grep -q "1.54%  b  400,1000 to 600,1200" "$T/out" && grep -q "only in new: d" "$T/out" && grep -q "1 of 3 pictures are the same; only the status bar.s strip differs in: c" "$T/out" && [ -s "$T/new/pair.png" ]'
+check "pair names what differs and where, and what only one side has" '"$AD" pair "$T/old" "$T/new" >"$T/out" && grep -q "1.60%  b  400,1000 to 600,1200; 900,2000 to 940,2040$" "$T/out" && grep -q "only in new: d" "$T/out" && grep -q "1 of 3 pictures are the same; only the status bar.s strip differs in: c" "$T/out" && [ -s "$T/new/pair.png" ]'
 check "a second pair does not compare the first one's picture, and alike leaves none" '"$AD" pair "$T/new" "$T/new" | grep -q "^4 of 4 pictures are the same" && [ ! -e "$T/new/pair.png" ]'
 check "sheet takes a folder and leaves itself out" '"$AD" sheet "$T/old/sheet.png" "$T/old" >/dev/null && a=$(sha256sum <"$T/old/sheet.png") && "$AD" sheet "$T/old/sheet.png" "$T/old" >/dev/null && [ "$a" = "$(sha256sum <"$T/old/sheet.png")" ]'
 
