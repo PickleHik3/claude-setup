@@ -70,7 +70,8 @@ Every agent shares the adb server on port 5037; keep `ANDROID_ADB_SERVER_PORT` u
   A phone whose targets line has `front=PKG` takes input, screenshots, `ui` and `find` only while that
   app is in front and no alarm or call is there: `ad` looks right before each one and refuses otherwise. A
   recording is checked at its start only, so keep it short. Several touches in a row go through `$A play`: it
-  looks before each, and stops when somebody touches the phone. A script of your own on the phone looks at nothing. A refusal means someone
+  looks before each, and stops when somebody touches the phone. A script of your own on the phone sends its
+  touches into whatever is there. A refusal means someone
   may be using the phone: stop and ask. `AD_ANYWHERE=1` before one command is for a screen the user
   agreed to, such as a permission dialog or a wake-up.
   `$A -s NAME word` shows what the user last said about it, for every session until they say otherwise.

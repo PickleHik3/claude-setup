@@ -648,14 +648,14 @@ front_name() { # the target with a front= that this device is, by whichever name
 front_pkgs() { local n; n="$(front_name)"; [ -z "$n" ] || target_field "$n" front; }
 # Who has the screen, asked on the device in one go: front=PKG owns the focused window (a popup's title does not
 # name it); ringing=1 while an alarm goes off or a call is there. Its banner takes no focus and lies over the top
-# of the screen, where a tap would answer it or stop it. An alarm that is only announced is not urgent.
-LOOK='dumpsys window | awk '"'"'
-  function id(line) { sub(/.*Window\{/, "", line); sub(/ .*/, "", line); return line }
-  /mCurrentFocus=Window/ { if (focus == "") focus = id($0); next }
-  /^ *Window #/ { w = id($0); next }
-  /mOwnerUid=.* package=/ { p = $0; sub(/.* package=/, "", p); sub(/ .*/, "", p); owner[w] = p }
-  END { if (owner[focus] != "") print "front=" owner[focus] }'"'"'
-dumpsys notification 2>/dev/null | grep -qE "NotificationRecord\(.*(HIGH_PRIORITY.*category=alarm|category=call|channel=Firing)" && echo ringing=1'
+# of the screen, where a tap would answer it or stop it. An alarm that is only announced is not urgent
+# (HIGH_PRIORITY; up to Android 14 the flags are a hex number, where that is 0x80). A question that fails counts as
+# ringing: this runs on the device, whose grep and sed know less than the ones here.
+LOOK='w="$(dumpsys window)"
+f="$(print -r -- "$w" | sed -n "s/.*mCurrentFocus=Window{\([^ ]*\) .*/\1/p" | head -n 1)"
+[ -z "$f" ] || print -r -- "$w" | sed -n "/^ *Window #.*{$f /,/mOwnerUid=/s/.*mOwnerUid=.* package=\([^ ]*\).*/front=\1/p"
+dumpsys notification 2>/dev/null | grep -qE "NotificationRecord\(.*((HIGH_PRIORITY|flags=0x[0-9a-f]*[89a-f][0-9a-f] ).*category=alarm|category=call|channel=Firing)"
+[ $? = 1 ] || echo ringing=1'
 front_gate() { # call it right before the input or the picture, after any wait
   local name want now="" i look
   [ "${AD_ANYWHERE:-0}" != 1 ] || return 0
@@ -871,11 +871,11 @@ gesture() { # <ms> <path>...
 }
 # A gesture script, read whole before any of it is sent: every line is one of these, and each finger that goes
 # down comes up. Prints what is wrong, with its line.
-play_check() { # <file>
+play_check() { # the script on stdin
   awk '
-    function num(i) { return $i ~ /^[0-9]+$/ }
+    function num(i) { return $i ~ /^[0-9]+$/ && length($i) < 8 }
     function bad(why) { if (!said) printf "line %d: %s: %s\n", NR, why, $0; said = 1; exit 1 }
-    function need(n,  i) { if (NF != n + 1) bad("wrong number of words"); for (i = 2; i <= NF; i++) if (!num(i)) bad("whole numbers only") }
+    function need(n,  i) { if (NF != n + 1) bad("wrong number of words"); for (i = 2; i <= NF; i++) if (!num(i)) bad("whole numbers of up to 7 digits only") }
     { sub(/\r$/, "") } /^[ \t]*(#|$)/ { next }
     { lines++ }
     $1 == "mark" { if (NF != 2) bad("a mark is one word"); next }
@@ -886,7 +886,7 @@ play_check() { # <file>
     down { bad("a finger is still down") }
     $1 == "tap"  { need(2) } $1 == "hold" { need(3) } $1 == "swipe" { need(5) } $1 == "down" { need(2); down = 1 }
     $1 == "key"  { if (NF != 2 || $2 !~ /^[A-Z0-9_]+$/) bad("a key is a name (BACK) or a number") }
-    END { if (said) exit 1; if (down) { print "the last finger never comes up"; exit 1 } if (!lines) { print "it has no steps"; exit 1 } }' "$1"
+    END { if (said) exit 1; if (down) { print "the last finger never comes up"; exit 1 } if (!lines) { print "it has no steps"; exit 1 } }'
 }
 
 # Read the screen until TEXT is on it (or, with gone, off it); prints the node's "x y". A dump that
@@ -1081,15 +1081,17 @@ case "$cmd" in
     for p in "$@"; do [[ "$p" =~ ^[0-9]+,[0-9]+(:[0-9]+,[0-9]+)+$ ]] || die "fingers: '$p' is not a path (x,y:x,y[:x,y ...], whole pixels)"; done
     gesture "$ms" "$@" ;;
   play)    # ad play FILE|-   (a gesture script, played on the device with exact timing; SKILL.md lists its steps)
-    # On a phone with front= the player looks as front_gate does before every touch and key, and stops at the first
-    # one that is not ours to send: the script runs there, where no other gate sees it.
+    # The script runs on the device, where no gate here sees it: on a phone with front= the player asks before every
+    # touch and key, and stops at the first that is not ours to send. AD_ANYWHERE=1 lifts only which app is in front.
     [ $# -eq 1 ] || die "usage: ad play FILE|-"
-    steps="$(mktemp)"; trap 'rm -f "$steps"' EXIT
-    if [ "$1" = - ]; then cat >"$steps"; else cat -- "$1" >"$steps" || exit 1; fi
-    why="$(play_check "$steps")" || die "not played: $why"
+    if [ "$1" = - ]; then steps="$(tr -d '\r')"; else steps="$(tr -d '\r' <"$1")" || exit 1; fi
+    why="$(play_check <<<"$steps")" || die "not played: $why"
     dev="$(device_jar Play.java)" || exit 1
-    front_gate; pkgs="$(front_pkgs)"; [ "${AD_ANYWHERE:-0}" != 1 ] || pkgs=""
-    { printf '%s\n%s\n--\n' "$pkgs" "$LOOK"; tr -d '\r' <"$steps"; } | sh_ "CLASSPATH=$dev app_process / Play" || die "stopped before the end (above): a step was not ours to send, or could not be" ;;
+    front_gate; pkgs="$(front_pkgs)"; [ -z "$pkgs" ] || [ "${AD_ANYWHERE:-0}" != 1 ] || pkgs="*"
+    n="$(front_name)"
+    # Its stdin stays open while this command runs and the user has not said busy: the player stops when it closes.
+    sh_ "CLASSPATH=$dev app_process / Play" < <(exec 2>/dev/null; printf '%s\n%s\n--\n%s\n--\n' "$pkgs" "$LOOK" "$steps"
+      while kill -0 $$ && { [ -z "$n" ] || (busy_gate "$n"); }; do sleep 0.5; done) || die "stopped before the end (above): a step was not ours to send, or could not be" ;;
   key)     for k in "$@"; do front_gate; sh_ input keyevent "KEYCODE_${k#KEYCODE_}"; done ;;
   back)    front_gate; sh_ input keyevent KEYCODE_BACK ;;
   home)    front_gate; sh_ input keyevent KEYCODE_HOME ;;

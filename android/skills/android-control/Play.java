@@ -1,12 +1,17 @@
 // Plays a gesture script for `ad play` in one process on the device, so fingers move at the panel's touch rate and
 // waits are exact. `ad` has read the script already (play_check): every line here is a known step.
 //
-// On stdin: the packages that may be in front (commas; empty on a device nobody carries), the shell lines that say who
-// has the screen (LOOK in `ad`), a line "--", then the script.
+// On stdin: the packages that may be in front (commas; "*" for any; empty on a device nobody carries), the shell lines
+// that say who has the screen (LOOK in `ad`), a line "--", the script, and "--" again. It then stays open while the
+// script may go on: closed, `ad` was stopped or the user wants the phone back.
 //
-// On a phone someone carries it looks before every touch and key, and stops at one that is not ours to send: another
-// app in front, an alarm or a call, a touch that was not ours. A look is good for LOOK_MS, and one that falls due after
-// a wait is made inside it, so the wait keeps its length.
+// On a phone someone carries nothing is sent once
+//  - the phone was touched, or a key of it pressed: the touchscreen itself is read all along, where our own events
+//    never show; another program's are told by the time of the phone's last activity;
+//  - another app is in front: Android is asked at every touch and key;
+//  - something else has the screen (a panel, the lock screen), an alarm goes off or a call is there. That look takes
+//    a moment, so it is good for LOOK_MS, and one that falls due after a wait is made inside it: the wait keeps its length.
+import android.content.ComponentName;
 import android.os.SystemClock;
 import android.view.InputDevice;
 import android.view.InputEvent;
@@ -14,8 +19,14 @@ import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import java.io.BufferedReader;
+import java.io.DataInputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.IOException;
 import java.io.InputStreamReader;
 import java.lang.reflect.Method;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -28,23 +39,33 @@ public class Play {
 
     static Object im;
     static Method inject, traceBegin, traceEnd;
-    static List<String> apps = new ArrayList<>();
+    static boolean carried;
+    /** The packages that may be in front; null for any. */
+    static List<String> apps;
     static String look = "";
-    static long lookedAt, lookTook = 300, sentAt, touchedAtStart = -1;
+    static long lookedAt, lookTook = 300, sentAt, activeAtStart = -1;
     static boolean fingerDown;
     static long downAt;
     static float x, y;
 
     public static void main(String[] a) throws Exception {
         BufferedReader in = new BufferedReader(new InputStreamReader(System.in));
-        String packages = in.readLine();
-        if (packages != null && !packages.trim().isEmpty()) apps = Arrays.asList(packages.trim().split(","));
+        String packages = in.readLine().trim();
+        carried = !packages.isEmpty();
+        if (!packages.equals("*")) apps = Arrays.asList(packages.split(","));
         StringBuilder lines = new StringBuilder();
         String l;
         while ((l = in.readLine()) != null && !l.equals("--")) lines.append(l).append('\n');
-        look = lines + "dumpsys power 2>/dev/null | sed -n 's/^ *lastUserActivityTime=\\([0-9]*\\).*/touched=\\1/p'\n";
+        // Android 10 and 11 write it with an m; there is one for each group of displays.
+        look = lines + "dumpsys power 2>/dev/null | sed -n 's/^ *m\\{0,1\\}[lL]astUserActivityTime=\\([0-9]*\\).*/active=\\1/p'\n";
         List<String> script = new ArrayList<>();
-        while ((l = in.readLine()) != null) script.add(l.trim());
+        while ((l = in.readLine()) != null && !l.equals("--")) script.add(l.trim());
+        Thread caller = new Thread(() -> {
+            try { while (in.readLine() != null) { } } catch (IOException e) { }
+            stop("ad was stopped, or the user wants the phone back");
+        });
+        caller.setDaemon(true);
+        caller.start();
 
         Class<?> c;
         try { c = Class.forName("android.hardware.input.InputManagerGlobal"); }   // Android 14+
@@ -57,12 +78,14 @@ public class Play {
 
         int at = 0;
         try {
+            for (; at < script.size(); at++) if (script.get(at).startsWith("key")) keyCode(script.get(at).split("\\s+")[1]);
+            at = 0;
+            if (carried) watchTouches();
             for (; at < script.size(); at++) step(script, at);
         } catch (Stop e) {
-            System.out.println("line " + (at + 1) + " and what follows was not sent: " + e.getMessage());
+            if (fingerDown) inject(MotionEvent.ACTION_CANCEL);
+            System.out.println("stopped at line " + (at + 1) + ": " + e.getMessage());
             System.exit(4);
-        } finally {
-            if (fingerDown) send(MotionEvent.ACTION_CANCEL);
         }
         System.exit(0);
     }
@@ -78,13 +101,13 @@ public class Play {
         switch (p[0]) {
             case "mark": mark(p[1]); break;
             case "wait": pause(Long.parseLong(p[1]), touchesNext(script, at)); break;
-            case "tap": check(); down(f(p[1]), f(p[2])); SystemClock.sleep(45); up(); break;
-            case "hold": check(); down(f(p[1]), f(p[2])); SystemClock.sleep(Long.parseLong(p[3])); up(); break;
+            case "tap": check(); down(f(p[1]), f(p[2])); rest(45); up(); break;
+            case "hold": check(); down(f(p[1]), f(p[2])); rest(Long.parseLong(p[3])); up(); break;
             case "swipe": check(); down(f(p[1]), f(p[2])); move(f(p[3]), f(p[4]), Long.parseLong(p[5]), true); up(); break;
             case "down": check(); down(f(p[1]), f(p[2])); break;
             case "move": move(f(p[1]), f(p[2]), Long.parseLong(p[3]), p.length > 4); break;
             case "up": up(); break;
-            case "key": check(); key(p[1]); break;
+            case "key": check(); key(keyCode(p[1])); break;
             default: throw new Stop("not a step: " + line);
         }
     }
@@ -102,42 +125,119 @@ public class Play {
     static void pause(long ms, boolean lookFirst) throws Exception {
         long end = SystemClock.uptimeMillis() + ms;
         long early = lookTook * 3 / 2;
-        if (lookFirst && !apps.isEmpty() && ms > early) {
-            SystemClock.sleep(ms - early);
+        if (lookFirst && carried && ms > early) {
+            rest(ms - early);
             lookedAt = 0;
             check();
         }
-        SystemClock.sleep(Math.max(0, end - SystemClock.uptimeMillis()));
+        rest(end - SystemClock.uptimeMillis());
+    }
+
+    // --- whose the phone is ---
+
+    static final Object TOLD = new Object();
+    /** Why nothing more may be sent, told by a thread that watches; null while nothing is wrong. */
+    static String stopped;
+
+    static void stop(String why) {
+        synchronized (TOLD) {
+            if (stopped == null) stopped = why;
+            TOLD.notifyAll();
+        }
+    }
+
+    /** Reads every input device of the phone from now on: a finger on the glass or a key is somebody's. */
+    static void watchTouches() throws Stop {
+        int read = 0;
+        File[] devices = new File("/dev/input").listFiles();
+        if (devices != null) for (File device : devices) {
+            if (!device.getName().startsWith("event")) continue;
+            DataInputStream events;
+            try { events = new DataInputStream(new FileInputStream(device)); } catch (IOException e) { continue; }
+            read++;
+            Thread reader = new Thread(() -> {
+                // struct input_event: a time of two longs, then type, code and value.
+                byte[] event = new byte[android.os.Process.is64Bit() ? 24 : 16];
+                try {
+                    while (true) {
+                        events.readFully(event);
+                        ByteBuffer b = ByteBuffer.wrap(event).order(ByteOrder.nativeOrder());
+                        int type = b.getShort(event.length - 8), code = b.getShort(event.length - 6);
+                        boolean finger = type == 3 && code >= 0x2f && code <= 0x3d;   // EV_ABS, ABS_MT_*
+                        if (type != 1 && !finger) continue;                           // EV_KEY
+                        stop("somebody touched the phone");
+                        return;
+                    }
+                } catch (IOException gone) { }   // unplugged
+            });
+            reader.setDaemon(true);
+            reader.start();
+        }
+        if (read == 0) throw new Stop("the touchscreen cannot be read, so nobody would see you take the phone");
+    }
+
+    static void goOn() throws Stop {
+        synchronized (TOLD) { if (stopped != null) throw new Stop(stopped); }
+    }
+
+    /** Sleeps {@code ms}, or until a thread that watches says stop. */
+    static void rest(long ms) throws Exception {
+        long end = SystemClock.uptimeMillis() + ms;
+        synchronized (TOLD) {
+            for (long left; stopped == null && (left = end - SystemClock.uptimeMillis()) > 0; ) TOLD.wait(left);
+        }
+        goOn();
     }
 
     /** Throws {@link Stop} when the next touch is not ours to send. */
     static void check() throws Exception {
-        if (apps.isEmpty()) return;
+        if (!carried) return;
+        goOn();
+        if (apps != null) {
+            String app = appInFront();
+            if (app == null) lookedAt = 0;
+            else allowed(app);
+        }
         long now = SystemClock.uptimeMillis();
         if (lookedAt != 0 && now - lookedAt < LOOK_MS) return;
         String front = "";
         for (int tries = 0; tries < 3 && front.isEmpty(); tries++) {   // none for a moment while windows change
-            if (tries > 0) SystemClock.sleep(300);
-            long from = SystemClock.uptimeMillis();
+            if (tries > 0) rest(300);
+            long from = SystemClock.uptimeMillis(), active = -1;
             Process sh = new ProcessBuilder("sh", "-c", look).redirectErrorStream(true).start();
             BufferedReader out = new BufferedReader(new InputStreamReader(sh.getInputStream()));
             for (String l; (l = out.readLine()) != null; ) {
                 if (l.startsWith("front=")) front = l.substring(6);
                 else if (l.startsWith("ringing=")) throw new Stop("an alarm is going off or a call is there; it is the user's");
-                else if (l.startsWith("touched=")) touched(Long.parseLong(l.substring(8)));
+                else if (l.startsWith("active=")) active = Math.max(active, Long.parseLong(l.substring(7)));
             }
             sh.waitFor();
+            // Later than the last of ours, and than the script's start: another program's.
+            if (activeAtStart < 0) activeAtStart = active;
+            if (active > activeAtStart && active > sentAt + OURS_MS) throw new Stop("somebody touched the phone");
             lookTook = SystemClock.uptimeMillis() - from;
         }
         if (front.isEmpty()) throw new Stop("nothing says who is in front (screen off or locked?)");
-        if (!apps.contains(front)) throw new Stop(front + " is in front, not " + apps);
+        if (apps != null) allowed(front);
         lookedAt = SystemClock.uptimeMillis();
+        goOn();
     }
 
-    /** The phone's last activity: one that is later than ours, and than the script's start, is somebody else's. */
-    static void touched(long at) throws Stop {
-        if (touchedAtStart < 0) touchedAtStart = at;
-        if (at > touchedAtStart && at > sentAt + OURS_MS) throw new Stop("somebody touched the phone");
+    static void allowed(String app) throws Stop {
+        if (!apps.contains(app)) throw new Stop(app + " is in front, not " + apps);
+    }
+
+    /** The package of the activity in front, asked in about a millisecond; null where this Android has no such question. */
+    static String appInFront() {
+        try {
+            Object tasks = Class.forName("android.app.ActivityTaskManager").getMethod("getService").invoke(null);
+            Object task;
+            try { task = tasks.getClass().getMethod("getFocusedRootTaskInfo").invoke(tasks); }    // Android 12+
+            catch (NoSuchMethodException e) { task = tasks.getClass().getMethod("getFocusedStackInfo").invoke(tasks); }
+            return ((ComponentName) task.getClass().getField("topActivity").get(task)).getPackageName();
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            return null;
+        }
     }
 
     /** Names a moment, in the output and as a slice in a system trace that has the view tag on. */
@@ -147,9 +247,16 @@ public class Play {
         System.out.println(System.nanoTime() + " " + name);
     }
 
+    // --- touches and keys ---
+
     static float f(String s) { return Float.parseFloat(s); }
 
     static void send(int action) throws Exception {
+        goOn();
+        inject(action);
+    }
+
+    static void inject(int action) throws Exception {
         sentAt = SystemClock.uptimeMillis();
         if (action == MotionEvent.ACTION_DOWN) downAt = sentAt;
         fingerDown = action != MotionEvent.ACTION_UP && action != MotionEvent.ACTION_CANCEL;
@@ -183,9 +290,14 @@ public class Play {
         }
     }
 
-    static void key(String name) throws Exception {
+    static int keyCode(String name) throws Stop {
         int code = name.matches("[0-9]+") ? Integer.parseInt(name) : KeyEvent.keyCodeFromString("KEYCODE_" + name.replaceFirst("^KEYCODE_", ""));
-        if (code == KeyEvent.KEYCODE_UNKNOWN) throw new Stop("no key is called " + name);
+        if (code == KeyEvent.KEYCODE_UNKNOWN) throw new Stop("no key is called " + name + "; nothing was sent");
+        return code;
+    }
+
+    static void key(int code) throws Exception {
+        goOn();
         long now = SystemClock.uptimeMillis();
         for (int action : new int[] {KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP}) {
             sentAt = SystemClock.uptimeMillis();
