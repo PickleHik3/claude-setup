@@ -134,6 +134,22 @@ if [ "${GRADLE_SLOT_HELD:-}" = 1 ]; then
   exec "${CMD[@]}"
 fi
 
+# A whole unit suite only on purpose: it takes minutes and a slot the other sessions wait for. Asked
+# here, where a filter that came from a variable or a script is a plain argument.
+if [ "$RUN" = 0 ] && [ "${FULL_SUITE:-}" != 1 ] && [ "${LABEL#full-suite}" = "$LABEL" ]; then
+  suite=0 filtered=0 skip=0
+  for a in "${CMD[@]:1}"; do
+    [ "$skip" = 1 ] && { skip=0; continue; }
+    case "$a" in
+      --tests|--tests=*) filtered=1 ;;
+      -x|--exclude-task) skip=1 ;;
+      -*) ;;
+      *) [[ "${a##*:}" =~ ^test([A-Za-z0-9_]*UnitTest)?$ ]] && suite=1 ;;
+    esac
+  done
+  [ "$suite" = 1 ] && [ "$filtered" = 0 ] && die "no --tests filter reached Gradle, so this would run the whole suite. Add --tests '<class or package>', or the repo's own picker (termux-launcher: \$(scripts/touched-tests.sh <base>)). A whole suite on purpose: scripts/full-suite.sh, or FULL_SUITE=1 before the command, in the background."
+fi
+
 mkdir -p "$DIR" || die "cannot create $DIR"
 top="$(git rev-parse --show-toplevel 2>/dev/null || true)"
 [ -z "$LABEL" ] && LABEL="$(basename "${top:-$PWD}")"

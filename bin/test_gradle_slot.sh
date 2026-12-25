@@ -30,9 +30,20 @@ cd "$T/proj" || exit 1
 FAKE_RC=7 "$GS" :app:build --info; rc=$?
 check "args, cwd and exit status pass through" '[ $rc = 7 ] && [ "$(cat $FAKE_LOG)" = "$T/proj|:app:build --info" ]'
 : > "$FAKE_LOG"
-(cd sub && "$GS" test)
-check "gradlew found from a subdir, cwd kept" '[ "$(cat $FAKE_LOG)" = "$T/proj/sub|test" ]'
+(cd sub && "$GS" build)
+check "gradlew found from a subdir, cwd kept" '[ "$(cat $FAKE_LOG)" = "$T/proj/sub|build" ]'
 (cd / && "$GS" x 2>/dev/null); check "no gradlew exits 2" '[ $? = 2 ]'
+
+# A whole unit suite runs only on purpose; the filter is read as Gradle gets it.
+: > "$FAKE_LOG"; F="--tests a.B" E=""
+"$GS" :app:testDebugUnitTest $F; check "filter from a variable runs" '[ $? = 0 ]'
+"$GS" :app:testDebugUnitTest $E 2> "$T/err0"; check "an empty one exits 2" '[ $? = 2 ] && grep -q "no --tests" "$T/err0"'
+"$GS" testDebugUnitTest 2>/dev/null; check "all modules exits 2" '[ $? = 2 ]'
+FULL_SUITE=1 "$GS" testDebugUnitTest; check "FULL_SUITE=1 runs it" '[ $? = 0 ]'
+"$GS" --label "full-suite wt" -- testDebugUnitTest; check "full-suite.sh's label runs it" '[ $? = 0 ]'
+GRADLE_SLOT_HELD=1 "$GS" testDebugUnitTest; check "a script inside a slot runs it" '[ $? = 0 ]'
+"$GS" build -x test; check "an excluded test task runs" '[ $? = 0 ]'
+check "only those reached Gradle" '[ "$(wc -l < "$FAKE_LOG")" = 5 ]'
 
 # N=1: second call waits behind the first.
 : > "$FAKE_LOG"
