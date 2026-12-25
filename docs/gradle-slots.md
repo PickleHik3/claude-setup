@@ -16,13 +16,33 @@ why it works as it does, what was measured, and what changed when.
 | `slots`, `of` | slots it took, slots there were |
 | `others` | other slots held at the moment it started |
 | `workers` | the `--max-workers` that gradle-slot added, `-` for none; for a `--run` job, the cap on the builds inside it |
-| `waited_s`, `held_s` | time in the queue, time holding the slots |
+| `waited_s`, `held_s` | time in the queue, a wait for the checkout's other build included; time holding the slots |
 | `cpu_busy_pct` | how busy the whole machine was while the job ran |
 | `mem_free_gb` | memory available when it started |
 | `result` | Gradle's exit status, or `queued` when it left the queue before it ran |
 
 Not in it: a job killed with SIGKILL, builds nested inside a `--run` job, and the time a suite waits on the lock of
 termux-launcher's own `scripts/full-suite.sh`, which comes before gradle-slot.
+
+## Why each slot has its own daemon
+
+Gradle keeps the daemons it can reuse in one registry, and stops one 10 seconds after its build when another
+that fits was used since. With one registry for all slots, 523 of 2,807 builds from 22 to 25 December 2026 started
+a cold daemon, at a median of 40 s more than a warm one for the same worktree and tasks. So a build that
+holds slot N uses the registry in `~/.cache/gradle-slots/daemon-N`. The first free slot is taken first, so a
+quiet machine still keeps one warm daemon.
+
+- An idle daemon goes after 10 minutes. Gradle's own rule that stops idle ones when memory runs low spares the
+  last one of a registry, so it does not help here; 10 minutes left at least 3.2 GB free when replayed.
+- Logs are in `~/.cache/gradle-slots/daemon-N/9.2.1/`. A plain `./gradlew --status` does not list these
+  daemons, and a plain `--stop` does not reach them.
+- `GRADLE_SLOT_DAEMONS=0` goes back to the shared registry.
+
+## Why one build at a time in a checkout
+
+Two builds in one worktree write the same `build/` folder. Of 43 that overlapped in those three days, 9 failed
+on damaged files, which read like errors in the code. The second now waits, before it queues for a slot, and
+says for which build. Builds inside a `--run` job take no lock.
 
 ## Why a worker cap, and only beside other builds
 
@@ -67,16 +87,25 @@ builds). Others kept 161 APKs, 15.7 GB, in their own scratchpads, where no other
 Not stored: a build with uncommitted changes, with `-P` options or variables that change what is inside, and
 one nested in a `--run` job. A release build is unsigned; sign it, then `apk-store put`.
 
+## Why a whole unit suite needs a word
+
+A unit-test task with no `--tests` exits 2 unless it comes from a script that says so (a label that starts with
+`full-suite`, or `FULL_SUITE=1`). The gradle-gate hook used to refuse it from the command's text, where a filter in
+a variable counts as none: of 76 refusals from 14 to 24 December, 67 had a filter. gradle-slot sees the
+arguments Gradle gets.
+
 ## To decide from the first week of the log
 
 - Do jobs wait for a slot while the CPU has room? Then raise `~/.config/gradle-slots/slots`.
 - Is the CPU at its limit with the slots full? Then lower `~/.config/gradle-slots/workers`.
-- Do capped builds hold their slots much longer than builds that ran alone? Then the cap costs more
-  than it saves; raise it, or set it to 0.
+- Do capped builds hold their slots much longer than builds that ran alone? Not up to 25 December: among 1,818
+  jobs that met other builds either way, capped ones took 0.9 times as long. The cap stays at 4.
 - Do small jobs wait behind suites? Only then are lanes worth building.
 
 ## Change log
 
+- 2026-12-25: a daemon for each slot, one build at a time in a checkout, and the refusal of a whole unit suite
+  moved here from the hook.
 - 2026-12-24: `apk-store`, filled by `gradle-slot`.
 - 2026-12-22: worker cap for builds that start beside others; job log and `gradle-slot-report`;
   `gradle-orphans`, run by `/wrap-up`, after six test workers of a deleted worktree were found idle

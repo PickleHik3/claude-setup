@@ -128,9 +128,20 @@ cap_workers() { # <n>: add --max-workers=n to a gradlew call, unless it sets its
   CAPPED="$1"
 }
 
+slot_daemon() { # <dir>: use the Gradle daemon kept in <dir>. Gradle stops a daemon 10 s after its build when
+  # another one that fits was used since, so with one registry for all slots one build in five starts cold.
+  local a
+  [ "$RUN" = 0 ] && [ -n "$1" ] || return 0
+  for a in "${CMD[@]:1}"; do
+    case "$a" in -Dorg.gradle.daemon.registry.base=*|--no-daemon) return 0 ;; esac
+  done
+  CMD=("${CMD[0]}" "-Dorg.gradle.daemon.registry.base=$1" "-Dorg.gradle.daemon.idletimeout=600000" "${CMD[@]:1}")
+}
+
 # Nested under a build that already holds a slot: run directly, under the holder's cap.
 if [ "${GRADLE_SLOT_HELD:-}" = 1 ]; then
   case "${GRADLE_SLOT_CAP:-}" in ''|*[!0-9]*) ;; *) cap_workers "$GRADLE_SLOT_CAP" ;; esac
+  slot_daemon "${GRADLE_SLOT_DAEMON:-}"
   exec "${CMD[@]}"
 fi
 
@@ -245,6 +256,16 @@ announce() { # once, on the first wait
   printf 'pid=%s\nlabel=%s\ncwd=%s\n' "$$" "$LABEL" "$PWD" > "$WAITNOTE"
   echo "waiting for a Gradle slot (held by: $(holders))" >&2
 }
+# One build at a time in a checkout: two write the same build/ folder and break each other. Taken before
+# the queue, so a build that waits for its own checkout holds up nobody else. fd 9; the child gets none.
+own="$(git rev-parse --absolute-git-dir 2>/dev/null)"
+if [ "$RUN" = 0 ] && [ -n "$own" ] && exec 9>>"$own/gradle-slot.lock"; then
+  if ! flock -n 9; then
+    echo "waiting for the other build in this checkout ($(cat "$own/gradle-slot.owner" 2>/dev/null))" >&2
+    until flock -w 1 9; do :; done
+  fi
+  echo "$LABEL ${ARGS:0:120}, since $(date +%H:%M)" > "$own/gradle-slot.owner"
+fi
 if ! flock -n 8; then
   announce
   # Wait in 1 s slices: bash runs a trap only between commands, so a signal ends the wait within 1 s.
@@ -281,6 +302,9 @@ GOT="$(now)"; CPU0="$(cpu_now)"
 MEM="$(awk '/^MemAvailable:/{printf "%d", $2/1048576}' /proc/meminfo 2>/dev/null)"; MEM="${MEM:--}"
 flock -u 8; exec 8>&-
 unset GRADLE_SLOT_CAP
+export GRADLE_SLOT_DAEMON="$DIR/daemon-${HELD[0]}"
+[ "${GRADLE_SLOT_DAEMONS:-1}" = 0 ] && GRADLE_SLOT_DAEMON=""
+slot_daemon "$GRADLE_SLOT_DAEMON"
 if [ "$OTHERS" -gt 0 ] && [ "$W" -gt 0 ]; then
   export GRADLE_SLOT_CAP=$((W * K))
   cap_workers "$GRADLE_SLOT_CAP"
@@ -290,7 +314,7 @@ fi
 [ "$waited" = 1 ] && echo "got Gradle slot ${HELD[*]} after $(( $(now) - START ))s" >&2
 
 # The child gets no lock fd, so a daemon it spawns cannot inherit a slot.
-closers="0<&7 7<&- 8>&-"
+closers="0<&7 7<&- 8>&- 9>&-"
 for i in "${HELD[@]}"; do closers="$closers $((9 + i))>&-"; done
 export GRADLE_SLOT_HELD=1
 [ -n "$APKS" ] && HEAD0="$(clean_head)"
