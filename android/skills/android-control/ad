@@ -387,6 +387,28 @@ seen_check() { # <slot>
   seen_mark "$1"
   [ -z "$why" ] || die "$why. Check with 'ad -s $1 pkgs' and 'ad -s $1 top', reinstall or redo setup, then rerun (this warning shows once)."
 }
+# What the user last said about a personal phone (a target with front=), for every session until they say
+# otherwise. A dotfile beside the leases, one per phone however it is reached (hw=).
+word_file() { local hw; hw="$(target_field "$1" hw)"; echo "$LEASES/.word.${hw:-$(lease_key "$1")}"; }
+word_get() { local f; f="$(word_file "$1")"; [ ! -f "$f" ] || sed -n "s/^$2=//p" "$f" | head -1; }   # <target> word|said|at
+word_say() { # <target>: that word in one line
+  local w; w="$(word_get "$1" word)"
+  if [ -z "$w" ]; then echo "$1: no word from the user yet: ask before you use it"
+  else echo "$1: $w since $(date -d "@$(word_get "$1" at)" '+%d %b %H:%M'), by the user's word: $(word_get "$1" said)"; fi
+}
+word_cmd() { # ad -s NAME word [free|busy "the user's words"]
+  local t="$TARGET"
+  [ -n "$t" ] && [ -n "$(target_field "$t" front)" ] || die "word is for a personal phone: a name in $TARGETS whose line has front="
+  case "${1:-}" in
+    '') ;;
+    free|busy) [ -n "${2:-}" ] || die "quote what the user said: ad -s $t word $1 \"their words\""
+      mkdir -p "$LEASES"
+      printf 'word=%s\nsaid=%s\nat=%s\nby=%s\n' "$1" "${2//$'\n'/ }" "$(date +%s)" "$OWNER" > "$(word_file "$t").tmp"
+      mv "$(word_file "$t").tmp" "$(word_file "$t")" ;;
+    *) die "usage: ad -s $t word [free|busy \"the user's words\"]" ;;
+  esac
+  word_say "$t"
+}
 lease_cmd() { # ad -s KEY lease acquire [--for MIN] [--wait] "purpose" | acquire --any ... | release | status
   local key="$1" sub="${2:-status}"; shift 2 || true
   case "$sub" in
@@ -394,6 +416,10 @@ lease_cmd() { # ad -s KEY lease acquire [--for MIN] [--wait] "purpose" | acquire
       local mins=30 wait=0 purpose="" any=0 got
       while [ $# -gt 0 ]; do case "$1" in --for) mins="$2"; shift 2 ;; --wait) wait=1; shift ;; --any) any=1; shift ;; *) purpose="$1"; shift ;; esac; done
       [ -n "$purpose" ] || die "say what the lease is for: ad -s $key lease acquire \"<purpose>\""
+      if [ $any = 0 ] && [ -n "$(target_field "$key" front)" ]; then
+        [ "$(word_get "$key" word)" != busy ] || [ "${AD_ANYWHERE:-0}" = 1 ] || die "$(word_say "$key"). Ask first; when they agree, ad -s $key word free \"their words\""
+        word_say "$key" >&2
+      fi
       local deadline=$(( $(date +%s) + 30 * 60 ))
       if [ $any = 1 ]; then
         is_slot "$key" || is_rslot "$key" || die "--any picks an emulator slot; drop -s $key, or use -s emu"
@@ -479,6 +505,7 @@ ad_log_start "$@"
 
 case "$cmd" in
     lease) lease_cmd "$(lease_key "${TARGET:-emu}")" "$@"; exit ;;
+    word)  word_cmd "$@"; exit ;;
     emu)   if [ "${1:-}" = start ] || [ "${1:-}" = stop ]; then
              SLOT="$(lease_key "${TARGET:-emu}")"
              is_slot "$SLOT" || is_rslot "$SLOT" || die "emu start|stop needs -s emu|emu2 or a remote emulator target"
@@ -577,19 +604,19 @@ wipes() { # a raw adb or shell command line that would, also inside sh -c '...' 
 # pictures of its screen to the moments one of those apps has it: asked right before each one, and
 # refused when it cannot be told. AD_ANYWHERE=1 lets one command through, on a screen the user agreed to.
 # hw=SERIALNO (`getprop ro.serialno`) beside it knows the phone by any route: USB, wireless debugging.
-front_pkgs() { # the front= of this device, by whichever name or serial it was reached
-  local f n hw="" theirs
+front_name() { # the target with a front= that this device is, by whichever name or serial it was reached
+  local n hw="" theirs
   ! is_slot "${TARGET:-}" && ! is_rslot "${TARGET:-}" && [ -f "$TARGETS" ] || return 0
-  f="$(target_field "${TARGET:-}" front)"
-  if [ -z "$f" ]; then
+  if [ -n "$(target_field "${TARGET:-}" front)" ]; then echo "$TARGET"
+  else
     for n in $(awk '!/^#/ && / front=/ {print $1}' "$TARGETS"); do
       theirs="$(target_field "$n" hw)"
       [ -z "$theirs" ] || [ -n "$hw" ] || hw="$(sh_ getprop ro.serialno </dev/null 2>/dev/null | tr -d '\r')" || true
-      if [ "$(rserial "$n")" = "$S" ] || { [ -n "$hw" ] && [ "$theirs" = "$hw" ]; } || [ "$(lease_serial "$n")" = "$S" ]; then f="$(target_field "$n" front)"; break; fi
+      if [ "$(rserial "$n")" = "$S" ] || { [ -n "$hw" ] && [ "$theirs" = "$hw" ]; } || [ "$(lease_serial "$n")" = "$S" ]; then echo "$n"; break; fi
     done
   fi
-  echo "$f"
 }
+front_pkgs() { local n; n="$(front_name)"; [ -z "$n" ] || target_field "$n" front; }
 front_owner() { # the package that owns the focused window (a popup's title does not name it), or nothing
   sh_ "dumpsys window | grep -E 'mCurrentFocus=Window|^ *Window #|mOwnerUid='" </dev/null 2>/dev/null | tr -d '\r' | awk '
     function id(line) { sub(/.*Window\{/, "", line); sub(/ .*/, "", line); return line }
@@ -599,9 +626,11 @@ front_owner() { # the package that owns the focused window (a popup's title does
     END { print owner[focus] }'
 }
 front_gate() { # call it right before the input or the picture, after any wait
-  local want now="" i
+  local name want now="" i
   [ "${AD_ANYWHERE:-0}" != 1 ] || return 0
-  want="$(front_pkgs)"; [ -n "$want" ] || return 0
+  name="$(front_name)"; [ -n "$name" ] || return 0
+  [ "$(word_get "$name" word)" != busy ] || die "not sent: $(word_say "$name"). Leave the phone and ask"
+  want="$(target_field "$name" front)"
   for i in 1 2 3; do now="$(front_owner)" || now=""; [ -z "$now" ] || break; sleep 0.4; done   # none for a moment while windows change
   [ -z "$now" ] || [[ ",$want," != *",$now,"* ]] || return 0
   die "not sent: ${now:-nothing that can be told (screen off or locked?)} is in front on ${TARGET:-$S}, not $want. Someone may be using it: leave it and ask. AD_ANYWHERE=1 lets one command through, on a screen the user agreed to"
@@ -1165,6 +1194,7 @@ case "$cmd" in
     sed -n '/^# ad —/,/^set -e/p' "$0" | head -3
     grep -E '^  [a-z|-]+\)' "$0" | sed -E 's/^  ([a-z|-]+)\).*/  \1/' | tr '\n' ' '; echo
     echo "  lease acquire|release|status: one driver per device; changing a device needs its lease"
+    echo "  word [free|busy \"the user's words\"]: what the user last said about their phone, for every session until they say otherwise"
     echo "  a target with front=PKG in $TARGETS takes input and screenshots only while that app is in front; AD_ANYWHERE=1 for one command"
     echo "  emulator pool: -s emu (writable) and emu2 (read-only, reset on stop); 2 slots, no more"
     echo "  lease acquire --any [--for MIN] [--wait] \"purpose\": lease the first free emulator slot (remote emulator targets first)"

@@ -127,7 +127,7 @@ echo "exit 255" >"$T/doze"; echo "touch $T/napping" >"$T/nap"   # the host drops
 chmod +x "$T"/bin/* "$T"/far/*
 export T PATH="$T/bin:$PATH" AD_TARGETS="$T/targets" AD_LEASES="$T/leases" AD_LOG=off AD_OWNER=test
 echo first >"$T/boot"; : >"$T/up"
-for d in phone phone-usb testdev emul remote sleeper dozer napper held other farslot 10.0.0.1:5555 10.0.0.6:5555 10.0.0.8:5555; do "$AD" -s $d lease acquire t >/dev/null || echo "no lease on $d"; done
+for d in phone phone-usb testdev emul remote sleeper dozer napper held other farslot 10.0.0.1:5555 10.0.0.6:5555 10.0.0.8:5555; do "$AD" -s $d lease acquire t >/dev/null 2>&1 || echo "no lease on $d"; done
 fail=0
 check() { : >"$T/calls"; rm -f "$T/dumps"; if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; sed 's/^/       /' "$T/calls"; fail=1; fi; }
 wiped() { grep -qE 'uninstall|pm clear' "$T/calls"; }
@@ -168,6 +168,14 @@ check "the front app is asked for after the wait, not before" '! LEAVES=1 APPEAR
 check "AD_ANYWHERE=1 lets one through" 'AD_ANYWHERE=1 FRONT=com.chat "$AD" -s held tap 1 2 && sent'
 check "reading about input is not input" 'FRONT=com.chat "$AD" -s held shell dumpsys input >/dev/null'
 check "nor is an emulator on another host, not even for its serial" 'FRONT=com.chat "$AD" -s farslot tap 1 2 && sent && ! grep -qE "dumpsys|serialno" "$T/calls"'
+check "no word yet: the lease says to ask" '"$AD" -s held lease acquire x 2>&1 >/dev/null | grep -q "no word from the user yet: ask"'
+check "a word needs the user's own words" '! "$AD" -s held word free 2>/dev/null && ! "$AD" -s emul word free "ok" 2>/dev/null'
+check "free is told to another session, until taken back" '"$AD" -s held word free "take it" >/dev/null && AD_OWNER=two "$AD" -s held word | grep -q "held: free since .*: take it"'
+"$AD" -s held word busy "need it back" >/dev/null
+check "busy stops a session that holds the lease, by any route" '! FRONT=com.me "$AD" -s held tap 1 2 2>"$T/err" && grep -q "need it back" "$T/err" && ! FRONT=com.me "$AD" -s 10.0.0.8:5555 tap 1 2 2>/dev/null && ! sent'
+check "and refuses the next lease" '"$AD" -s held lease release >/dev/null; ! "$AD" -s held lease acquire x 2>"$T/err" && grep -q "Ask first" "$T/err"'
+"$AD" -s held word free "go on" >/dev/null; "$AD" -s held lease acquire x >/dev/null 2>&1
+check "free again: input goes through, and the front app is still asked" 'FRONT=com.me "$AD" -s held tap 1 2 && sent && ! FRONT=com.chat "$AD" -s held tap 3 4 2>/dev/null && ! grep -q "input tap 3 4" "$T/calls"'
 check "a target without front= is not asked" 'FRONT=com.chat "$AD" -s emul tap 1 2 && ! grep -q dumpsys "$T/calls"'
 
 check "reboot is refused on a phone" '! "$AD" -s phone reboot 2>/dev/null && ! grep -qE "svc|sysrq" "$T/calls"'
