@@ -763,7 +763,7 @@ trap "" PIPE; mkfifo "$R/o" "$R/e" && python3 -I "$A/carry.py" start "$R" || fai
   mkdir "$R/told" && g=$(cat "$A/pid") && kill -TERM -- "-$g" && sleep 30 && kill -KILL -- "-$g" ) >/dev/null 2>&1 & w=$!
 rc=0; wait $p || rc=$?; kill $w 2>/dev/null
 g=$(cat "$A/pid" 2>/dev/null) && kill -TERM -- "-$g" 2>/dev/null   # what it left in the background
-i=0; while { kill -0 $o || kill -0 $e; } 2>/dev/null && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done
+i=0; while { kill -0 $o || kill -0 $e; } 2>/dev/null && [ $i -lt 200 ]; do sleep 0.1; i=$((i+1)); done
 c=$(pgrep -P $o; pgrep -P $e); kill $o $e $c 2>/dev/null; [ -z "$g" ] || kill -KILL -- "-$g" 2>/dev/null
 echo $rc >"$A/done"; exit $rc'
 # What it wrote: every file newer than its start, but for the temporary ones; and which files of $OUT it removed.
@@ -831,7 +831,11 @@ there() { # [--with PATH]... SCRIPT|- [ARG...]
     own_rc="$(cat "$b/tmp/ad-there/done")"
     [ "$AD_LOG_FILE" = off ] || cat "$b/tmp/ad-there/log.jsonl" >>"$AD_LOG_FILE"
     # An earlier file it moved: the same here, from the one that is here.
-    while IFS= read -r f && IFS= read -r p; do mkdir -p "$b${p%/*}"; cp -p "$f" "$b$p" || true; done <"$b/tmp/ad-there/moved"
+    while IFS= read -r f && IFS= read -r p; do
+      if [ -e "$f" ] && ! { mkdir -p "$b${p%/*}" && cp -p "$f" "$b$p"; }; then
+        rm -rf "$there_d"; echo "ad: there: could not copy $f, so nothing was changed here; what it wrote stays on $VIA for a day, in ~/.cache/ad/there/$run/fs" >&2; return 1
+      fi
+    done <"$b/tmp/ad-there/moved"
     while IFS= read -r f; do case "$f" in "${OUT:-/none}"/*) rm -f "$f"; [ "${f%/*}" = "$OUT" ] || rmdir "${f%/*}" 2>/dev/null || true ;; esac; done <"$b/tmp/ad-there/gone"
     rm -rf "$b/tmp/ad-there"
     # A file that was here and did not go along: the script could not have read it, so the old one is kept beside it.

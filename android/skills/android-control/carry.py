@@ -270,6 +270,8 @@ def back(root):
     new, moved = [], []
     for path, full in there(root):
         st = os.lstat(full)
+        if not (stat.S_ISREG(st.st_mode) or stat.S_ISLNK(st.st_mode)):
+            continue        # a pipe or a socket
         if st.st_size < 50 and stat.S_ISREG(st.st_mode):
             token = re.fullmatch(TOKEN.replace("%d", r"(\d+)").encode(), open(full, "rb").read())
             if token:

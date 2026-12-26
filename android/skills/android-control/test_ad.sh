@@ -355,6 +355,9 @@ check "earlier pictures it moves, copies or writes over end up here as they woul
   'cd "$OUT"; mkdir now was pics; for n in a b c e now/x was/x; do echo "$n" >$n.png; done; echo t >now/n.txt; echo u >was/n.txt; echo p >pics/p.png; cd - >/dev/null
    "$AD" -s remote there "$T/work/move.sh" >"$T/said" 2>&1; cd "$OUT"; r="$(cat b.png c.png d.png was/x.png was/n.txt e.png | paste -sd" ") $(ls -d a.png now 2>/dev/null) $(find . -empty -o -type l; grep -l ad-there: -r .)"; cd - >/dev/null
    [ "$r" = "a c c now/x t new  " ] && grep -q "no pictures there" "$T/said"'
+printf '#!/bin/bash\n[ "$1" != -p ] || exit 1\nPATH=${PATH#*:} exec cp "$@"\n' >"$T/slow/cp"; chmod +x "$T/slow/cp"; rm "$T/slow/adb"
+check "an earlier picture that cannot be copied is not cleared either" \
+  'echo a >"$OUT/a.png"; echo b >"$OUT/b.png"; ! PATH="$T/slow:$PATH" "$AD" -s remote there "$T/work/move.sh" >/dev/null 2>"$T/err"; [ "$(cat "$OUT/a.png" "$OUT/b.png" | paste -sd" ")" = "a b" ] && grep -q "nothing was changed here" "$T/err"'
 check "its own 125 and 255 are its own, and what it wrote comes back" \
   'for c in 125 255; do rm -f "$OUT/list.tsv"; "$AD" -s remote there "$T/work/more.sh" "" $c >/dev/null 2>"$T/err"; [ $? = $c ] && [ "$(cat "$OUT/list.tsv")" = two ] && ! grep -q "lost\|set up" "$T/err" || break; done; [ $c = 255 ] && [ -s "$OUT/list.tsv" ]'
 check "a trap that prints puts things back when nobody listens any more" \
