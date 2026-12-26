@@ -6,7 +6,7 @@ T="$(mktemp -d)"
 trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$T"' EXIT
 export GRADLE_SLOTS_DIR="$T/locks" GRADLE_SLOT_POLL=0.3 HOME="$T/home"
 unset GRADLE_SLOT_HELD GRADLE_SLOTS GRADLE_SLOT_LABEL GRADLE_SLOT_CAP GRADLE_SLOT_WORKERS GRADLE_SLOT_LOG \
-  GRADLE_USER_HOME XDG_STATE_HOME GRADLE_SLOT_DAEMON
+  GRADLE_USER_HOME XDG_STATE_HOME GRADLE_SLOT_DAEMON CLAUDE_CODE_SESSION_ID
 export GRADLE_SLOT_DAEMONS=0  # the checks up to "A daemon of its own" read Gradle's arguments as given
 mkdir -p "$T/proj/sub" "$T/home"
 cat > "$T/proj/gradlew" <<'EOS'
@@ -209,6 +209,44 @@ FAKE_SLEEP=0 timeout 20 "$GS" after 2> "$T/e4"
 check "a killed gradle-slot leaves no checkout lock with its gradlew" 'grep -q "end .*after" "$FAKE_LOG" && ! grep -q "this checkout" "$T/e4" && ! grep -q "end .*held" "$FAKE_LOG"'
 "$GS" build -Psecret=hunter2 2>/dev/null
 check "the checkout's note holds no option value" '! grep -q hunter "$(git rev-parse --absolute-git-dir)/gradle-slot.owner"'
+
+# A filter that no test answered to, beside one that a test did.
+export GRADLE_SLOT_DAEMONS=0 GRADLE_SLOT_LOG="$T/state/jobs.tsv" CLAUDE_CODE_SESSION_ID=s-1; cd "$T/proj" || exit 1
+R="$T/proj/app/build/test-results/testDebugUnitTest"; mkdir -p "$R"
+result() { # <class> <method>
+  printf '<testsuite name="%s">\n  <testcase name="%s" classname="%s" time="0.1"/>\n</testsuite>\n' "$1" "$2" "$1" > "$R/TEST-$1.xml"
+}
+result a.b.OneTest 'opens the page'; result a.b.RowTest 'sizes[2]'; result 'a.c.OuterTest$Inner' works
+slot() { "$GS" :app:testDebugUnitTest "$@" 2> "$T/e5"; }
+for good in 'a.b.OneTest' 'a.b.*' 'OneTest' '*RowTest' 'a.b.One*' 'a.b.RowTest.sizes' '*opens*' 'a.c.OuterTest' 'a.c.OuterTest.Inner'; do
+  slot --tests "$good"; check "a filter that matches passes: $good" '[ $? = 0 ]'
+done
+slot --tests a.b.OneTest --tests 'a.b.TwoTest'; rc=$?
+check "a filter that matches nothing fails the run and is named" '[ $rc = 1 ] && grep -q "no test in :app:testDebugUnitTest matches --tests .a.b.TwoTest." "$T/e5" && ! grep -q OneTest "$T/e5"'
+check "and the job log says it failed" '[ "$(tail -1 "$GRADLE_SLOT_LOG" | cut -f12)" = 1 ]'
+slot --tests=a.b.OneTest --tests=a.b; check "a package without its star matches nothing" '[ $? = 1 ]'
+"$GS" :app:testDebugUnitTest --tests a.b.OneTest :lib:testDebugUnitTest --tests z.Z 2>/dev/null
+check "a task that left no results is not judged" '[ $? = 0 ]'
+mkdir -p "$T/proj/lib/build/test-results/testDebugUnitTest"; cp "$R"/TEST-a.b.OneTest.xml "$T/proj/lib/build/test-results/testDebugUnitTest/"
+"$GS" :app:testDebugUnitTest --tests a.b.RowTest :lib:testDebugUnitTest --tests a.b.RowTest 2> "$T/e5"
+check "each filter counts for its own task" '[ $? = 1 ] && grep -q "in :lib:testDebugUnitTest" "$T/e5" && ! grep -q "in :app:" "$T/e5"'
+FAKE_RC=5 "$GS" :app:testDebugUnitTest --tests a.b.None 2>/dev/null; check "a build that failed keeps its own exit status" '[ $? = 5 ]'
+
+# The failures of a session, shown once at its next prompt.
+hook() { printf '{"session_id":"%s","prompt":"x \\"session_id\\": \\"no\\""}' "$1" | "$HOOK"; }
+HOOK="$(dirname "$GS")/../hooks/gradle-failures.sh"; rm -rf "$T/state/failed"
+"$GS" fine; check "a build that passed leaves no note" '[ ! -e "$T/state/failed/s-1" ] && [ -z "$(hook s-1)" ]'
+FAKE_RC=1 "$GS" --label wt-x :app:assembleDebug -Psecret=hunter2 | tail -1
+slot --tests a.b.OneTest --tests a.b.None
+CLAUDE_CODE_SESSION_ID=s-2 FAKE_RC=1 "$GS" theirs
+hook s-1 > "$T/said"
+check "the hook names each failed build of the session" 'grep -q "wt-x: :app:assembleDebug, exit 1$" "$T/said" && grep -q "exit 1 (a filter matched no test)" "$T/said" && ! grep -q -e theirs -e hunter "$T/said"'
+check "once" '[ -z "$(hook s-1)" ] && [ -n "$(hook s-2)" ] && [ -z "$(ls "$T/state/failed")" ]'
+FAKE_SLEEP=20 "$GS" stopped 2>/dev/null & p1=$!
+waitfor "$FAKE_LOG" stopped; sleep 0.3; kill -TERM "$p1"; wait "$p1"
+check "a build that was stopped is no failure" '[ -z "$(hook s-1)" ]'
+(unset CLAUDE_CODE_SESSION_ID; FAKE_RC=1 "$GS" byhand); check "nor is one run by hand noted" '[ -z "$(ls "$T/state/failed")" ]'
+check "the hook is quiet on input it cannot read" '[ -z "$(echo nonsense | "$HOOK")" ] && echo nonsense | "$HOOK"'
 
 [ $fail = 0 ] && echo "all passed"
 exit $fail

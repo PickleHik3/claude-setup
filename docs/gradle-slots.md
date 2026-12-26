@@ -24,6 +24,17 @@ why it works as it does, what was measured, and what changed when.
 Not in it: a job killed with SIGKILL, builds nested inside a `--run` job, and the time a suite waits on the lock of
 termux-launcher's own `scripts/full-suite.sh`, which comes before gradle-slot.
 
+## A test run that only looks passed
+
+- **A filter that matches nothing.** Gradle fails a test task when none of its `--tests` filters match, and
+  says nothing when one of several does not. Of 886 filtered runs in the session logs of the nine days to 26 December 2026, 26 had such a
+  filter beside one that matched. `bin/gradle-unmatched` compares the filters with the result files after a run
+  that passed, and the run then fails with exit 1. A filter that matches the wrong test still passes.
+- **A failure behind another command.** `gradle-slot … ; something` and `gradle-slot … | tail` end with the exit status
+  of what came last, and that is what a background command reports. So a failed build leaves a line in
+  `failed/<session>` beside the job log, and `hooks/gradle-failures.sh` shows it once, at the session's next prompt (the
+  one that says a background command ended included). Builds stopped on purpose (130, 143) are left out.
+
 ## Why each slot has its own daemon
 
 Gradle keeps the daemons it can reuse in one registry, and stops one 10 seconds after its build when another
