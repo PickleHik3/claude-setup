@@ -215,7 +215,7 @@ note_failure() { # <exit status>: for the Claude session that ran it; hooks/grad
   case "$1" in 0|130|143) return 0 ;; esac  # 130 and 143: stopped on purpose
   [ -n "$GOT" ] || return 0
   dir="$(dirname "$LOG")/failed"; mkdir -p "$dir" 2>/dev/null || return 0
-  find "$dir" -type f -mtime +7 -delete 2>/dev/null  # of sessions that ended without another prompt
+  find "$dir" -maxdepth 1 -type f -mtime +7 -delete 2>/dev/null  # of sessions that ended without another prompt
   printf '%s %s: %s, exit %s%s\n' "$(date '+%m-%d %H:%M')" "$LABEL" "$(work_of)" "$1" "${UNMATCHED:+ (a filter matched no test)}" \
     >> "$dir/$CLAUDE_CODE_SESSION_ID"
 }
