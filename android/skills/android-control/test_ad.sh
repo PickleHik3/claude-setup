@@ -123,7 +123,7 @@ echo "ssh $*" >>"$T/calls"
 while [ $# -gt 0 ]; do case "$1" in -o) shift 2 ;; -*) shift ;; *) break ;; esac; done
 [ "$1" != asleep ] || exit 255
 [ "$1" != naps ] || [ ! -e "$T/napping" ] || exit 255
-shift; cd "$T/farhome"; HOME="$T/farhome" PATH="$T/far:$PATH" exec bash -c "$*"
+shift; cd "$T/farhome"; HOME="$T/farhome" PATH="$T/far:$PATH" exec setsid --wait bash -c "$*"
 EOS
 cat >"$T/far/screenrecord" <<'EOS'
 #!/usr/bin/env bash
@@ -327,15 +327,33 @@ export OUT="$T/work/out" S="my own S"
 check "there runs a script on the far host with its own files and variables, and brings back what it wrote" \
   '"$AD" -s remote there "$T/work/run.sh" arg >"$T/said" 2>"$T/err"; [ $? = 7 ] && [ "$(cat "$T/said")" = said ] && [ "$(cat "$OUT/new.txt")" = "from the library my own S arg
 $(md5sum <"$T/work/build.apk")
+old
 remote is held and running: that is done from where this was started
 read-only
-there" ] && grep -q "not sent: $T/work/.env" "$T/err" && grep -q "; 1 files back" "$T/err" && [ -z "$(ls -d "$T"/farhome/.cache/ad/there/run-* 2>/dev/null)" ]'
+there" ] && grep -q "not sent: $T/work/.env" "$T/err" && grep -q "; 1 files back" "$T/err" && for i in $(seq 20); do ls -d "$T"/farhome/.cache/ad/there/run-* >/dev/null 2>&1 || break; sleep 0.1; done && [ "$i" != 20 ]'
 check "a big file goes once" '"$AD" -s remote there "$T/work/run.sh" >/dev/null 2>&1; : >"$T/calls"; "$AD" -s remote there "$T/work/run.sh" >/dev/null 2>&1; ! grep -q "xfer put" "$T/calls" && ! grep -q "rsync --server" "$T/calls" && grep -q "$(md5sum <"$T/work/build.apk")" "$OUT/new.txt"'
 check "the next build goes as the difference" 'cp "$T/work/build.apk" "$T/keep"; printf changed | dd of="$T/work/build.apk" bs=1 seek=1500000 conv=notrunc 2>/dev/null; "$AD" -s remote there "$T/work/run.sh" >/dev/null 2>&1; grep -q "rsync --server" "$T/calls" && ! grep -q "xfer put" "$T/calls" && grep -q "$(md5sum <"$T/work/build.apk")" "$OUT/new.txt"'
 check "a script that is stopped gets to put things back, and that comes home" \
   '"$AD" -s remote there "$T/work/long.sh" >"$T/said" 2>/dev/null & p=$!; for i in $(seq 50); do grep -q going "$T/said" && break; sleep 0.2; done; kill -TERM $p; wait $p; [ $? = 9 ] && [ "$(cat "$OUT/end.txt")" = "put back" ]'
-check "one whose starter is killed outright puts things back too" \
-  'rm -f "$OUT/end.txt"; "$AD" -s remote there "$T/work/long.sh" >"$T/said" 2>/dev/null & p=$!; for i in $(seq 50); do grep -q going "$T/said" && break; sleep 0.2; done; kill -KILL $p; for i in $(seq 25); do cat "$T"/farhome/.cache/ad/there/run-*/fs"$OUT"/end.txt 2>/dev/null && break; sleep 0.2; done | grep -q "put back"'
+mkdir "$T/slow"; printf '#!/bin/bash\n[ "$1" != start-server ] || sleep 2\nPATH=${PATH#*:} exec adb "$@"\n' >"$T/slow/adb"; chmod +x "$T/slow/adb"
+check "one stopped before it began never runs on" \
+  'rm -f "$OUT/end.txt"; s=$SECONDS; PATH="$T/slow:$PATH" timeout 1.5 "$AD" -s remote there "$T/work/long.sh" >/dev/null 2>&1; [ $((SECONDS-s)) -lt 12 ] && ! pgrep -f "$T/[w]ork/long.sh" >/dev/null'
+check "one whose starter is killed outright puts things back too, and nothing goes on renewing the lease" \
+  'rm -f "$OUT/end.txt"; "$AD" -s remote there "$T/work/long.sh" >"$T/said" 2>/dev/null & p=$!; for i in $(seq 50); do grep -q going "$T/said" && break; sleep 0.2; done; kill -KILL $p; for i in $(seq 25); do cat "$T"/farhome/.cache/ad/there/run-*/fs"$OUT"/end.txt 2>/dev/null && break; sleep 0.2; done | grep -q "put back" && sleep 5.5 && ! pgrep -f "[a]d -s remote there $T/work" >/dev/null'
+cat >"$T/work/more.sh" <<EOS
+trap 'echo restoring; echo more; echo undone >"\$OUT/undone.txt"; exit 3' TERM
+echo two >>"\$OUT/list.tsv"; rm -f "\$OUT/f9.png"; ls "$T/work/folder" | wc -l; echo "[\$GH_PAT]"; (sleep 77.$$ &) ; [ -z "\$2" ] || exit \$2; for i in \$(seq 60); do sleep 1; done
+EOS
+mkdir "$T/work/folder"; echo k >"$T/work/folder/key.txt"
+check "what it adds to a file is added, what it clears is cleared, a folder goes empty, a secret stays" \
+  'echo one >"$OUT/list.tsv"; echo p >"$OUT/f9.png"; echo p >"$OUT/f1.png"; GH_PAT=hush "$AD" -s remote there "$T/work/more.sh" "$T/work/folder" 0 >"$T/said" 2>"$T/err"
+   [ "$(paste -sd" " "$OUT/list.tsv")" = "one two" ] && [ ! -e "$OUT/f9.png" ] && [ "$(cat "$OUT/f1.png")" = p ] && [ "$(paste -sd" " "$T/said")" = "0 []" ] && grep -q "not sent: $T/work/folder/ " "$T/err" && grep -q "variable GH_PAT" "$T/err" && ! pgrep -f "[s]leep 77.$$" >/dev/null'
+check "its own 125 and 255 are its own, and what it wrote comes back" \
+  'for c in 125 255; do rm -f "$OUT/list.tsv"; "$AD" -s remote there "$T/work/more.sh" "" $c >/dev/null 2>"$T/err"; [ $? = $c ] && [ "$(cat "$OUT/list.tsv")" = two ] && ! grep -q "lost\|set up" "$T/err" || break; done; [ $c = 255 ] && [ -s "$OUT/list.tsv" ]'
+check "a trap that prints puts things back when nobody listens any more" \
+  'rm -f "$OUT/undone.txt"; "$AD" -s remote there "$T/work/more.sh" 2>/dev/null > >(head -n 1 >"$T/said") & p=$!; for i in $(seq 50); do [ -s "$T/said" ] && break; sleep 0.2; done; sleep 0.5; kill -TERM $p; wait $p; [ "$(cat "$OUT/undone.txt")" = undone ]'
+check "here a Ctrl-C reaches the script and what it started" \
+  'printf "trap \"echo undone\" EXIT\nsleep 66.$$; echo on\n" >"$T/work/near.sh"; timeout -s INT 1 "$AD" -s emul there "$T/work/near.sh" >"$T/said"; [ "$(cat "$T/said")" = undone ] && ! pgrep -f "[s]leep 66.$$" >/dev/null'
 check "on a device here the same script runs here, from stdin too" \
   '[ "$(printf "echo \$AD_THERE \$SLOT \$S \$1" | "$AD" -s emul there - x)" = "here emul my own S x" ] && ! grep -q "^ssh" "$T/calls"'
 check "there needs the lease, and a script that exists" '! AD_OWNER=else "$AD" -s remote there "$T/work/run.sh" 2>/dev/null && ! "$AD" -s remote there "$T/none.sh" 2>"$T/err" && grep -q "no script" "$T/err"'

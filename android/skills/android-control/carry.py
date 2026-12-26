@@ -5,10 +5,12 @@
 
 The tar holds fs/<path>, every file under the path it has here, so a script keeps its own paths:
 the command, each argument that is a file, each --with, and the files those scripts name, as far as
-the names can be read (NAME=value lines, `cd`, the environment). A folder that is only named goes
-along empty, as a place to write. Beside them: ad itself with its built helpers, a targets file in
-which TARGET is a plain adb serial, and the environment the scripts use.
-Prints the files too big for the tar, one a line; notes go to stderr.
+the names can be read (NAME=value lines, `cd`, the environment). A folder goes along empty, as a place
+to write; only --with sends what is in it. Of $OUT the small text files go too, as a script may add to
+them, and the rest as empty files, so that what it clears there is cleared here. Beside them: ad itself
+with its built helpers, a targets file in which TARGET is a plain adb serial, and the environment the
+scripts use.
+Prints the files too big for the tar, one a line; OUT.tgz.sent names what went whole; notes go to stderr.
 """
 import glob
 import hashlib
@@ -24,7 +26,8 @@ MOST = 40 << 20           # of small files together
 HOME = os.path.expanduser("~")
 STATE = "/tmp/ad-there"   # ad's own files over there; never brought back
 KEEP = {"PATH", "HOME", "USER", "LOGNAME", "SHELL", "PWD", "OLDPWD", "TERM", "TMPDIR", "SHLVL", "_", "LANG", "DISPLAY"}
-SECRET = re.compile(r"TOKEN|SECRET|PASS|CREDENTIAL|API_?KEY|AUTH", re.I)
+SECRET = re.compile(r"TOKEN|SECRET|PASSW|PASSPHRASE|CREDENTIAL|APIKEY|(^|_)(PASS|AUTH|PAT|KEYS?|COOKIES?)(_|$)", re.I)
+TEXT = re.compile(r"\.(txt|tsv|csv|jsonl?|log|md)$")
 ALWAYS = ("SLOT", "OUT", "PKG", "APK", "AD_RUNAS_PRELUDE", "AD_READER", "AD_RUN")
 SCRIPT = re.compile(r"\.(sh|bash|py|awk|sed|g)$")
 ASSIGN = re.compile(r"(?:^|[\s;&(])([A-Za-z_]\w*)=(\"[^\"]*\"|'[^']*'|[^\s;&|)]*)")
@@ -69,10 +72,14 @@ class Load:
             self.dirs.add(path)
             if given:
                 for top, dirs, names in os.walk(path):
-                    dirs[:] = [d for d in dirs if d not in (".git", "build", ".gradle", "node_modules")]
+                    self.left.update(os.path.join(top, d) for d in dirs if d[0] == "." and d not in (".git", ".gradle"))
+                    dirs[:] = [d for d in dirs if d[0] != "." and d not in ("build", "node_modules")]
                     self.dirs.add(top)
                     for n in names:
-                        self.add(os.path.join(top, n), given, seen)
+                        if n[0] == ".":     # .env and its like, unless asked for by name
+                            self.left.add(os.path.join(top, n))
+                        else:
+                            self.add(os.path.join(top, n), given, seen)
             return
         if not os.path.isfile(path) or (not given and self.out and path.startswith(self.out + "/")):
             return      # what an earlier run left in $OUT is not an input
@@ -82,6 +89,20 @@ class Load:
         self.files[path] = True
         if self.is_script(path):
             self.read(open(path, errors="replace").read(), path, dict(seen))
+
+    def earlier(self):
+        """What is in $OUT by now: the text files a script may add to, and the names of the others."""
+        names = []
+        for top, dirs, found in os.walk(self.out or "/none"):
+            dirs[:] = [d for d in dirs if d[0] != "."]
+            names += [os.path.join(top, n) for n in found if n[0] != "." and "\n" not in n]
+            if len(names) > 5000:       # not a folder for pictures
+                return []
+        names = [n for n in names if self.reachable(n) and os.path.isfile(n) and not os.path.islink(n)]
+        for n in names:
+            if TEXT.search(n) and os.path.getsize(n) < BIG // 4:
+                self.files.setdefault(n, True)
+        return names
 
     @staticmethod
     def is_script(path):
@@ -147,7 +168,12 @@ def main():
         load.dirs.add(load.out)
     for path in [*extra, *cmd]:
         full = os.path.abspath(path)
-        if os.path.exists(full):
+        if os.path.isdir(full) and path not in extra:
+            if load.reachable(full):
+                load.dirs.add(full)
+                if full != load.out and os.listdir(full):
+                    load.left.add(full + "/")
+        elif os.path.exists(full):
             load.add(full, True, os.environ)
         elif path in extra:
             sys.exit(f"ad: there: no such file: {path}")
@@ -155,6 +181,10 @@ def main():
         if os.path.isfile(os.environ.get(name, "")):
             load.add(os.path.abspath(os.environ[name]), True, os.environ)
 
+    earlier = load.earlier()
+    for n in sorted(load.used):
+        if n in os.environ and n not in KEEP and SECRET.search(n):
+            note(f"not sent: the variable {n}, as its name sounds like a secret")
     env = [f"export {n}={shlex.quote(os.environ[n])}" for n in sorted(load.used | set(ALWAYS))
            if n in os.environ and n not in KEEP and not SECRET.search(n)]
     real = os.path.realpath(kit)
@@ -167,7 +197,7 @@ def main():
     with tarfile.open(out, "w:gz", compresslevel=3, dereference=True) as tar:
         def text(name, body):
             info = tarfile.TarInfo("fs" + name)
-            info.size, info.mode = len(body), 0o644
+            info.size, info.mode, info.mtime = len(body), 0o644, 1
             tar.addfile(info, io.BytesIO(body))
 
         def folder(path):
@@ -179,6 +209,10 @@ def main():
             folder(path)
         for path in load.files:
             tar.add(path, "fs" + path, recursive=False)
+        for path in earlier:
+            if path not in load.files and path not in load.big:
+                text(path, b"")
+        text(STATE + "/out", "".join(n + "\n" for n in earlier).encode())
         text(STATE + "/targets", f"{target} {serial}\n".encode())
         text(STATE + "/env", ("\n".join(env) + "\n").encode())
         for name in sorted(os.listdir(real)):
@@ -196,6 +230,8 @@ def main():
                 tar.addfile(info)
     for path in sorted(load.left):
         note(f"not sent: {path} (add --with {path} if the script needs it)")
+    with open(out + ".sent", "w") as f:
+        f.write("".join(n + "\n" for n in [*load.files, *load.big]))
     print("\n".join(load.big))
 
 

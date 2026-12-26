@@ -125,8 +125,8 @@ OUT=$S/shots $A -s omen there $S/check.sh arg        # or `there - <<'E' ... E` 
 
 - The script has bash, `ad`, Python, ImageMagick and ffmpeg, your exported variables, `$AD`, `$SLOT` and `$OUT`.
   Its home holds only what was sent; git, Gradle, `apk-store`, `xfer` and ssh are not there, so settle those before
-  (`APK=$(apk-store get REF) $A -s omen there ...` sends that APK). `--with PATH` adds a file or folder it could
-  not guess; it says what it left out.
+  (`APK=$(apk-store get REF) $A -s omen there ...` sends that APK). `--with PATH` adds a file it could not
+  guess, or a folder with what is in it (a folder it only names goes empty); it says what it left out.
 - Stopped half way, the script gets a TERM: a `trap` can put back what it set.
 - On any other slot the same line runs the script here. A project's own driver may do all this by itself.
 
