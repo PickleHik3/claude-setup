@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""gradle-unmatched ROOT ARG...: the --tests filters in a gradlew call that no test answered to.
+
+Gradle fails a test task only when none of its filters match, so a mistyped one beside a good one
+passes unseen. gradle-slot runs this after a build that passed. It reads the result files the task
+left (Gradle clears the old ones at each run) and prints "TASK<tab>FILTER", one a line. It prints nothing
+where it cannot tell: a task without result files, a dry run, a class whose tests go by display names.
+"""
+import glob
+import os
+import re
+import sys
+
+NOTHING = "no.touched.tests"  # what a repo's picker prints for a change without tests, so that no whole suite runs
+TAKES_VALUE = set("""-x -p -I -c -b -g -P -D -F -M --exclude-task --project-dir --init-script --settings-file
+    --build-file --project-prop --system-prop --gradle-user-home --project-cache-dir --include-build --max-workers
+    --console --priority --warning-mode --configuration-cache-problems --dependency-verification
+    --write-verification-metadata --args""".split())  # as in gradle-slot's work_of
+CASE = re.compile(rb'<testcase name="([^"]*)" classname="([^"]*)"')
+UNESCAPE = (("&lt;", "<"), ("&gt;", ">"), ("&quot;", '"'), ("&apos;", "'"), ("&#36;", "$"), ("&amp;", "&"))
+
+
+def asked(args):
+    """[(task, filter)] and the tasks left out with -x: a --tests belongs to the task before it."""
+    task, out, left_out, i = None, [], set(), 0
+    while i < len(args):
+        a = args[i]
+        if a in ("-m", "--dry-run"):
+            return [], left_out
+        if a == "--tests":
+            i += 1
+            if task and i < len(args):
+                out.append((task, args[i]))
+        elif a.startswith("--tests="):
+            if task:
+                out.append((task, a[len("--tests="):]))
+        elif a in TAKES_VALUE:
+            i += 1
+            if a in ("-x", "--exclude-task"):
+                left_out.update(args[i:i + 1])
+        elif not a.startswith("-"):
+            task = a
+        i += 1
+    return out, left_out
+
+
+def result_files(root, task):
+    *project, name = task.strip(":").split(":")
+    if task.startswith(":"):
+        return glob.glob(os.path.join(glob.escape(os.path.join(root, *project)), "build/test-results", name, "*.xml"))
+    return glob.glob(os.path.join(glob.escape(root), "**/build/test-results", name, "*.xml"), recursive=True)
+
+
+def names(cls):
+    """How a filter may name a class: whole, with a nested one's $ as a dot, or its outer class."""
+    return {cls, cls.replace("$", "."), cls.split("$")[0]}
+
+
+def matcher(pattern):
+    body = re.compile(".*".join(re.escape(p) for p in pattern.split("*")), re.S)
+    simple = pattern[:1].isupper()  # a filter that starts with a capital names the class without its package
+
+    def match(cls, method=None):
+        for n in names(cls):
+            n = n.rsplit(".", 1)[-1] if simple else n
+            if body.fullmatch(n if method is None else f"{n}.{method}"):
+                return True
+        return False
+    return match
+
+
+def cases(path):
+    with open(path, "rb") as f:
+        for name, cls in CASE.findall(f.read()):
+            name, cls = name.decode(errors="replace"), cls.decode(errors="replace")
+            for a, b in UNESCAPE:
+                name, cls = name.replace(a, b), cls.replace(a, b)
+            yield cls, name
+
+
+def answers(match, pattern, cls, name):
+    """Whether this test may be one the filter names. A parameterized one is written with [0] behind its
+    method, a JUnit 5 one with (); one with a name of its own hides its method, so its class is enough."""
+    method = re.split(r"[\[(]", name)[0]
+    if match(cls, name) or match(cls, method):
+        return True
+    return not method.isidentifier() and "." in pattern and match(cls, pattern.rsplit(".", 1)[1])
+
+
+def main():
+    root, args = sys.argv[1], sys.argv[2:]
+    files, tests = {}, {}
+    filters, left_out = asked(args)
+    for task, pattern in filters:
+        if task in left_out:
+            print(task, pattern, sep="\t")
+            continue
+        if task not in files:
+            files[task] = result_files(root, task)
+        if not files[task] or pattern == NOTHING:
+            continue
+        match = matcher(pattern)
+        # The class is in the file's name; the files are opened only for a filter that names a method.
+        if any(match(os.path.basename(p)[len("TEST-"):-len(".xml")]) for p in files[task]):
+            continue
+        if task not in tests:
+            tests[task] = {c for p in files[task] for c in cases(p)}
+        if not any(answers(match, pattern, c, m) for c, m in tests[task]):
+            print(task, pattern, sep="\t")
+
+
+main()

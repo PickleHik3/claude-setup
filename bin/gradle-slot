@@ -9,7 +9,8 @@
 # The kernel drops a flock when its process dies, so a crash leaves no stale slot. Limits builds,
 # never daemons: no --stop, no --no-daemon. Each slot has a warm daemon of its own (GRADLE_SLOT_DAEMONS=0 for
 # the shared ones), and a second build in the same checkout waits for the first. A unit-test task with no
-# --tests is refused; FULL_SUITE=1 before the command runs a whole suite.
+# --tests is refused; FULL_SUITE=1 before the command runs a whole suite. A test run that passed fails
+# here (exit 1) when one of its --tests filters matched no test: Gradle says so only when none did.
 # A build that starts while another slot is held gets --max-workers=4 per slot it holds (test forks
 # follow it); one that starts alone keeps the project's own limit. Workers per slot:
 # $GRADLE_SLOT_WORKERS, else ~/.config/gradle-slots/workers, else 4; 0 turns the cap off. A build
@@ -18,7 +19,7 @@
 # ~/.local/state/gradle-slots ($GRADLE_SLOT_LOG); gradle-slot-report reads it. Why: docs/gradle-slots.md.
 set -u
 
-usage() { sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; }
 die() { echo "gradle-slot: $*" >&2; exit 2; }
 
 DIR="${GRADLE_SLOTS_DIR:-$HOME/.cache/gradle-slots}"
@@ -207,11 +208,23 @@ log_job() { # <exit status>: one line per job; a job that left the queue has "qu
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$START" "${LABEL//[$'\t\n']/ }" \
     "${work:0:300}" "$K" "$N" "$OTHERS" "$CAPPED" "$waited" "$held" "$busy" "$MEM" "$rc" >> "$LOG"
 }
+note_failure() { # <exit status>: for the Claude session that ran it; hooks/gradle-failures.sh shows it once.
+  # A command that goes on after a failed build, or pipes it, ends well and hides it.
+  local dir
+  case "${CLAUDE_CODE_SESSION_ID:-}" in ''|*[!A-Za-z0-9_-]*) return 0 ;; esac
+  case "$1" in 0|130|143) return 0 ;; esac  # 130 and 143: stopped on purpose
+  [ -n "$GOT" ] || return 0
+  dir="$(dirname "$LOG")/failed"; mkdir -p "$dir" 2>/dev/null || return 0
+  find "$dir" -maxdepth 1 -type f -mtime +7 -delete 2>/dev/null  # of sessions that ended without another prompt
+  printf '%s %s: %s, exit %s%s\n' "$(date '+%m-%d %H:%M')" "$LABEL" "$(work_of)" "$1" "${UNMATCHED:+ (a filter matched no test)}" \
+    >> "$dir/$CLAUDE_CODE_SESSION_ID"
+}
 cleanup() {
   local i rc=$?
   for i in "${HELD[@]:-}"; do [ -n "$i" ] && rm -f "$DIR/slot-$i.owner"; done
   rm -f "$WAITNOTE"
   log_job "$rc" 2>/dev/null
+  note_failure "$rc" 2>/dev/null
 }
 STORE="$(dirname "$(readlink -f "$0")")/apk-store"
 apk_types() { # the APKs these arguments build in their standard form: "debug", "staging", both or nothing
@@ -333,5 +346,13 @@ done
 # Kept only when the checkout was the same clean commit before and after the build.
 if [ "$rc" = 0 ] && [ -n "$HEAD0" ] && [ "$(clean_head)" = "$HEAD0" ]; then
   for t in $APKS; do "$STORE" save --type "$t" --commit "$HEAD0" </dev/null >/dev/null 2>&1; done
+fi
+UNMATCHED=""
+if [ "$rc" = 0 ] && [ "$RUN" = 0 ]; then
+  UNMATCHED="$("$(dirname "$(readlink -f "$0")")/gradle-unmatched" "$d" "${CMD[@]:1}" 2>/dev/null)"
+  if [ -n "$UNMATCHED" ]; then
+    while IFS=$'\t' read -r t f; do echo "gradle-slot: error: no test in $t matches --tests '$f'; the rest passed" >&2; done <<< "$UNMATCHED"
+    rc=1
+  fi
 fi
 exit "$rc"

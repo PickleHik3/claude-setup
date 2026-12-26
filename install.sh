@@ -59,6 +59,7 @@ link hooks/usage-collect.py "$CLAUDE/hooks/usage-collect.py"
 link hooks/pkill-gate.py "$CLAUDE/hooks/pkill-gate.py"
 link hooks/wait-loop-gate.py "$CLAUDE/hooks/wait-loop-gate.py"
 link hooks/gradle-gate.py "$CLAUDE/hooks/gradle-gate.py"
+link hooks/gradle-failures.sh "$CLAUDE/hooks/gradle-failures.sh"
 link bin/gradle-slot "$HOME/.local/bin/gradle-slot"
 link bin/gradle-slot-report "$HOME/.local/bin/gradle-slot-report"
 link bin/pace-report "$HOME/.local/bin/pace-report"
@@ -135,6 +136,11 @@ prompts = data["hooks"].setdefault("UserPromptSubmit", [])
 if not any("+Now: " in h.get("command", "") for entry in prompts for h in entry.get("hooks", [])):
     prompts.append({"hooks": [{"type": "command",
                                "command": "date '+Now: %A %Y-%m-%d %H:%M %Z'",
+                               "timeout": 5}]})
+# The session's Gradle builds that failed since its last prompt (hooks/gradle-failures.sh). Silent without one.
+if not any("gradle-failures.sh" in h.get("command", "") for entry in prompts for h in entry.get("hooks", [])):
+    prompts.append({"hooks": [{"type": "command",
+                               "command": 'sh "%s/hooks/gradle-failures.sh"' % config_dir,
                                "timeout": 5}]})
 # Collect usage after every session and subagent (docs/usage-tracking.md). The hook always exits 0
 # and collects every profile, so it is the same whichever profile's session ends. An entry whose
