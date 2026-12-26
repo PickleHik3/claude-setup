@@ -3,14 +3,19 @@
 
 Gradle fails a test task only when none of its filters match, so a mistyped one beside a good one
 passes unseen. gradle-slot runs this after a build that passed. It reads the result files the task
-left (Gradle clears the old ones at each run) and prints "FILTER TASK", one a line. It prints nothing
-where it cannot tell: a task without result files, a dry run.
+left (Gradle clears the old ones at each run) and prints "TASK<tab>FILTER", one a line. It prints nothing
+where it cannot tell: a task without result files, a dry run, a class whose tests go by display names.
 """
 import glob
 import os
 import re
 import sys
 
+NOTHING = "no.touched.tests"  # what a repo's picker prints for a change without tests, so that no whole suite runs
+TAKES_VALUE = set("""-x -p -I -c -b -g -P -D -F -M --exclude-task --project-dir --init-script --settings-file
+    --build-file --project-prop --system-prop --gradle-user-home --project-cache-dir --include-build --max-workers
+    --console --priority --warning-mode --configuration-cache-problems --dependency-verification
+    --write-verification-metadata --args""".split())  # as in gradle-slot's work_of
 CASE = re.compile(rb'<testcase name="([^"]*)" classname="([^"]*)"')
 UNESCAPE = (("&lt;", "<"), ("&gt;", ">"), ("&quot;", '"'), ("&apos;", "'"), ("&#36;", "$"), ("&amp;", "&"))
 
@@ -29,7 +34,7 @@ def asked(args):
         elif a.startswith("--tests="):
             if task:
                 out.append((task, a[len("--tests="):]))
-        elif a in ("-x", "--exclude-task", "-p", "--project-dir", "-P", "-D", "-I", "--init-script"):
+        elif a in TAKES_VALUE:
             i += 1
         elif not a.startswith("-"):
             task = a
@@ -71,13 +76,22 @@ def cases(path):
             yield cls, name
 
 
+def answers(match, pattern, cls, name):
+    """Whether this test may be one the filter names. A parameterized one is written with [0] behind its
+    method, a JUnit 5 one with (); one with a name of its own hides its method, so its class is enough."""
+    method = re.split(r"[\[(]", name)[0]
+    if match(cls, name) or match(cls, method):
+        return True
+    return not method.isidentifier() and "." in pattern and match(cls, pattern.rsplit(".", 1)[1])
+
+
 def main():
     root, args = sys.argv[1], sys.argv[2:]
     files, tests = {}, {}
     for task, pattern in asked(args):
         if task not in files:
             files[task] = result_files(root, task)
-        if not files[task]:
+        if not files[task] or pattern == NOTHING:
             continue
         match = matcher(pattern)
         # The class is in the file's name; the files are opened only for a filter that names a method.
@@ -85,9 +99,8 @@ def main():
             continue
         if task not in tests:
             tests[task] = {c for p in files[task] for c in cases(p)}
-        # A parameterized test's name ends in [0]; its filter may leave that out.
-        if not any(match(c, m) or match(c, m.split("[")[0]) for c, m in tests[task]):
-            print(pattern, task)
+        if not any(answers(match, pattern, c, m) for c, m in tests[task]):
+            print(task, pattern, sep="\t")
 
 
 main()

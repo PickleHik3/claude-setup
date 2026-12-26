@@ -215,7 +215,8 @@ note_failure() { # <exit status>: for the Claude session that ran it; hooks/grad
   case "$1" in 0|130|143) return 0 ;; esac  # 130 and 143: stopped on purpose
   [ -n "$GOT" ] || return 0
   dir="$(dirname "$LOG")/failed"; mkdir -p "$dir" 2>/dev/null || return 0
-  printf '%s %s: %s, exit %s%s\n' "$(date +%H:%M)" "$LABEL" "$(work_of)" "$1" "${UNMATCHED:+ (a filter matched no test)}" \
+  find "$dir" -type f -mtime +7 -delete 2>/dev/null  # of sessions that ended without another prompt
+  printf '%s %s: %s, exit %s%s\n' "$(date '+%m-%d %H:%M')" "$LABEL" "$(work_of)" "$1" "${UNMATCHED:+ (a filter matched no test)}" \
     >> "$dir/$CLAUDE_CODE_SESSION_ID"
 }
 cleanup() {
@@ -350,7 +351,7 @@ UNMATCHED=""
 if [ "$rc" = 0 ] && [ "$RUN" = 0 ]; then
   UNMATCHED="$("$(dirname "$(readlink -f "$0")")/gradle-unmatched" "$d" "${CMD[@]:1}" 2>/dev/null)"
   if [ -n "$UNMATCHED" ]; then
-    while read -r f t; do echo "gradle-slot: FAILED: no test in $t matches --tests '$f'; the rest passed" >&2; done <<< "$UNMATCHED"
+    while IFS=$'\t' read -r t f; do echo "gradle-slot: error: no test in $t matches --tests '$f'; the rest passed" >&2; done <<< "$UNMATCHED"
     rc=1
   fi
 fi

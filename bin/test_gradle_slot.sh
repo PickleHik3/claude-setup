@@ -230,6 +230,12 @@ check "a task that left no results is not judged" '[ $? = 0 ]'
 mkdir -p "$T/proj/lib/build/test-results/testDebugUnitTest"; cp "$R"/TEST-a.b.OneTest.xml "$T/proj/lib/build/test-results/testDebugUnitTest/"
 "$GS" :app:testDebugUnitTest --tests a.b.RowTest :lib:testDebugUnitTest --tests a.b.RowTest 2> "$T/e5"
 check "each filter counts for its own task" '[ $? = 1 ] && grep -q "in :lib:testDebugUnitTest" "$T/e5" && ! grep -q "in :app:" "$T/e5"'
+"$GS" :app:testDebugUnitTest --tests a.b.OneTest --tests no.touched.tests; check "a picker's word for no tests is no mistake" '[ $? = 0 ]'
+"$GS" :app:testDebugUnitTest --console plain --tests 'a.b.two words' 2> "$T/e5"
+check "an option's value is no task, and a filter with a space is named whole" 'grep -q "in :app:testDebugUnitTest matches --tests .a.b.two words." "$T/e5"'
+echo '<testsuite><testcase name="opens()" classname="a.b.FiveTest"/><testcase name="Opens the door" classname="a.b.SaidTest"/></testsuite>' | tee "$R/TEST-a.b.FiveTest.xml" > "$R/TEST-a.b.SaidTest.xml"
+slot --tests a.b.FiveTest.opens --tests a.b.SaidTest.opens; check "JUnit 5 writes a method with () or by its display name" '[ $? = 0 ]'
+slot --tests a.b.OneTest --tests a.b.FiveTest.shuts; check "a method that is not there is still named" '[ $? = 1 ]'
 FAKE_RC=5 "$GS" :app:testDebugUnitTest --tests a.b.None 2>/dev/null; check "a build that failed keeps its own exit status" '[ $? = 5 ]'
 
 # The failures of a session, shown once at its next prompt.
@@ -242,6 +248,10 @@ CLAUDE_CODE_SESSION_ID=s-2 FAKE_RC=1 "$GS" theirs
 hook s-1 > "$T/said"
 check "the hook names each failed build of the session" 'grep -q "wt-x: :app:assembleDebug, exit 1$" "$T/said" && grep -q "exit 1 (a filter matched no test)" "$T/said" && ! grep -q -e theirs -e hunter "$T/said"'
 check "once" '[ -z "$(hook s-1)" ] && [ -n "$(hook s-2)" ] && [ -z "$(ls "$T/state/failed")" ]'
+for i in $(seq 23); do echo "build $i"; done > "$T/state/failed/s-1"; hook s-1 > "$T/said"
+check "many are cut to the last ones, and that is said" 'grep -q "(3 older ones" "$T/said" && grep -q "build 4$" "$T/said" && ! grep -q "build 3$" "$T/said"'
+touch -d '9 days ago' "$T/state/failed/s-old"; FAKE_RC=1 "$GS" again; hook s-1 > /dev/null
+check "a note nobody read goes after a week" '[ ! -e "$T/state/failed/s-old" ]'
 FAKE_SLEEP=20 "$GS" stopped 2>/dev/null & p1=$!
 waitfor "$FAKE_LOG" stopped; sleep 0.3; kill -TERM "$p1"; wait "$p1"
 check "a build that was stopped is no failure" '[ -z "$(hook s-1)" ]'
