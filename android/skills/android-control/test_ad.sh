@@ -7,6 +7,7 @@ export AD_READER=0   # uiautomator's path; the reader's own checks turn it on
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/bin" "$T/r2" "$T/leases" "$T/farhome"
 cat >"$T/targets" <<EOS
+byname    10.0.1.3:5555 via=farhost start=a stop=b any=no   # first in the list: an --any that passed over the mark would take it
 phone     10.0.0.1:5555 drop=phone-termux
 phone-usb 10.0.0.2:5555
 testdev   10.0.0.3:5555 wipe=ok
@@ -372,6 +373,9 @@ check "a remote target that just answered is not asked again, until a command on
 check "fifteen single calls over the relay get one hint" 'rm -f "$T"/leases/.far.*; for i in $(seq 17); do "$AD" -s remote shell true 2>&1; done >"$T/out"; [ "$(grep -c "there SCRIPT" "$T/out")" = 1 ]'
 unset OUT S
 
+cp "$T/targets" "$T/two"; sed '/^byname/b;/^farslot/b;d' "$T/two" >"$T/anyt"
+check "--any takes the slot that is open to all, never one marked any=no" '(export AD_TARGETS="$T/anyt" AD_LEASES="$T/anyl"; for i in 1 2 3 4; do AD_OWNER=any$i "$AD" lease acquire --any t 2>/dev/null; done >"$T/out"; grep -q "leased farslot" "$T/out" && ! grep -q "leased byname" "$T/out")'
+check "that one is leased by its name" 'AD_TARGETS="$T/anyt" AD_LEASES="$T/anyl" "$AD" -s byname lease acquire t | grep -q "leased byname"'
 check "a host that does not answer names the command that wakes it" '! "$AD" -s sleeper top 2>"$T/err" && grep -q "run .wakeit wake., then try again" "$T/err"'
 check "without wake= it suggests ssh" '! "$AD" -s plain top 2>"$T/err" && grep -q "try: ssh asleep true" "$T/err"'
 check "devices says how to wake a sleeping slot" '"$AD" devices 2>/dev/null | grep -q "sleeper (unreachable, asleep? wakeit wake, leased)"'
