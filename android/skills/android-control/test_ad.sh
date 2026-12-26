@@ -87,8 +87,12 @@ EOS
 # $NOTE is what a notification of the clock or the phone says.
 cat >"$T/far/dumpsys" <<'EOS'
 #!/usr/bin/env bash
+# The frame counter grows by the next number of $FRAMES at each look; the second line is a window's own.
+[ "$1" != gfxinfo ] || { [ -n "$2" ] || exit 0; k=$(($(cat "$T/looks" 2>/dev/null || echo 0) + 1)); echo $k >"$T/looks"; set -- $FRAMES
+  n=0; for x in "${@:1:$k}"; do n=$((n + x)); done; echo "Total frames rendered: $n"; echo "Total frames rendered: 3"; exit 0; }
 [ "$1" = notification ] && [ -n "${NOTE:-}" ] && echo "    NotificationRecord(0x1: pkg=com.clock id=1: Notification($NOTE vis=PRIVATE))"
 [ "$1" = window ] && [ -n "${FRONT:-}" ] || exit 0
+[ -z "${THEN:-}" ] || [ "$(cat "$T/looks" 2>/dev/null || echo 0)" -lt 2 ] || FRONT="$THEN"
 own="$FRONT"; [ -z "${LEAVES:-}" ] || [ "$(cat "$T/dumps" 2>/dev/null || echo 0)" -lt 2 ] || own=com.chat
 printf '  Window #1 Window{aa u0 StatusBar}:\n    mOwnerUid=1 package=com.android.systemui appop=NONE\n'
 printf '  Window #2 Window{bb u0 PopupWindow:1}:\n    mOwnerUid=2 showForAllUsers=false package=%s appop=NONE\n' "$own"
@@ -253,6 +257,10 @@ check "wait returns when the text appears" '[ "$(APPEARS=3 "$AD" -s emul wait Re
 check "wait does not read an old screen when the dump fails" 'cp "$T/ready.xml" "$T/dev/sdcard/ad-ui.xml"; ! NODUMP=1 "$AD" -s emul wait Ready 1 2>/dev/null'
 check "wait gives up" '! APPEARS=99 "$AD" -s emul wait Ready 1 2>/dev/null'
 check "wait --gone" '"$AD" -s emul wait Ready 1 --gone >/dev/null; [ $? = 1 ] && APPEARS=99 "$AD" -s emul wait Ready 1 --gone >/dev/null'
+check "wait --still passes a pause of the motion" 'rm -f "$T/looks"; FRONT=com.x FRAMES="9 20 0 30 1 1 0" "$AD" -s emul wait --still 5 | grep -q "^still" && [ "$(cat "$T/looks")" = 6 ]'
+check "wait --still says what never rests" 'rm -f "$T/looks"; ! FRONT=com.x FRAMES="$(printf "9 %.0s" $(seq 40))" "$AD" -s emul wait --still 1 2>"$T/err" >&2 && grep -q "com.x still draws after 1 s" "$T/err"'
+check "wait --still with nothing in front is an error" '! "$AD" -s emul wait --still 1 2>"$T/err" && grep -q "nothing is in front after 1 s" "$T/err"'
+check "wait --still starts again when another app comes to the front" 'rm -f "$T/looks"; FRONT=com.x THEN=com.y FRAMES="9 0 0 0 0 0" "$AD" -s emul wait --still 5 | grep -q "^still" && [ "$(cat "$T/looks")" = 5 ]'
 check "tap --wait taps once it appears" 'APPEARS=2 "$AD" -s emul tap Ready --wait 5 && grep -q "input tap 10 20" "$T/calls"'
 
 # The jar is only a file here: nothing runs it, so a reader that must be started never comes up.
@@ -269,6 +277,37 @@ check "tap with an empty text taps nothing" '! READER=real r tap "" 2>/dev/null 
 check "ui without the reader ends one that is running" '"$AD" -s emul ui >/dev/null; echo "tok proof" >"$tmpd/ad-reader.token"; "$AD" -s emul ui >/dev/null && grep -q "nc quit" "$T/calls" && [ ! -e "$tmpd/ad-reader.token" ]'
 check "tap works without the Android SDK" 'ANDROID_SDK_ROOT=/none XDG_CACHE_HOME="$T/none" AD_READER= "$AD" -s emul tap Ready 2>"$T/err" && [ ! -s "$T/err" ] && grep -q "input tap 10 20" "$T/calls"'
 check "files a root adb left do not stop a tap" 'cp "$T/cache/ad/$jar" "$tmpd/ad-$jar"; for f in log token; do rm -f "$tmpd/ad-reader.$f"; echo x >"$tmpd/ad-reader.$f"; chmod 000 "$tmpd/ad-reader.$f"; done; XDG_CACHE_HOME="$T/cache" AD_READER= "$AD" -s emul tap Ready 2>/dev/null && grep -q "input tap 10 20" "$T/calls"'
+
+# Two folders: b differs in two places and the status bar's strip, c in the strip only, d is in one of them,
+# e by 12 levels in a card, f by one level and in the strip, sheet-open in a place, and wide, on its side, right below the status bar.
+python3 -I - "$T" <<'EOS'
+import os, sys
+from PIL import Image, ImageDraw
+for side in "old", "new":
+    os.makedirs(f"{sys.argv[1]}/{side}")
+    for name, box in ("a", None), ("b", (400, 1000, 599, 1199)), ("c", None):
+        im = Image.new("RGB", (1080, 2400), "navy")
+        if box and side == "new":
+            ImageDraw.Draw(im).rectangle(box, fill="white")
+            ImageDraw.Draw(im).rectangle((900, 2000, 939, 2039), fill="white")
+        if name != "a" and side == "new":
+            ImageDraw.Draw(im).rectangle((900, 20, 999, 99), fill="white")
+        im.save(f"{sys.argv[1]}/{side}/{name}.png")
+    n = side == "new"
+    for name, size, box, was, now in (("e", (1080, 2400), (0, 1000, 1079, 1399), "#1E1E1E", "#2A2A2A"), ("f", (1080, 2400), (0, 1000, 1079, 1399), "#1E1E1E", "#1F1E1E"),
+                                      ("sheet-open", (1080, 2400), (0, 1000, 1079, 1399), "red", "blue"), ("wide", (2400, 1080), (400, 80, 599, 119), "red", "blue")):
+        im = Image.new("RGB", size, "navy")
+        ImageDraw.Draw(im).rectangle(box, fill=now if n else was)
+        if name == "f" and n:       # its clock moved on, too
+            ImageDraw.Draw(im).rectangle((900, 20, 999, 99), fill="white")
+        im.save(f"{sys.argv[1]}/{side}/{name}.png")
+Image.new("RGB", (1080, 2400)).save(sys.argv[1] + "/new/d.png")
+Image.new("RGB", (1080, 2400)).save(sys.argv[1] + "/new/pairing.png")
+EOS
+check "pair names what differs and where, and what only one side has" '"$AD" pair "$T/old" "$T/new" >"$T/out" && grep -q "1.60%  b  400,1000 to 600,1200; 900,2000 to 940,2040; and the status bar$" "$T/out" && grep -q "only in new: d" "$T/out" && grep -q "1 of 7 pictures are the same; only the status bar.s strip differs in: c; too faint or small to box, look yourself: f$" "$T/out" && [ -s "$T/new/pair.png" ]'
+check "pair sees a slight change of colour, the app's bar on its side, and a picture called sheet-open" 'grep -q "  e  0,1000 to 1080,1400" "$T/out" && grep -q "  wide  400,80 to 600,120" "$T/out" && grep -q "  sheet-open  " "$T/out"'
+check "a second pair does not compare the first one's picture, and alike leaves none" '"$AD" pair "$T/new" "$T/new" | grep -q "^9 of 9 pictures are the same" && [ ! -e "$T/new/pair.png" ] && [ -e "$T/new/pairing.png" ]'
+check "sheet takes a folder and leaves itself out" '"$AD" sheet "$T/old/sheet.png" "$T/old" >/dev/null && a=$(sha256sum <"$T/old/sheet.png") && "$AD" sheet "$T/old/sheet.png" "$T/old" >/dev/null && [ "$a" = "$(sha256sum <"$T/old/sheet.png")" ]'
 
 check "a host that does not answer names the command that wakes it" '! "$AD" -s sleeper top 2>"$T/err" && grep -q "run .wakeit wake., then try again" "$T/err"'
 check "without wake= it suggests ssh" '! "$AD" -s plain top 2>"$T/err" && grep -q "try: ssh asleep true" "$T/err"'

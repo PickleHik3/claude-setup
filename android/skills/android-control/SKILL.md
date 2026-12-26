@@ -101,8 +101,8 @@ and the build, and "do not change anything" for a read-only question. Leave the 
 - `$A tap "Sign in"` matches text, desc or id and prefers a clickable node; `$A tap 300 640` taps a
   point; `$A long ...` long-presses. After anything that opens a screen, use
   `$A tap "Next" --wait 10`: it taps once the text is there.
-- `$A wait "Done" 20` returns when the text is on screen, `--gone` when it has left. Use it instead of
-  `sleep` and instead of a loop of your own.
+- `$A wait "Done" 20` returns when the text is on screen, `--gone` when it has left, `$A wait --still`
+  when the app has stopped drawing. Use them instead of `sleep` and instead of a loop of your own.
 - `$A type "hello"` is ASCII only. In a terminal, send one word per call with `$A key SPACE` between.
   The emulator drops a letter now and then: read the field back before `$A key ENTER`.
 - `$A swipe up|down|left|right`, or `$A swipe X1 Y1 X2 Y2 MS`; 600 ms or more drags a slider without
@@ -128,6 +128,9 @@ a picture costs far more to read.
   and enlarges it so each device pixel shows: this is how you see clipping and misalignment.
 - `$A frames 3 out/dir -- tap "Expand"` records while the action runs and saves each distinct frame
   plus `sheet.png`. `$A record 10 out.mp4` records the screen.
+- `$A sheet out.png DIR` puts a folder's pictures side by side, with their names. `$A pair OLDDIR NEWDIR` says
+  which pictures of the same name differ, how much and where, and shows both in `NEWDIR/pair.png`. A clock
+  differs by itself.
 
 If a dump fails mid-animation, retry once, or note `$A anim`, run `$A anim 0`, and restore it.
 

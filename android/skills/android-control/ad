@@ -540,13 +540,13 @@ case "$cmd" in
            fi ;;
 esac
 VIA=""; is_remote "$TARGET" && VIA="$(target_field "$TARGET" via)"   # the ssh host of a remote target (never emu/emu2)
-case "$cmd" in help|devices|emu) S="" ;; *) S="$(pick "$TARGET")" ;; esac
+case "$cmd" in help|devices|emu|sheet|pair) S="" ;; *) S="$(pick "$TARGET")" ;; esac
 
 # Looking needs no lease; anything that can change the device does. A getter (night, font, ...
 # with no value) only looks.
 CHANGES=0
 case "$cmd" in
-    help|devices|emu|serial|status|top|ui|find|wait|reader-stop|shot|zoom|record|logcat|crash|pkgs|perms) ;;
+    help|devices|emu|sheet|pair|serial|status|top|ui|find|wait|reader-stop|shot|zoom|record|logcat|crash|pkgs|perms) ;;
     night|font|anim|airplane|density|size) [ $# -eq 0 ] || CHANGES=1 ;;
     locale) [ $# -le 1 ] || CHANGES=1 ;;
   *) CHANGES=1 ;;
@@ -651,9 +651,10 @@ front_pkgs() { local n; n="$(front_name)"; [ -z "$n" ] || target_field "$n" fron
 # of the screen, where a tap would answer it or stop it. An alarm that is only announced is not urgent
 # (HIGH_PRIORITY; up to Android 14 the flags are a hex number, where that is 0x80). A question that fails counts as
 # ringing: this runs on the device, whose grep and sed know less than the ones here.
-LOOK='w="$(dumpsys window)"
+FOCUS='w="$(dumpsys window)"
 f="$(print -r -- "$w" | sed -n "s/.*mCurrentFocus=Window{\([^ ]*\) .*/\1/p" | head -n 1)"
-[ -z "$f" ] || print -r -- "$w" | sed -n "/^ *Window #.*{$f /,/mOwnerUid=/s/.*mOwnerUid=.* package=\([^ ]*\).*/front=\1/p"
+[ -z "$f" ] || print -r -- "$w" | sed -n "/^ *Window #.*{$f /,/mOwnerUid=/s/.*mOwnerUid=.* package=\([^ ]*\).*/front=\1/p"'
+LOOK="$FOCUS"'
 dumpsys notification 2>/dev/null | grep -qE "NotificationRecord\(.*((HIGH_PRIORITY|flags=0x[0-9a-f]*[89a-f][0-9a-f] ).*category=alarm|category=call|channel=Firing)"
 [ $? = 1 ] || echo ringing=1'
 front_gate() { # call it right before the input or the picture, after any wait
@@ -908,6 +909,25 @@ wait_xy() { # <text> <seconds> [gone]
     sleep 0.3
   done
 }
+# Until the app in front draws no more: two looks 0.4 s apart at who is in front and its frame counter, with
+# the same app and at most one new frame in each (a cursor blinks). One look is too few: a motion pauses for
+# 0.3 s and more on a busy emulator, and nothing is in front while windows change. All of it is one round
+# trip. What another process draws (a live wallpaper) is not seen.
+still() { # <seconds>
+  sh_ "look() { $FOCUS
+      }
+    p=; c=; quiet=0; end=\$((\$(date +%s) + $1))
+    while :; do
+      was=\"\$p\"; old=\"\$c\"; p=\"\$(look)\"; p=\"\${p#front=}\"; c=
+      [ -z \"\$p\" ] || c=\"\$(dumpsys gfxinfo \$p | sed -n 's/^Total frames rendered: //p' | head -n 1)\"
+      if [ -n \"\$c\" ] && [ -n \"\$old\" ] && [ \"\$p\" = \"\$was\" ] && [ \$((c - old)) -ge 0 ] && [ \$((c - old)) -le 1 ]; then quiet=\$((quiet + 1)); else quiet=0; fi
+      [ \$quiet -lt 2 ] || { echo still; exit 0; }
+      [ \$(date +%s) -lt \$end ] || break
+      sleep 0.4
+    done
+    if [ -z \"\$p\" ]; then w='nothing is in front'; elif [ -z \"\$c\" ]; then w=\"\$p has no frame counter\"; else w=\"\$p still draws\"; fi
+    echo \"ad: wait --still: \$w after $1 s\" >&2; exit 1" </dev/null
+}
 # "x y" as is; "text" -> center of the first matching node; --wait SECS lets the text appear first.
 resolve_xy() {
   local xy secs="" args=()
@@ -1104,6 +1124,11 @@ case "$cmd" in
   ui)      front_gate; ui_dump "$@" ;;   # the screen's text is as private as its picture
   find)    front_gate; ui_dump --find "$1" ;;
   wait)    # ad wait TEXT [SECONDS] [--gone]   (default 10 s; exit 1 when it did not happen)
+           # ad wait --still [SECONDS]          (until the app in front has stopped drawing)
+    if [ "${1:-}" = --still ]; then
+      [[ "${2:-10}" =~ ^[0-9]+$ ]] || die "wait: '$2' is not a number of seconds"
+      still "${2:-10}"; exit
+    fi
     text="${1:?usage: ad wait TEXT [SECONDS] [--gone]}"; shift; secs=10; gone=""
     for x in "$@"; do case "$x" in --gone) gone=1 ;; *[!0-9]*) die "wait: '$x' is not a number of seconds" ;; *) secs="$x" ;; esac; done
     xy="$(wait_xy "$text" "$secs" "$gone")" || die "'$text' $([ -n "$gone" ] && echo "was still there" || echo "did not appear") after $secs s (run 'ad ui')"
@@ -1174,6 +1199,10 @@ case "$cmd" in
     step=$(( (n + 11) / 12 ))
     magick montage $(ls "$outdir"/f*.png | awk -v s="$step" '(NR-1) % s == 0') -tile 4x -geometry 360x+6+6 -background '#808080' "$outdir/sheet.png"
     echo "$outdir: $n frames (f001.png ...), sheet.png = 12 evenly spaced frames, clip.mp4" ;;
+  sheet)   # ad sheet OUT.png PICTURE|DIR...   (pictures side by side with their names; no device)
+    [ $# -ge 2 ] || die "usage: ad sheet OUT.png PICTURE|DIR..."; python3 "$HERE/pictures.py" sheet "$@" ;;
+  pair)    # ad pair OLDDIR NEWDIR   (pictures of the same names: how much differs and where; NEWDIR/pair.png has both; no device)
+    [ $# -eq 2 ] && [ -d "$1" ] && [ -d "$2" ] || die "usage: ad pair OLDDIR NEWDIR"; python3 "$HERE/pictures.py" pair "$@" ;;
 
   # --- apps --------------------------------------------------------------------------
   install) # ad install app.apk [--fresh]   (--fresh uninstalls first so the first-run flow shows)
