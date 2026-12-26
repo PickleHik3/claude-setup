@@ -231,6 +231,8 @@ mkdir -p "$T/proj/lib/build/test-results/testDebugUnitTest"; cp "$R"/TEST-a.b.On
 "$GS" :app:testDebugUnitTest --tests a.b.RowTest :lib:testDebugUnitTest --tests a.b.RowTest 2> "$T/e5"
 check "each filter counts for its own task" '[ $? = 1 ] && grep -q "in :lib:testDebugUnitTest" "$T/e5" && ! grep -q "in :app:" "$T/e5"'
 "$GS" :app:testDebugUnitTest --tests a.b.OneTest --tests no.touched.tests; check "a picker's word for no tests is no mistake" '[ $? = 0 ]'
+"$GS" :app:testDebugUnitTest --tests a.b.OneTest :lib:testDebugUnitTest --tests a.b.RowTest -x :app:testDebugUnitTest 2> "$T/e5"
+check "a filter of a task left out with -x ran nothing" '[ $? = 1 ] && grep -q "in :app:" "$T/e5"'
 "$GS" :app:testDebugUnitTest --console plain --tests 'a.b.two words' 2> "$T/e5"
 check "an option's value is no task, and a filter with a space is named whole" 'grep -q "in :app:testDebugUnitTest matches --tests .a.b.two words." "$T/e5"'
 echo '<testsuite><testcase name="opens()" classname="a.b.FiveTest"/><testcase name="Opens the door" classname="a.b.SaidTest"/></testsuite>' | tee "$R/TEST-a.b.FiveTest.xml" > "$R/TEST-a.b.SaidTest.xml"

@@ -21,12 +21,12 @@ UNESCAPE = (("&lt;", "<"), ("&gt;", ">"), ("&quot;", '"'), ("&apos;", "'"), ("&#
 
 
 def asked(args):
-    """[(task, filter)]: a --tests belongs to the task before it."""
-    task, out, i = None, [], 0
+    """[(task, filter)] and the tasks left out with -x: a --tests belongs to the task before it."""
+    task, out, left_out, i = None, [], set(), 0
     while i < len(args):
         a = args[i]
         if a in ("-m", "--dry-run"):
-            return []
+            return [], left_out
         if a == "--tests":
             i += 1
             if task and i < len(args):
@@ -36,10 +36,12 @@ def asked(args):
                 out.append((task, a[len("--tests="):]))
         elif a in TAKES_VALUE:
             i += 1
+            if a in ("-x", "--exclude-task"):
+                left_out.update(args[i:i + 1])
         elif not a.startswith("-"):
             task = a
         i += 1
-    return out
+    return out, left_out
 
 
 def result_files(root, task):
@@ -88,7 +90,11 @@ def answers(match, pattern, cls, name):
 def main():
     root, args = sys.argv[1], sys.argv[2:]
     files, tests = {}, {}
-    for task, pattern in asked(args):
+    filters, left_out = asked(args)
+    for task, pattern in filters:
+        if task in left_out:
+            print(task, pattern, sep="\t")
+            continue
         if task not in files:
             files[task] = result_files(root, task)
         if not files[task] or pattern == NOTHING:
