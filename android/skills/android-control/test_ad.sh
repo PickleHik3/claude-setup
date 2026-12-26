@@ -5,7 +5,7 @@ cd "$(dirname "$0")" || exit 1
 AD="$PWD/ad"
 export AD_READER=0   # uiautomator's path; the reader's own checks turn it on
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
-mkdir -p "$T/bin" "$T/r2" "$T/leases"
+mkdir -p "$T/bin" "$T/r2" "$T/leases" "$T/farhome"
 cat >"$T/targets" <<EOS
 phone     10.0.0.1:5555 drop=phone-termux
 phone-usb 10.0.0.2:5555
@@ -123,7 +123,7 @@ echo "ssh $*" >>"$T/calls"
 while [ $# -gt 0 ]; do case "$1" in -o) shift 2 ;; -*) shift ;; *) break ;; esac; done
 [ "$1" != asleep ] || exit 255
 [ "$1" != naps ] || [ ! -e "$T/napping" ] || exit 255
-shift; PATH="$T/far:$PATH" exec bash -c "$*"
+shift; cd "$T/farhome"; HOME="$T/farhome" PATH="$T/far:$PATH" exec bash -c "$*"
 EOS
 cat >"$T/far/screenrecord" <<'EOS'
 #!/usr/bin/env bash
@@ -308,6 +308,41 @@ check "pair names what differs and where, and what only one side has" '"$AD" pai
 check "pair sees a slight change of colour, the app's bar on its side, and a picture called sheet-open" 'grep -q "  e  0,1000 to 1080,1400" "$T/out" && grep -q "  wide  400,80 to 600,120" "$T/out" && grep -q "  sheet-open  " "$T/out"'
 check "a second pair does not compare the first one's picture, and alike leaves none" '"$AD" pair "$T/new" "$T/new" | grep -q "^9 of 9 pictures are the same" && [ ! -e "$T/new/pair.png" ] && [ -e "$T/new/pairing.png" ]'
 check "sheet takes a folder and leaves itself out" '"$AD" sheet "$T/old/sheet.png" "$T/old" >/dev/null && a=$(sha256sum <"$T/old/sheet.png") && "$AD" sheet "$T/old/sheet.png" "$T/old" >/dev/null && [ "$a" = "$(sha256sum <"$T/old/sheet.png")" ]'
+
+# A script on the far host, in a home of its own. $T/work is what it needs, $T/work/out where it writes.
+mkdir -p "$T/work/out"; echo 'word() { echo "from the library $1"; }' >"$T/work/lib.sh"; echo old >"$T/work/out/old.txt"
+head -c 3000000 /dev/urandom >"$T/work/build.apk"; echo secret >"$T/work/.env"
+cat >"$T/work/run.sh" <<EOS
+W=$T/work
+. \$W/lib.sh; cd \$W; word "\$S \$1" >"\$OUT/new.txt"; md5sum <\$W/build.apk >>"\$OUT/new.txt"
+cat "$T/work/.env" "$T/work/out/old.txt" >>"\$OUT/new.txt" 2>/dev/null
+"\$AD" -s remote lease status >>"\$OUT/new.txt"; echo hidden >"\$(mktemp)"; (echo x >/etc/ad-test) 2>/dev/null || echo "read-only" >>"\$OUT/new.txt"
+[ -e ~/.ssh ] || echo "\$AD_THERE" >>"\$OUT/new.txt"; echo said; exit 7
+EOS
+cat >"$T/work/long.sh" <<EOS
+trap 'echo put back >"\$OUT/end.txt"; exit 9' TERM
+echo started >"\$OUT/start.txt"; echo going; for i in \$(seq 60); do sleep 1; done
+EOS
+export OUT="$T/work/out" S="my own S"
+check "there runs a script on the far host with its own files and variables, and brings back what it wrote" \
+  '"$AD" -s remote there "$T/work/run.sh" arg >"$T/said" 2>"$T/err"; [ $? = 7 ] && [ "$(cat "$T/said")" = said ] && [ "$(cat "$OUT/new.txt")" = "from the library my own S arg
+$(md5sum <"$T/work/build.apk")
+remote is held and running: that is done from where this was started
+read-only
+there" ] && grep -q "not sent: $T/work/.env" "$T/err" && grep -q "; 1 files back" "$T/err" && [ -z "$(ls -d "$T"/farhome/.cache/ad/there/run-* 2>/dev/null)" ]'
+check "a big file goes once" '"$AD" -s remote there "$T/work/run.sh" >/dev/null 2>&1; : >"$T/calls"; "$AD" -s remote there "$T/work/run.sh" >/dev/null 2>&1; ! grep -q "xfer put" "$T/calls" && ! grep -q "rsync --server" "$T/calls" && grep -q "$(md5sum <"$T/work/build.apk")" "$OUT/new.txt"'
+check "the next build goes as the difference" 'cp "$T/work/build.apk" "$T/keep"; printf changed | dd of="$T/work/build.apk" bs=1 seek=1500000 conv=notrunc 2>/dev/null; "$AD" -s remote there "$T/work/run.sh" >/dev/null 2>&1; grep -q "rsync --server" "$T/calls" && ! grep -q "xfer put" "$T/calls" && grep -q "$(md5sum <"$T/work/build.apk")" "$OUT/new.txt"'
+check "a script that is stopped gets to put things back, and that comes home" \
+  '"$AD" -s remote there "$T/work/long.sh" >"$T/said" 2>/dev/null & p=$!; for i in $(seq 50); do grep -q going "$T/said" && break; sleep 0.2; done; kill -TERM $p; wait $p; [ $? = 9 ] && [ "$(cat "$OUT/end.txt")" = "put back" ]'
+check "one whose starter is killed outright puts things back too" \
+  'rm -f "$OUT/end.txt"; "$AD" -s remote there "$T/work/long.sh" >"$T/said" 2>/dev/null & p=$!; for i in $(seq 50); do grep -q going "$T/said" && break; sleep 0.2; done; kill -KILL $p; for i in $(seq 25); do cat "$T"/farhome/.cache/ad/there/run-*/fs"$OUT"/end.txt 2>/dev/null && break; sleep 0.2; done | grep -q "put back"'
+check "on a device here the same script runs here, from stdin too" \
+  '[ "$(printf "echo \$AD_THERE \$SLOT \$S \$1" | "$AD" -s emul there - x)" = "here emul my own S x" ] && ! grep -q "^ssh" "$T/calls"'
+check "there needs the lease, and a script that exists" '! AD_OWNER=else "$AD" -s remote there "$T/work/run.sh" 2>/dev/null && ! "$AD" -s remote there "$T/none.sh" 2>"$T/err" && grep -q "no script" "$T/err"'
+check "a remote target that just answered is not asked again, until a command on it fails" \
+  'rm -f "$T/leases/.up.remote"; "$AD" -s remote shell true; "$AD" -s remote shell true; [ "$(grep -c "^ssh" "$T/calls")" = 3 ] && ! "$AD" -s remote shell false && : >"$T/calls" && "$AD" -s remote shell true && [ "$(grep -c "^ssh" "$T/calls")" = 2 ]'
+check "fifteen single calls over the relay get one hint" 'rm -f "$T"/leases/.far.*; for i in $(seq 17); do "$AD" -s remote shell true 2>&1; done >"$T/out"; [ "$(grep -c "there SCRIPT" "$T/out")" = 1 ]'
+unset OUT S
 
 check "a host that does not answer names the command that wakes it" '! "$AD" -s sleeper top 2>"$T/err" && grep -q "run .wakeit wake., then try again" "$T/err"'
 check "without wake= it suggests ssh" '! "$AD" -s plain top 2>"$T/err" && grep -q "try: ssh asleep true" "$T/err"'
