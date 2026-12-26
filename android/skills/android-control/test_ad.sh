@@ -279,7 +279,7 @@ check "tap works without the Android SDK" 'ANDROID_SDK_ROOT=/none XDG_CACHE_HOME
 check "files a root adb left do not stop a tap" 'cp "$T/cache/ad/$jar" "$tmpd/ad-$jar"; for f in log token; do rm -f "$tmpd/ad-reader.$f"; echo x >"$tmpd/ad-reader.$f"; chmod 000 "$tmpd/ad-reader.$f"; done; XDG_CACHE_HOME="$T/cache" AD_READER= "$AD" -s emul tap Ready 2>/dev/null && grep -q "input tap 10 20" "$T/calls"'
 
 # Two folders: b differs in two places and the status bar's strip, c in the strip only, d is in one of them,
-# e by 12 levels in a card, f by one level, sheet-open in a place, and wide, on its side, right below the status bar.
+# e by 12 levels in a card, f by one level and in the strip, sheet-open in a place, and wide, on its side, right below the status bar.
 python3 -I - "$T" <<'EOS'
 import os, sys
 from PIL import Image, ImageDraw
@@ -298,6 +298,8 @@ for side in "old", "new":
                                       ("sheet-open", (1080, 2400), (0, 1000, 1079, 1399), "red", "blue"), ("wide", (2400, 1080), (400, 80, 599, 119), "red", "blue")):
         im = Image.new("RGB", size, "navy")
         ImageDraw.Draw(im).rectangle(box, fill=now if n else was)
+        if name == "f" and n:       # its clock moved on, too
+            ImageDraw.Draw(im).rectangle((900, 20, 999, 99), fill="white")
         im.save(f"{sys.argv[1]}/{side}/{name}.png")
 Image.new("RGB", (1080, 2400)).save(sys.argv[1] + "/new/d.png")
 Image.new("RGB", (1080, 2400)).save(sys.argv[1] + "/new/pairing.png")

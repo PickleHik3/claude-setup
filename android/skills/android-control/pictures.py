@@ -41,8 +41,6 @@ def save(cells, target):
             x = y = row = 0
         pages[-1].append((c, x, y))
         x, row = x + c.width + 14, max(row, c.height)
-    for old in glob.glob(glob.escape(target[:-4]) + "-[2-9].png"):
-        os.remove(old)
     for n, page in enumerate(pages, 1):
         out = Image.new("RGB", (max(x + c.width for c, x, _ in page), max(y + c.height for c, _, y in page)), GREY)
         for c, x, y in page:
@@ -64,6 +62,11 @@ STEP, CELL, FAINT = 4, 40, 4    # px of the picture: one step of the comparison,
 OWN = re.compile(r"(pair|sheet)(-\d+)?\.png")        # what this file writes
 
 
+def bar_of(w, h):
+    """The status bar's strip. Around the camera it is 136 px of 2400; on its side 63 to 74, and the app's own bar starts right below."""
+    return 0, 0, w, round((0.06 if h > w else 0.03) * max(w, h))
+
+
 def differs(a, b):
     """The share of the screen that differs, in percent; a box around each place, the largest first; and whether
     the status bar's strip differs, which is left out of both: its clock and battery change by themselves."""
@@ -73,8 +76,7 @@ def differs(a, b):
     a, b = [i.convert("RGB").resize((w // STEP, h // STEP), Image.BOX) for i in (a, b)]
     r, g, bl = ImageChops.difference(a, b).split()
     m = ImageChops.lighter(ImageChops.lighter(r, g), bl).point(lambda v: 255 if v > FAINT else 0)
-    # Around the camera it is 136 px of 2400; on its side 63 to 74, and the app's own bar starts right below.
-    strip = (0, 0, m.width, round((0.06 if h > w else 0.03) * max(m.size)))
+    strip = bar_of(*m.size)
     bar = m.crop(strip).getbbox() is not None
     m.paste(0, strip)
     n = CELL // STEP
@@ -108,12 +110,14 @@ def pair(old, new):
     same, bar, faint, cells = 0, [], [], []
     for n in sorted(a & b):
         x, y = Image.open(f"{old}/{n}"), Image.open(f"{new}/{n}")
-        if x.size == y.size and not ImageChops.difference(x.convert("RGB"), y.convert("RGB")).getbbox():
-            same += 1
-            continue
         share, boxes, strip = differs(x, y)
-        if not boxes:
-            (bar if strip else faint).append(n[:-4])
+        if not boxes:       # to the last level and pixel: a clock that moved on does not hide a faint change
+            d = ImageChops.difference(x.convert("RGB"), y.convert("RGB"))
+            if not d.getbbox():
+                same += 1
+                continue
+            d.paste(0, bar_of(*d.size))
+            (faint if d.getbbox() else bar).append(n[:-4])
             continue
         more = (f"; {len(boxes) - 5} smaller places" if len(boxes) > 5 else "") + "; and the status bar" * strip
         print(f"{share:6.2f}%  {n[:-4]}  " + "; ".join("%d,%d to %d,%d" % b for b in boxes[:5]) + more)
