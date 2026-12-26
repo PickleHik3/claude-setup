@@ -19,6 +19,12 @@ def shrunk(im, wide, tall):
     return im.convert("RGB").resize((round(im.width * k), round(im.height * k)))
 
 
+def here(name):
+    """Not the token `ad there` sends for a picture of an earlier run (carry.py)."""
+    with open(name, "rb") as f:
+        return not f.read(9) == b"ad-there:"
+
+
 def named(ims, name):
     """Pictures of one height in a row, under their name."""
     out = Image.new("RGB", (sum(i.width + 6 for i in ims) - 6, ims[0].height + 18), "white")
@@ -53,6 +59,7 @@ def save(cells, target):
 def sheet(target, names):
     files = [f for n in names for f in (sorted(glob.glob(glob.escape(n) + "/*.png")) if os.path.isdir(n) else [n])]
     files = [f for f in files if os.path.abspath(f) != os.path.abspath(target)]
+    files = [f for f in files if here(f)]
     if not files:
         sys.exit("ad: sheet: no pictures there")
     save([named([shrunk(Image.open(f), 620, 480)], os.path.basename(f)[:-4]) for f in files], target)
@@ -101,7 +108,7 @@ def differs(a, b):
 def pair(old, new):
     """A figure and where, not a verdict: a clock, the weather and a battery level differ by themselves."""
     names = lambda d: {os.path.basename(f) for f in glob.glob(glob.escape(d) + "/*.png")
-                       if not OWN.fullmatch(os.path.basename(f))}
+                       if not OWN.fullmatch(os.path.basename(f)) and here(f)}
     a, b = names(old), names(new)
     for n in sorted(a ^ b):
         print(f"only in {'old' if n in a else 'new'}: {n[:-4]}")

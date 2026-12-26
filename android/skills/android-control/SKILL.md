@@ -115,6 +115,22 @@ and the build, and "do not change anything" for a read-only question. Leave the 
   prints the time and names it in a system trace. A key needs a `wait` before the next touch. On a personal
   phone a touch comes up to half a second late when the wait before it is shorter than that.
 
+**On a relayed slot** (`omen`) every single call crosses the relay and takes a second or more. Put the steps in
+one script and run it there: `there` sends it with the files it names, runs it on the slot's own host, and what
+it writes comes back to the same paths.
+
+```bash
+OUT=$S/shots $A -s omen there $S/check.sh arg        # or `there - <<'E' ... E` for a script typed here
+```
+
+- The script has bash, `ad`, Python, ImageMagick and ffmpeg, your exported variables, `$AD`, `$SLOT` and `$OUT`.
+  Its home holds only what was sent; git, Gradle, `apk-store`, `xfer` and ssh are not there, so settle those before
+  (`APK=$(apk-store get REF) $A -s omen there ...` sends that APK). `--with PATH` adds a file it could not
+  guess, or a folder with what is in it (a folder it only names goes empty); it says what it left out.
+  Pictures already in `$OUT` stay here: the script may move, copy, clear or write over them, but not look into them.
+- Stopped half way, the script gets a TERM: a `trap` can put back what it set.
+- On any other slot the same line runs the script here. A project's own driver may do all this by itself.
+
 **Verify.** A step is done when `ad` shows the end state. Read text for facts and a picture for looks:
 a picture costs far more to read.
 

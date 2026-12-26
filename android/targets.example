@@ -21,7 +21,9 @@ tablet   <tailscale-host-or-ip>:5555 drop=tablet-termux
 #                   already running there
 #   stop=SCRIPT     stops it, and must work even when adb cannot reach the emulator
 #   files=xfer      large files go through R2 instead of scp, both ways (install, push, pull, shot,
-#                   record, logcat): set it when only the Tailscale relay reaches the host. The host needs curl, not xfer or R2 keys
+#                   record, logcat): set it when only the Tailscale relay reaches the host. The host needs curl, not xfer or R2 keys.
+#                   `ad there` then runs whole scripts on it, and needs bwrap (bubblewrap), Python with Pillow, and
+#                   rsync there; add ImageMagick and ffmpeg for films and close-ups
 #   wake=COMMAND    a command on this machine; `COMMAND wake` wakes the host when it sleeps. ad never
 #                   runs it, only says so when the host does not answer
 # The scripts live in that host's home and are run with bash; in them and in adb=, `~/` means that home.

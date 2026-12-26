@@ -188,15 +188,20 @@ ensure_emu() { # <slot>
   die "$slot did not finish booting in 5 min: journalctl --user -u $unit"
 }
 
+# That a remote target answered: asking takes a connection of its own (0.5 s over the relay), so the answer holds
+# for a minute, or until a command on it fails.
+up_file() { echo "$LEASES/.up.$(lease_key "$1")"; }
 # Resolve the target to one serial: named target, an emulator slot, exact serial, or a unique
 # case-insensitive match on the `adb devices -l` line (model, product, device).
 pick() {
   local want="$1" list n m addr out via
   if is_remote "$want"; then   # never falls through to a local adb connect of its serial
     via="$(target_field "$want" via)"
+    local up; up="$(up_file "$want")"
+    [ -z "$(find "$up" -newermt '-60 seconds' 2>/dev/null)" ] || { rserial "$want"; return; }
     local rc=0; out="$(rdevices "$want" 2>&1)" || rc=$?
     [ $rc = 0 ] || rprobe_die "$want" $rc "$out"
-    awk -v s="$(rserial "$want")" '$1==s && $2=="device" {f=1} END {exit !f}' <<<"$out" && { rserial "$want"; return; }
+    awk -v s="$(rserial "$want")" '$1==s && $2=="device" {f=1} END {exit !f}' <<<"$out" && { mkdir -p "$LEASES"; : >"$up"; rserial "$want"; return; }
     if is_rslot "$want"; then die "$want is not running. Start it with 'ad -s $want emu start' (lease it first)"; fi
     die "$want: adb on $via cannot reach $(rserial "$want")"
   fi
@@ -530,6 +535,10 @@ ad_log_end() {
 }
 ad_log_start "$@"
 
+# Run by `there` on the device's own host: the lease and the emulator are held from the side that started it.
+if [ "${AD_THERE:-}" = there ]; then
+  case "$cmd ${1:-}" in "lease "*|"emu start") echo "$TARGET is held and running: that is done from where this was started"; exit ;; esac
+fi
 case "$cmd" in
     lease) lease_cmd "$(lease_key "${TARGET:-emu}")" "$@"; exit ;;
     word)  word_cmd "$@"; exit ;;
@@ -579,11 +588,12 @@ is_relayed() { if [ -n "$VIA" ]; then via_r2; else [ -n "$(target_field "$TARGET
 # via= host, or the phone's own shell) saves it, uploads it with a signed link when it is large, and
 # otherwise, or when it has no curl or the upload fails, answers with the bytes themselves. The link
 # goes in on stdin, never on a command line that ps would show.
-far_out() { # <local file> <device command> [what to run right before it]
+far_out() { # <local file> <device command, or with ON_HOST=1 one of the host> [what to run right before it]
   local key="drops/$TARGET-back-$$-$RANDOM" url="" part="$1.part" how rc=0 dir=/data/local/tmp run="$2" script
-  if [ -n "$VIA" ]; then dir=/tmp; run="$(printf '%q ' "$(rbin "$TARGET")" -s "$S" shell "$2")</dev/null"; fi   # shell, not exec-out: it passes the exit status on
+  if [ -n "${ON_HOST:-}" ]; then dir=/tmp
+  elif [ -n "$VIA" ]; then dir=/tmp; run="$(printf '%q ' "$(rbin "$TARGET")" -s "$S" shell "$2")</dev/null"; fi   # shell, not exec-out: it passes the exit status on
   if command -v xfer >/dev/null; then url="$(xfer url "$key" 30m --put 2>/dev/null)" || url=""; fi
-  script="read -r url; f=$dir/ad-back-$$-$RANDOM; { $run; } >\$f || { rm -f \$f; exit 1; }
+  script="read -r url; f=$dir/ad-back-$$-$RANDOM; ( $run ) >\$f || { rm -f \$f; exit 1; }
     if [ -n \"\$url\" ] && [ \$(stat -c %s \$f) -ge $R2_MIN ] && command -v curl >/dev/null && curl -fsS --max-time 900 -T \$f -K - <<<\"url = \\\"\$url\\\"\" >/dev/null
     then echo R; else echo D; cat \$f; fi; rm -f \$f"
   ${3:-true}
@@ -687,6 +697,12 @@ raw() { # <function> args...: run a raw line; one that drives the screen, itself
 rscp() { scp -q "${SSH_OPTS[@]}" "$@"; }
 a() {
   [ -z "$VIA" ] && { adb -s "$S" "$@"; return; }
+  local rc=0; far_a "$@" || rc=$?
+  [ $rc = 0 ] || rm -f "$(up_file "$TARGET")"
+  [ $rc != 255 ] || rdevices "$TARGET" >/dev/null 2>&1 || rprobe_die "$TARGET" 255   # 255 may be the command's own
+  return $rc
+}
+far_a() { # adb on the target's host
   local radb tmp last i n=$# args=("$@") rest=()
   radb="$(rbin "$TARGET")"
   case "${1:-}" in
@@ -721,6 +737,124 @@ a() {
 }
 sh_() { a shell "$@"; }
 [ $CHANGES = 0 ] || ! any_busy || busy_gate "$(front_name)"   # the holder of a lease stops too
+
+# A script run on the device's own host. Over the relay each step costs a second or more, there some 0.1 s. It runs
+# in a home of its own (bwrap): this machine's files, as many as carry.py finds it needs, at the paths they have
+# here; the rest of the host is read-only. What it writes comes back to the same paths. Its stdin is the line to
+# this side: when that ends (a Ctrl-C, a timeout, a lost connection) the script gets one TERM and can put back what
+# it set; `told` is that it had it. Its output goes through a reader that outlives this side, so a trap may print.
+THERE='base=$HOME/.cache/ad/there; R=$base/$1; size=$2 home=$3 cwd=$4; shift 4; A=$R/fs/tmp/ad-there
+fail() { rm -rf "$R"; exit 125; }
+umask 077; mkdir -p "$base/big" "$R" && echo $$ >"$R/shell" || fail
+find "$base" -mindepth 1 -maxdepth 1 -name "run-*" -mmin +1440 -exec rm -rf {} + 2>/dev/null
+command -v bwrap >/dev/null || { echo "ad: there: this host has no bwrap (bubblewrap)" >&2; fail; }
+head -c "$size" | tar -xzf - -C "$R" || fail
+while [ "$1" != -- ]; do mkdir -p "$R/fs${2%/*}" && cp --reflink=auto "$base/big/$1" "$R/fs$2" || fail; shift 2; done; shift
+(cd "$base/big" && ls -t | grep -v "\.part\$" | tail -n +7 | xargs -r rm -f)
+sdk=(); [ ! -d "$HOME/Android/Sdk" ] || sdk=(--ro-bind "$HOME/Android/Sdk" "$home/Android/Sdk")
+adb start-server >/dev/null 2>&1   # out here, so it does not end with the script
+trap "" PIPE; mkfifo "$R/o" "$R/e" && python3 -I "$A/carry.py" start "$R" || fail; exec 3<&0
+( cat; cat >/dev/null ) <"$R/o" 2>/dev/null 3<&- & o=$!
+( cat >&2; cat >/dev/null 2>&1 ) <"$R/e" 3<&- & e=$!
+( trap - PIPE; exec bwrap --ro-bind / / --dev /dev --proc /proc --bind "$R/fs/tmp" /tmp --tmpfs "${home%/*}" --bind "$R/fs$home" "$home" "${sdk[@]}" \
+  --clearenv --setenv HOME "$home" --setenv USER "${home##*/}" --setenv PATH /usr/local/bin:/usr/bin:/bin --setenv LANG C.UTF-8 --chdir "$cwd" \
+  setsid --wait bash -c "echo \$\$ >/tmp/ad-there/pid; . /tmp/ad-there/env; rm /tmp/ad-there/env; exec \"\$@\"" ad-there "$@" ) </dev/null >"$R/o" 2>"$R/e" 3<&- & p=$!
+( cat <&3; while [ ! -s "$A/pid" ] && kill -0 $p; do sleep 0.1; done
+  mkdir "$R/told" && g=$(cat "$A/pid") && kill -TERM -- "-$g" && sleep 30 && kill -KILL -- "-$g" ) >/dev/null 2>&1 & w=$!
+rc=0; wait $p || rc=$?; kill $w 2>/dev/null
+g=$(cat "$A/pid" 2>/dev/null) && kill -TERM -- "-$g" 2>/dev/null   # what it left in the background
+i=0; while { kill -0 $o || kill -0 $e; } 2>/dev/null && [ $i -lt 200 ]; do sleep 0.1; i=$((i+1)); done
+c=$(pgrep -P $o; pgrep -P $e); kill $o $e $c 2>/dev/null; [ -z "$g" ] || kill -KILL -- "-$g" 2>/dev/null
+echo $rc >"$A/done"; exit $rc'
+# What it wrote: every file newer than its start, but for the temporary ones; and which files of $OUT it removed.
+# After a cut connection it may still be running: it is told to stop, unless it was, and waited for.
+THERE_BACK='R=$HOME/.cache/ad/there/$1 A=$HOME/.cache/ad/there/$1/fs/tmp/ad-there i=0; [ -d "$R" ] || exit 1
+alive() { kill -0 "$(cat "$R/shell")" || kill -0 -- "-$(cat "$A/pid")"; } 2>/dev/null
+while [ ! -e "$A/done" ] && [ $i -lt 350 ] && alive; do sleep 0.1; i=$((i+1))
+  [ $i -lt 30 ] || [ ! -s "$A/pid" ] || ! mkdir "$R/told" 2>/dev/null || kill -TERM -- "-$(cat "$A/pid")" 2>/dev/null; done
+[ -e "$A/done" ] || ! alive || { echo "ad: there: the script does not end; it is still running there" >&2; exit 1; }
+[ -e "$A/done" ] || echo 255 >"$A/done"
+cd "$R/fs" || exit 1
+[ -f "$A/log.jsonl" ] || : >"$A/log.jsonl"
+python3 -I "$A/carry.py" back "$R" && printf "./tmp/ad-there/%s\0" done moved gone log.jsonl >>../list && tar -czf - --null -T ../list'
+THERE_BIG='cd "$HOME" && mkdir -p .cache/ad/there/big && cd .cache/ad/there/big || exit 1
+[ ! -f "$1" ] || { touch "$1"; echo have; exit; }
+find . -name "*.part" -mmin +60 -delete
+last=$(ls -t | grep -v "\.part\$" | head -n 1); [ -z "$last" ] || cp --reflink=auto "$last" "$1.part"; [ -z "$last" ] || echo part'
+there_big() { # <file>: the big file on the host, by its sum; as the difference to the last one when there is one
+  local sum how; sum="$(sha256sum "$1" | cut -d' ' -f1)"
+  how="$(rrun "$VIA" bash -c "$THERE_BIG" _ "$sum" </dev/null)" || die "there: no place for $1 on $VIA"
+  if [ "$how" = part ]; then   # a build differs from the last in a few MB; a stranger is quicker whole
+    timeout 40 rsync -z --ignore-times --inplace --no-whole-file -e "ssh ${SSH_OPTS[*]}" "$1" "$VIA:.cache/ad/there/big/$sum.part" >&2 || how=""
+  fi
+  if [ "$how" != have ]; then
+    [ "$how" = part ] || r2_put "$1" ".cache/ad/there/big/$sum.part"
+    rrun "$VIA" bash -c 'cd "$HOME/.cache/ad/there/big" && echo "$1  $1.part" | sha256sum -c --quiet - && mv "$1.part" "$1"' _ "$sum" </dev/null || die "there: $1 did not arrive whole on $VIA"
+  fi
+  echo "$sum"
+}
+there() { # [--with PATH]... SCRIPT|- [ARG...]
+  local with=() own=() there_d run big=() bigs f p touch rc=0 n key stopped=""; key="$(lease_key "$TARGET")"
+  while [ "${1:-}" = --with ]; do with+=(--with "${2:?ad: there: --with needs a path}"); shift 2; done
+  [ $# -gt 0 ] || die "usage: ad -s NAME there [--with PATH]... SCRIPT|- [ARG...]   (- reads the script from stdin)"
+  there_d="$(mktemp -d)"
+  local near="" stdin=""
+  if [ -z "$VIA" ] || ! via_r2 || [ -n "$(target_field "$TARGET" adb)" ]; then near=1; fi
+  if [ "$1" = - ]; then cat >"$there_d/script.sh"; shift; stdin=1; set -- bash "$there_d/script.sh" "$@"
+  elif [ -f "$1" ] && [ ! -x "$1" ]; then set -- bash "$@"
+  elif [ -f "$1" ]; then set -- "$(realpath -s "$1")" "${@:2}"
+  else type -P "$1" >/dev/null || die "there: no script $1"; fi
+  # The caller's own environment, as it was: this script has an S and a T too.
+  mapfile -d '' own <"/proc/$$/environ"; own+=("SLOT=$TARGET" "AD=$HERE/ad")
+  if [ -n "$near" ]; then   # the script takes this process's place: its signals, stdin and exit code are its own
+    trap - EXIT
+    if [ -n "$stdin" ]; then exec 19<"$2"; shift 2; set -- bash /dev/fd/19 "$@"; exec </dev/null; fi
+    rm -rf "$there_d"; exec env -i "${own[@]}" AD_THERE=here "$@"
+  fi
+  command -v rsync >/dev/null || die "there: rsync is not installed here"
+  bigs="$(env -i "${own[@]}" python3 "$HERE/carry.py" "$there_d/up.tgz" "$HERE" "$TARGET" "$S" "${with[@]}" -- "$@")" || { rm -rf "$there_d"; exit 1; }
+  while IFS= read -r f; do [ -z "$f" ] || { p="$(there_big "$f")" || { rm -rf "$there_d"; exit 1; }; big+=("$p" "$f"); }; done <<<"$bigs"
+  run="run-$(date +%H%M%S)-$$-$RANDOM"
+  mkfifo "$there_d/in"
+  rrun "$VIA" bash -c "$THERE" _ "$run" "$(stat -c %s "$there_d/up.tgz")" "$HOME" "$PWD" "${big[@]}" -- "$@" <"$there_d/in" & p=$!
+  exec 7>"$there_d/in"
+  trap 'stopped=1; exec 7>&-' INT TERM   # and wait: it puts back what it set
+  # The lease is kept while it runs; a killed ad must not leave this behind, nor take a lease that is someone's by now.
+  ( i=0; while sleep 5 && kill -0 $$; do i=$((i+1)); [ $((i % 12)) != 0 ] || ! lease_mine "$key" || lease_locked lease_touch "$key"; done ) >/dev/null 2>&1 7>&- & touch=$!
+  cat "$there_d/up.tgz" >&7 || true
+  while :; do rc=0; wait $p || rc=$?; kill -0 $p 2>/dev/null || break; done
+  exec 7>&-; kill $touch 2>/dev/null || true; trap - INT TERM
+  local b="$there_d/back" own_rc="" kept=""; mkdir "$b"
+  back() { ON_HOST=1 far_out "$b.tgz" "set -- $run; $THERE_BACK" && tar -xzf "$b.tgz" -C "$b"; }
+  n=$SECONDS
+  if back || { [ $rc != 125 ] && [ $((SECONDS-n)) -lt 25 ] && sleep 3 && back; }; then   # twice: the line may have dropped just now
+    own_rc="$(cat "$b/tmp/ad-there/done")"
+    [ "$AD_LOG_FILE" = off ] || cat "$b/tmp/ad-there/log.jsonl" >>"$AD_LOG_FILE"
+    # An earlier file it moved: the same here, from the one that is here.
+    while IFS= read -r f && IFS= read -r p; do
+      if [ -e "$f" ] && ! { mkdir -p "$b${p%/*}" && cp -p "$f" "$b$p"; }; then
+        rm -rf "$there_d"; echo "ad: there: could not copy $f, so nothing was changed here; what it wrote stays on $VIA for a day, in ~/.cache/ad/there/$run/fs" >&2; return 1
+      fi
+    done <"$b/tmp/ad-there/moved"
+    while IFS= read -r f; do case "$f" in "${OUT:-/none}"/*) rm -f "$f"; [ "${f%/*}" = "$OUT" ] || rmdir "${f%/*}" 2>/dev/null || true ;; esac; done <"$b/tmp/ad-there/gone"
+    rm -rf "$b/tmp/ad-there"
+    # A file that was here and did not go along: the script could not have read it, so the old one is kept beside it.
+    while IFS= read -r f; do
+      f="${f#"$b"}"
+      if [ -f "$f" ] && ! grep -qxF -- "$f" "$there_d/up.tgz.sent"; then cp -p "$f" "$f~" && kept="$kept $f~"; fi
+    done < <(find "$b" -type f ! -name '*.png' ! -name '*.jpg' ! -name '*.webp' ! -name '*.mp4')
+    n="$(find "$b" ! -type d | wc -l)"
+    [ "$n" = 0 ] || (cd "$b" && find . ! -type d -print0 | tar -cf - --null -T -) | tar -xf - -C / --keep-directory-symlink
+    rrun "$VIA" bash -c 'rm -rf "$HOME/.cache/ad/there/$1"' _ "$run" </dev/null >/dev/null 2>&1 &   # only now that it is all here
+    [ $rc != 255 ] || [ "$own_rc" = 255 ] || echo "ad: there: $([ -n "$stopped" ] && echo "stopped" || echo "the connection to $VIA was lost"); the script put back what it could and ended with $own_rc" >&2
+    [ -z "$kept" ] || echo "ad: there: replaced here, the earlier one kept as:$kept" >&2
+    echo "ad: ran on $VIA; $n files back" >&2
+  elif [ $rc = 125 ]; then rm -rf "$there_d"; die "there: $([ -n "$stopped" ] && echo "stopped before it began" || echo "could not set up") on $VIA"
+  else
+    echo "ad: there: what it wrote did not come back; if it ran, it stays on $VIA for a day, in ~/.cache/ad/there/$run/fs" >&2; [ $rc != 0 ] || rc=1
+  fi
+  rm -rf "$there_d"; return $rc
+}
 
 # Install an APK on a Tailscale target through R2 (bin/xfer) instead of pushing it over adb: the
 # tailnet relays the phone (11-33 KB/s seen), while both ends reach R2 at their own speed. Upload
@@ -940,6 +1074,17 @@ resolve_xy() {
   echo "$xy"
 }
 
+# Many single calls over the relay: say once in ten minutes that a script would be quicker.
+if [ -n "$VIA" ] && [ "$cmd" != there ] && via_r2; then
+  far="$LEASES/.far.$OWNER"; now="$(date +%s)"; read -r since count 2>/dev/null <"$far" || { since=$now; count=0; }
+  if [ $((now - since)) -gt 120 ]; then since=$now; count=0; fi
+  count=$((count + 1)); mkdir -p "$LEASES"
+  if [ $count = 15 ]; then
+    echo "ad: that was call 15 to $TARGET in $((now - since)) s, each one over a slow relay. A script of them runs on its host with 'ad -s $TARGET there SCRIPT' (or - for stdin), and what it writes comes back" >&2
+    since=$((now + 480))
+  fi
+  echo "$since $count" >"$far"
+fi
 case "$cmd" in
   # --- devices -----------------------------------------------------------------
   devices) # connected devices, then named targets that are not connected
@@ -1204,6 +1349,9 @@ case "$cmd" in
   pair)    # ad pair OLDDIR NEWDIR   (pictures of the same names: how much differs and where; NEWDIR/pair.png has both; no device)
     [ $# -eq 2 ] && [ -d "$1" ] && [ -d "$2" ] || die "usage: ad pair OLDDIR NEWDIR"; python3 "$HERE/pictures.py" pair "$@" ;;
 
+  there)   # ad -s NAME there [--with PATH]... SCRIPT|- [ARG...]   (runs a script of ad calls on the device's own host when only the relay reaches it, here otherwise)
+    there "$@" ;;
+
   # --- apps --------------------------------------------------------------------------
   install) # ad install app.apk [--fresh]   (--fresh uninstalls first so the first-run flow shows)
     # A Tailscale target installs through R2 (drop_install, its drop= field); emulators, USB devices
@@ -1215,10 +1363,14 @@ case "$cmd" in
     alias="$(target_field "$TARGET" drop)"
     if [ -n "$alias" ]; then
       drop_install "$apk" "$alias" "$(target_field "$TARGET" drop_pkg)" "$fresh"
-    elif [ -n "${TARGET:-}" ] && [ -z "$VIA" ] && (target_addr "$TARGET") >/dev/null 2>&1; then
+    elif [ -n "${TARGET:-}" ] && [ -z "$VIA" ] && [ "${AD_THERE:-}" != there ] && (target_addr "$TARGET") >/dev/null 2>&1; then
       die "install: $TARGET is reached over Tailscale, which relays it: add drop=SSH_ALIAS (its Termux) to its line in $TARGETS so the APK goes through R2"
     else
-      if [ -n "$fresh" ]; then pkg="$(pkg_of_apk "$apk" 2>/dev/null || true)"; [ -n "$pkg" ] && sh_ pm uninstall "$pkg" >/dev/null 2>&1 || true; fi
+      if [ -n "$fresh" ]; then
+        pkg="$(pkg_of_apk "$apk" 2>/dev/null || true)"
+        [ -n "$pkg" ] || die "install --fresh: cannot tell which app $apk is (no aapt2 in ~/Android/Sdk/build-tools?), so nothing was removed or installed"
+        sh_ pm uninstall "$pkg" >/dev/null 2>&1 || true
+      fi
       a install -r --no-incremental "$apk"
     fi ;;
   open)    sh_ am start -W -a android.intent.action.VIEW -d "$1" | grep -E 'Status|Activity|Error' ;;  # deep link
