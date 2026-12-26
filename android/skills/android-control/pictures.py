@@ -5,6 +5,7 @@
   pictures.py pair OLD NEW            two folders with pictures of the same names"""
 import glob
 import os
+import re
 import sys
 
 from PIL import Image, ImageChops, ImageDraw
@@ -59,7 +60,8 @@ def sheet(target, names):
     save([named([shrunk(Image.open(f), 620, 480)], os.path.basename(f)[:-4]) for f in files], target)
 
 
-STEP, CELL = 4, 40              # px of the picture: one step of the comparison, and what counts as near
+STEP, CELL, FAINT = 4, 40, 4    # px of the picture: one step of the comparison, and what counts as near; levels of 255
+OWN = re.compile(r"(pair|sheet)(-\d+)?\.png")        # what this file writes
 
 
 def differs(a, b):
@@ -70,8 +72,9 @@ def differs(a, b):
     w, h = a.size
     a, b = [i.convert("RGB").resize((w // STEP, h // STEP), Image.BOX) for i in (a, b)]
     r, g, bl = ImageChops.difference(a, b).split()
-    m = ImageChops.lighter(ImageChops.lighter(r, g), bl).point(lambda v: 255 if v > 16 else 0)
-    strip = (0, 0, m.width, round(0.06 * max(m.size)))
+    m = ImageChops.lighter(ImageChops.lighter(r, g), bl).point(lambda v: 255 if v > FAINT else 0)
+    # Around the camera it is 136 px of 2400; on its side 63 to 74, and the app's own bar starts right below.
+    strip = (0, 0, m.width, round((0.06 if h > w else 0.03) * max(m.size)))
     bar = m.crop(strip).getbbox() is not None
     m.paste(0, strip)
     n = CELL // STEP
@@ -96,29 +99,33 @@ def differs(a, b):
 def pair(old, new):
     """A figure and where, not a verdict: a clock, the weather and a battery level differ by themselves."""
     names = lambda d: {os.path.basename(f) for f in glob.glob(glob.escape(d) + "/*.png")
-                       if not os.path.basename(f).startswith(("pair", "sheet"))}
+                       if not OWN.fullmatch(os.path.basename(f))}
     a, b = names(old), names(new)
     for n in sorted(a ^ b):
         print(f"only in {'old' if n in a else 'new'}: {n[:-4]}")
     if not a & b:
         sys.exit("ad: pair: no picture is in both folders")
-    same, bar, cells = 0, [], []
+    same, bar, faint, cells = 0, [], [], []
     for n in sorted(a & b):
         x, y = Image.open(f"{old}/{n}"), Image.open(f"{new}/{n}")
+        if x.size == y.size and not ImageChops.difference(x.convert("RGB"), y.convert("RGB")).getbbox():
+            same += 1
+            continue
         share, boxes, strip = differs(x, y)
         if not boxes:
-            same += not strip
-            bar += [n[:-4]] * strip
+            (bar if strip else faint).append(n[:-4])
             continue
-        more = f"; {len(boxes) - 5} smaller places" if len(boxes) > 5 else ""
+        more = (f"; {len(boxes) - 5} smaller places" if len(boxes) > 5 else "") + "; and the status bar" * strip
         print(f"{share:6.2f}%  {n[:-4]}  " + "; ".join("%d,%d to %d,%d" % b for b in boxes[:5]) + more)
         y = y.convert("RGB")
         for x0, y0, x1, y1 in boxes:    # around the place, not over its edge
             ImageDraw.Draw(y).rectangle((x0 - 8, y0 - 8, x1 + 8, y1 + 8), outline="red", width=5)
         cells.append(named([shrunk(x, 900, 760), shrunk(y, 900, 760)], f"{n[:-4]}   old | new, what differs in red"))
-    print(f"{same} of {len(a & b)} pictures are the same" + (f"; only the status bar's strip differs in: {' '.join(bar)}" if bar else ""))
+    print(f"{same} of {len(a & b)} pictures are the same" + (f"; only the status bar's strip differs in: {' '.join(bar)}" if bar else "")
+          + (f"; too faint or small to box, look yourself: {' '.join(faint)}" if faint else ""))
     for f in glob.glob(glob.escape(new) + "/pair*.png"):
-        os.remove(f)
+        if OWN.fullmatch(os.path.basename(f)):
+            os.remove(f)
     if cells:
         save(cells, new + "/pair.png")
 

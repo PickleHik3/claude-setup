@@ -920,7 +920,7 @@ still() { # <seconds>
     while :; do
       was=\"\$p\"; old=\"\$c\"; p=\"\$(look)\"; p=\"\${p#front=}\"; c=
       [ -z \"\$p\" ] || c=\"\$(dumpsys gfxinfo \$p | sed -n 's/^Total frames rendered: //p' | head -n 1)\"
-      if [ -n \"\$c\" ] && [ -n \"\$old\" ] && [ \"\$p\" = \"\$was\" ] && [ \$((c - old)) -le 1 ]; then quiet=\$((quiet + 1)); else quiet=0; fi
+      if [ -n \"\$c\" ] && [ -n \"\$old\" ] && [ \"\$p\" = \"\$was\" ] && [ \$((c - old)) -ge 0 ] && [ \$((c - old)) -le 1 ]; then quiet=\$((quiet + 1)); else quiet=0; fi
       [ \$quiet -lt 2 ] || { echo still; exit 0; }
       [ \$(date +%s) -lt \$end ] || break
       sleep 0.4
