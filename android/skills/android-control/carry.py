@@ -7,17 +7,24 @@ The tar holds fs/<path>, every file under the path it has here, so a script keep
 the command, each argument that is a file, each --with, and the files those scripts name, as far as
 the names can be read (NAME=value lines, `cd`, the environment). A folder goes along empty, as a place
 to write; only --with sends what is in it. Of $OUT the small text files go too, as a script may add to
-them, and the rest as empty files, so that what it clears there is cleared here. Beside them: ad itself
+them, and what a script compares; for each other file there goes a token, a small file with its number, so
+that what a script clears, moves, copies or writes over there can be done here. Beside them: ad itself
 with its built helpers, a targets file in which TARGET is a plain adb serial, and the environment the
 scripts use.
 Prints the files too big for the tar, one a line; OUT.tgz.sent names what went whole; notes go to stderr.
+
+On the host, around the run in RUNDIR:
+    carry.py start RUNDIR       notes what is there
+    carry.py back RUNDIR        list: what is new or changed; and moved, gone: what became of the tokens
 """
 import glob
 import hashlib
 import io
+import json
 import os
 import re
 import shlex
+import stat
 import sys
 import tarfile
 
@@ -27,6 +34,8 @@ HOME = os.path.expanduser("~")
 STATE = "/tmp/ad-there"   # ad's own files over there; never brought back
 KEEP = {"PATH", "HOME", "USER", "LOGNAME", "SHELL", "PWD", "OLDPWD", "TERM", "TMPDIR", "SHLVL", "_", "LANG", "DISPLAY"}
 SECRET = re.compile(r"TOKEN|SECRET|PASSW|PASSPHRASE|CREDENTIAL|APIKEY|(^|_)(PASS|AUTH|PAT|KEYS?|COOKIES?)(_|$)", re.I)
+READS = re.compile(r"(^|[\s;&(])(cmp|diff|compare) ")
+TOKEN = "ad-there: earlier file %d\n"      # pictures.py knows it too
 TEXT = re.compile(r"\.(txt|tsv|csv|jsonl?|log|md)$")
 ALWAYS = ("SLOT", "OUT", "PKG", "APK", "AD_RUNAS_PRELUDE", "AD_READER", "AD_RUN")
 SCRIPT = re.compile(r"\.(sh|bash|py|awk|sed|g)$")
@@ -149,6 +158,8 @@ class Load:
                     full = os.path.normpath(os.path.join(b, word))
                     found = sorted(glob.glob(full))[:60] if "*" in full else [full] if os.path.exists(full) else []
                     for f in found:
+                        if self.out and f.startswith(self.out + "/") and READS.search(line) and os.path.isfile(f):
+                            self.add(f, True, seen)
                         self.add(f, False, seen)
                     if found:
                         break
@@ -209,12 +220,13 @@ def main():
             folder(path)
         for path in load.files:
             tar.add(path, "fs" + path, recursive=False)
-        for path in earlier:
+        for number, path in enumerate(earlier):
             if path not in load.files and path not in load.big:
-                text(path, b"")
+                text(path, (TOKEN % number).encode())
         text(STATE + "/out", "".join(n + "\n" for n in earlier).encode())
         text(STATE + "/targets", f"{target} {serial}\n".encode())
         text(STATE + "/env", ("\n".join(env) + "\n").encode())
+        tar.add(__file__, f"fs{STATE}/carry.py")
         for name in sorted(os.listdir(real)):
             if name == "ad" or name.endswith((".py", ".java")) and os.path.isfile(os.path.join(real, name)):
                 tar.add(os.path.join(real, name), f"fs{real}/{name}", recursive=False)
@@ -235,4 +247,47 @@ def main():
     print("\n".join(load.big))
 
 
-main()
+def there(root):
+    """Each file of the run's home, but for ad's own and what tools leave behind."""
+    for top, dirs, names in os.walk(root + "/fs"):
+        at = top[len(root) + 3:]
+        dirs[:] = [d for d in dirs if at + "/" + d != STATE and d not in ("__pycache__", ".android") and not (d == "ad" and at.endswith("/.cache"))]
+        for n in names + [d for d in dirs if os.path.islink(os.path.join(top, d))]:
+            yield f"{at}/{n}", os.path.join(top, n)
+
+
+def start(root):
+    with open(root + "/before", "w") as f:
+        json.dump({path: os.lstat(full).st_ino for path, full in there(root)}, f)
+    open(root + "/start", "w").close()
+
+
+def back(root):
+    state = root + "/fs" + STATE
+    before = json.load(open(root + "/before"))
+    since = os.stat(root + "/start").st_mtime_ns
+    earlier = open(state + "/out").read().splitlines()
+    new, moved = [], []
+    for path, full in there(root):
+        st = os.lstat(full)
+        if st.st_size < 50 and stat.S_ISREG(st.st_mode):
+            token = re.fullmatch(TOKEN.replace("%d", r"(\d+)").encode(), open(full, "rb").read())
+            if token:
+                was = earlier[int(token[1])]
+                moved += [was, path] if was != path else []
+                continue
+        # Renaming changes a file's ctime; renaming its folder changes neither, only which file is at that path.
+        if st.st_ctime_ns > since or before.get(path) != st.st_ino:
+            new.append("." + path)
+    with open(state + "/moved", "w") as f:
+        f.write("".join(m + "\n" for m in moved))
+    with open(state + "/gone", "w") as f:
+        f.write("".join(p + "\n" for p in earlier if not os.path.lexists(root + "/fs" + p)))
+    with open(root + "/list", "wb") as f:
+        f.write(b"".join(os.fsencode(n) + b"\0" for n in new))
+
+
+if len(sys.argv) == 3 and sys.argv[1] in ("start", "back"):
+    {"start": start, "back": back}[sys.argv[1]](sys.argv[2])
+else:
+    main()

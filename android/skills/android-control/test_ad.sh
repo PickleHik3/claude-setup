@@ -335,9 +335,9 @@ check "a big file goes once" '"$AD" -s remote there "$T/work/run.sh" >/dev/null 
 check "the next build goes as the difference" 'cp "$T/work/build.apk" "$T/keep"; printf changed | dd of="$T/work/build.apk" bs=1 seek=1500000 conv=notrunc 2>/dev/null; "$AD" -s remote there "$T/work/run.sh" >/dev/null 2>&1; grep -q "rsync --server" "$T/calls" && ! grep -q "xfer put" "$T/calls" && grep -q "$(md5sum <"$T/work/build.apk")" "$OUT/new.txt"'
 check "a script that is stopped gets to put things back, and that comes home" \
   '"$AD" -s remote there "$T/work/long.sh" >"$T/said" 2>/dev/null & p=$!; for i in $(seq 50); do grep -q going "$T/said" && break; sleep 0.2; done; kill -TERM $p; wait $p; [ $? = 9 ] && [ "$(cat "$OUT/end.txt")" = "put back" ]'
-mkdir "$T/slow"; printf '#!/bin/bash\n[ "$1" != start-server ] || sleep 2\nPATH=${PATH#*:} exec adb "$@"\n' >"$T/slow/adb"; chmod +x "$T/slow/adb"
+mkdir "$T/slow"; printf '#!/bin/bash\n[ "$1" != start-server ] || sleep 5\nPATH=${PATH#*:} exec adb "$@"\n' >"$T/slow/adb"; chmod +x "$T/slow/adb"
 check "one stopped before it began never runs on" \
-  'rm -f "$OUT/end.txt"; s=$SECONDS; PATH="$T/slow:$PATH" timeout 1.5 "$AD" -s remote there "$T/work/long.sh" >/dev/null 2>&1; [ $((SECONDS-s)) -lt 12 ] && ! pgrep -f "$T/[w]ork/long.sh" >/dev/null'
+  'rm -f "$OUT/end.txt"; s=$SECONDS; PATH="$T/slow:$PATH" timeout 1.5 "$AD" -s remote there "$T/work/long.sh" >/dev/null 2>&1; [ $((SECONDS-s)) -lt 15 ] && ! pgrep -f "$T/[w]ork/long.sh" >/dev/null'
 check "one whose starter is killed outright puts things back too, and nothing goes on renewing the lease" \
   'rm -f "$OUT/end.txt"; "$AD" -s remote there "$T/work/long.sh" >"$T/said" 2>/dev/null & p=$!; for i in $(seq 50); do grep -q going "$T/said" && break; sleep 0.2; done; kill -KILL $p; for i in $(seq 25); do cat "$T"/farhome/.cache/ad/there/run-*/fs"$OUT"/end.txt 2>/dev/null && break; sleep 0.2; done | grep -q "put back" && sleep 5.5 && ! pgrep -f "[a]d -s remote there $T/work" >/dev/null'
 cat >"$T/work/more.sh" <<EOS
@@ -348,6 +348,13 @@ mkdir "$T/work/folder"; echo k >"$T/work/folder/key.txt"
 check "what it adds to a file is added, what it clears is cleared, a folder goes empty, a secret stays" \
   'echo one >"$OUT/list.tsv"; echo p >"$OUT/f9.png"; echo p >"$OUT/f1.png"; GH_PAT=hush "$AD" -s remote there "$T/work/more.sh" "$T/work/folder" 0 >"$T/said" 2>"$T/err"
    [ "$(paste -sd" " "$OUT/list.tsv")" = "one two" ] && [ ! -e "$OUT/f9.png" ] && [ "$(cat "$OUT/f1.png")" = p ] && [ "$(paste -sd" " "$T/said")" = "0 []" ] && grep -q "not sent: $T/work/folder/ " "$T/err" && grep -q "variable GH_PAT" "$T/err" && ! pgrep -f "[s]leep 77.$$" >/dev/null'
+cat >"$T/work/move.sh" <<EOS
+cd "\$OUT"; mv a.png b.png; cp c.png d.png; rm -rf was; mv now was; echo new >e.png; "\$AD" sheet s.png "\$OUT/pics" >/dev/null || echo no sheet
+EOS
+check "earlier pictures it moves, copies or writes over end up here as they would have" \
+  'cd "$OUT"; mkdir now was pics; for n in a b c e now/x was/x; do echo "$n" >$n.png; done; echo t >now/n.txt; echo u >was/n.txt; echo p >pics/p.png; cd - >/dev/null
+   "$AD" -s remote there "$T/work/move.sh" >"$T/said" 2>&1; cd "$OUT"; r="$(cat b.png c.png d.png was/x.png was/n.txt e.png | paste -sd" ") $(ls -d a.png now 2>/dev/null) $(find . -empty -o -type l; grep -l ad-there: -r .)"; cd - >/dev/null
+   [ "$r" = "a c c now/x t new  " ] && grep -q "no pictures there" "$T/said"'
 check "its own 125 and 255 are its own, and what it wrote comes back" \
   'for c in 125 255; do rm -f "$OUT/list.tsv"; "$AD" -s remote there "$T/work/more.sh" "" $c >/dev/null 2>"$T/err"; [ $? = $c ] && [ "$(cat "$OUT/list.tsv")" = two ] && ! grep -q "lost\|set up" "$T/err" || break; done; [ $c = 255 ] && [ -s "$OUT/list.tsv" ]'
 check "a trap that prints puts things back when nobody listens any more" \
