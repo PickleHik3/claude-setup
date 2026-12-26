@@ -50,7 +50,8 @@ connect_target() {
 # Remote targets: a line with via=SSH_ALIAS runs adb ON that ssh host (HOST:PORT is the serial as
 # seen from there; it is never resolved here). adb=PATH names the remote adb (default `adb`). With
 # start=SCRIPT and stop=SCRIPT (paths relative to the remote home, run with `bash`) the line is a
-# remote emulator slot: leased, started and stopped like emu/emu2, and taken first by --any.
+# remote emulator slot: leased, started and stopped like emu/emu2, and taken first by --any. any=no
+# keeps it out of --any: only a lease that names it gets it.
 # wake=COMMAND names a local command whose `wake` wakes a host that sleeps; ad only suggests it.
 # One ssh connection per host is reused (ControlMaster), so a call costs about 0.4 s (the remote
 # login shell and adb start up each time), not the seconds of a fresh ssh login.
@@ -305,7 +306,7 @@ lease_try_any() { # <minutes> <purpose> [remote slot ...]: lease the first free 
   done
   return 1
 }
-rcandidates() { local k; for k in $(rslots); do lease_live "$k" && continue; rdevices "$k" >/dev/null 2>&1 && echo "$k"; done; return 0; }   # free, reachable remote slots
+rcandidates() { local k; for k in $(rslots); do [ "$(target_field "$k" any)" = no ] && continue; lease_live "$k" && continue; rdevices "$k" >/dev/null 2>&1 && echo "$k"; done; return 0; }   # free, reachable remote slots --any may take
 lease_locked() { mkdir -p "$LEASES"; ( flock -w 10 9 || die "lease lock busy"; "$@" ) 9>"$LEASES/.lock"; }
 # A remote stop is slow, so the stopper holds the slot with a short reservation (its own owner and a
 # unique token) and renews it every 60 s until the stop script exits; the lease file is deleted only
@@ -1450,7 +1451,7 @@ case "$cmd" in
     echo "  word [free|busy \"the user's words\"]: what the user last said about their phone, for every session until they say otherwise"
     echo "  a target with front=PKG in $TARGETS takes input and screenshots only while that app is in front; AD_ANYWHERE=1 for one command"
     echo "  emulator pool: -s emu (writable) and emu2 (read-only, reset on stop); 2 slots, no more"
-    echo "  lease acquire --any [--for MIN] [--wait] \"purpose\": lease the first free emulator slot (remote emulator targets first)"
+    echo "  lease acquire --any [--for MIN] [--wait] \"purpose\": lease the first free emulator slot (remote emulator targets first, never one marked any=no)"
     echo "  remote targets: a via=SSH_ALIAS line runs adb on that host; with start=/stop= it is a remote emulator slot (see targets.example)"
     echo "  large files to and from a target reached over Tailscale go through R2 by themselves (install, shot, record, logcat, adb pull|push)"
     echo "  Docs: $HERE/SKILL.md" ;;

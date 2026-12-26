@@ -24,6 +24,7 @@ tablet   <tailscale-host-or-ip>:5555 drop=tablet-termux
 #                   record, logcat): set it when only the Tailscale relay reaches the host. The host needs curl, not xfer or R2 keys.
 #                   `ad there` then runs whole scripts on it, and needs bwrap (bubblewrap), Python with Pillow, and
 #                   rsync there; add ImageMagick and ffmpeg for films and close-ups
+#   any=no          `lease acquire --any` never takes it; a lease that names it does
 #   wake=COMMAND    a command on this machine; `COMMAND wake` wakes the host when it sleeps. ad never
 #                   runs it, only says so when the host does not answer
 # The scripts live in that host's home and are run with bash; in them and in adb=, `~/` means that home.

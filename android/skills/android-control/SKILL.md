@@ -37,7 +37,8 @@ open. TARGET is one of:
   hours; then ask the user, and add `--force` only on their word. `--any` skips a sleeping host.
 - An exact serial, or a unique piece of the model name.
 
-For any emulator, `$A lease acquire --any "purpose"` takes a free slot, a remote one first. The slots
+For any emulator, `$A lease acquire --any "purpose"` takes a free slot, a remote one first. A slot whose
+targets line says `any=no` (omen) is left out: lease it by name, only when the user allows it. The slots
 that exist are all there are: when every one is leased, add `--wait`; never create another emulator.
 Never start Waydroid on this host: next to the emulator it panicked the kernel twice.
 
