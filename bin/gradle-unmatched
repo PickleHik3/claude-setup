@@ -109,4 +109,5 @@ def main():
             print(task, pattern, sep="\t")
 
 
-main()
+if __name__ == "__main__":
+    main()
