@@ -1,6 +1,6 @@
 ---
 name: android-control
-description: Drives an Android device (a phone or tablet over Tailscale, the emulator pool, any adb device) like a user, through `ad`: fast adb steps (tap, type, wait, look, user conditions, logs), emulator boot, auto-connect by name, and goal-level checks handed to the `device-checker` subagent. Use when the user asks to run, test or drive an Android app or device, install an APK or a build on a device, move a recording, log or other file to or from one, reproduce an Android bug, check or review an app's UI, verify a UI change before they look at it (clipped pills, rough edges, polish), or take an Android screenshot or recording. Don't use for questions about adb or Android development that don't touch a device.
+description: "Drives an Android device (a phone or tablet over Tailscale, the emulator pool, any adb device) like a user, through `ad`: fast adb steps (tap, type, wait, look, user conditions, logs), emulator boot, auto-connect by name, and goal-level checks handed to the `device-checker` subagent. Use when the user asks to run, test or drive an Android app or device, install an APK or a build on a device, move a recording, log or other file to or from one, reproduce an Android bug, check or review an app's UI, verify a UI change before they look at it (clipped pills, rough edges, polish), or take an Android screenshot or recording. Don't use for questions about adb or Android development that don't touch a device."
 ---
 
 # android-control
@@ -38,7 +38,7 @@ open. TARGET is one of:
 - An exact serial, or a unique piece of the model name.
 
 For any emulator, `$A lease acquire --any "purpose"` takes a free slot, a remote one first. A slot whose
-targets line says `any=no` (omen) is left out: lease it by name, only when the user allows it. The slots
+targets line says `any=no` is left out: lease it by name, only when the user allows it. The slots
 that exist are all there are: when every one is leased, add `--wait`; never create another emulator.
 Never start Waydroid on this host: next to the emulator it panicked the kernel twice.
 
