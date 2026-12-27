@@ -260,5 +260,23 @@ check "a build that was stopped is no failure" '[ -z "$(hook s-1)" ]'
 (unset CLAUDE_CODE_SESSION_ID; FAKE_RC=1 "$GS" byhand); check "nor is one run by hand noted" '[ -z "$(ls "$T/state/failed")" ]'
 check "the hook is quiet on input it cannot read" '[ -z "$(echo nonsense | "$HOOK")" ] && echo nonsense | "$HOOK"'
 
+# The test classes that are red in this checkout.
+git init -q "$T/proj"
+red() { sort "$(git rev-parse --absolute-git-dir)/gradle-slot.red" 2>/dev/null | tr '\n' ' '; }
+verdict() { # <class> <failures>
+  printf '<testsuite name="%s" tests="1" skipped="0" failures="%s" errors="0">\n  <testcase name="t" classname="%s"/>\n</testsuite>\n' "$1" "$2" "$1" > "$R/TEST-$1.xml"
+}
+rm -f "$R"/*.xml "$(git rev-parse --absolute-git-dir)/gradle-slot.red"
+FAKE_RC=1 "$GS" :app:assembleDebug; check "a build without tests makes nothing red" '[ -z "$(red)" ]'
+FAKE_RC=1 slot --tests a.b.OneTest; check "tests that did not compile are red as the build" '[ "$(red)" = "build " ]'
+verdict a.b.OneTest 2; verdict a.b.RowTest 0; touch -d '+5 seconds' "$R"/*.xml
+FAKE_RC=1 slot --tests 'a.b.*'; check "the classes that failed are red" '[ "$(red)" = "a.b.OneTest " ]'
+"$GS" :app:assembleDebug; check "a build that passed does not clear them" '[ "$(red)" = "a.b.OneTest " ]'
+rm "$R/TEST-a.b.OneTest.xml"
+slot --tests a.b.RowTest; check "nor do other tests that passed" '[ "$(red)" = "a.b.OneTest " ]'
+FAKE_RC=143 slot --tests a.b.RowTest; check "nor a run that was stopped" '[ "$(red)" = "a.b.OneTest " ]'
+verdict a.b.OneTest 0; slot --tests a.b.OneTest
+check "passing themselves does" '[ -z "$(red)" ] && [ ! -e "$(git rev-parse --absolute-git-dir)/gradle-slot.red" ]'
+
 [ $fail = 0 ] && echo "all passed"
 exit $fail

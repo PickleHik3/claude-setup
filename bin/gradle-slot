@@ -347,6 +347,8 @@ done
 if [ "$rc" = 0 ] && [ -n "$HEAD0" ] && [ "$(clean_head)" = "$HEAD0" ]; then
   for t in $APKS; do "$STORE" save --type "$t" --commit "$HEAD0" </dev/null >/dev/null 2>&1; done
 fi
+# Which test classes are red in this checkout, for hooks/review-order-gate.py.
+[ "$RUN" = 0 ] && [ -n "$own" ] && "$(dirname "$(readlink -f "$0")")/gradle-red" "$own/gradle-slot.red" "$d" "$GOT" "$rc" "${CMD[@]:1}" 2>/dev/null
 UNMATCHED=""
 if [ "$rc" = 0 ] && [ "$RUN" = 0 ]; then
   UNMATCHED="$("$(dirname "$(readlink -f "$0")")/gradle-unmatched" "$d" "${CMD[@]:1}" 2>/dev/null)"

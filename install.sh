@@ -77,6 +77,7 @@ for old in "$HOME/.config/fish/conf.d/50-terminal-browser.fish" "$UNITS/herdr-tb
   fi
 done
 link hooks/review-gate.py "$CLAUDE/hooks/review-gate.py"
+link hooks/review-order-gate.py "$CLAUDE/hooks/review-order-gate.py"
 link systemd/agent-tidy.service "$UNITS/agent-tidy.service"
 link systemd/agent-tidy.timer "$UNITS/agent-tidy.timer"
 # The browser for agents (skills/agent-browser) and the dashboard the user watches it on.
@@ -122,6 +123,12 @@ if not any("review-gate.py" in h.get("command", "") for entry in pre for h in en
     pre.append({"matcher": "^Bash$",
                 "hooks": [{"type": "command",
                            "command": 'python3 "%s/hooks/review-gate.py"' % config_dir,
+                           "timeout": 10}]})
+# A code review waits until the tests of its worktree have passed (hooks/review-order-gate.py). Fails open.
+if not any("review-order-gate.py" in h.get("command", "") for entry in pre for h in entry.get("hooks", [])):
+    pre.append({"matcher": "^(Agent|Task)$",
+                "hooks": [{"type": "command",
+                           "command": 'python3 "%s/hooks/review-order-gate.py"' % config_dir,
                            "timeout": 10}]})
 # Raw adb to a device another session holds the `ad` lease on is denied (hooks/device-lease-gate.py).
 # Fails open. With the Android module only.

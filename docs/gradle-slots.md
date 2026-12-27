@@ -34,6 +34,10 @@ termux-launcher's own `scripts/full-suite.sh`, which comes before gradle-slot.
   of what came last, and that is what a background command reports. So a failed build leaves a line in
   `failed/<session>` beside the job log, and `hooks/gradle-failures.sh` shows it once, at the session's next prompt (the
   one that says a background command ended included). Builds stopped on purpose (130, 143) are left out.
+- **A review that starts too early.** On 27 December 2026 a branch went to review while its tests ran: the one
+  serious finding was four tests that run was about to fail, and it took a second round. `bin/gradle-red`
+  keeps the classes that failed in `gradle-slot.red` in the checkout's git directory, each until it has passed itself,
+  and `hooks/review-order-gate.py` denies the review while there is one, or while a test run goes on.
 
 ## Why each slot has its own daemon
 

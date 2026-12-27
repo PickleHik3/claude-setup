@@ -1,0 +1,71 @@
+#!/usr/bin/env python3
+"""gradle-red FILE ROOT START STATUS ARG...: keep in FILE the test classes that are red in a checkout.
+
+gradle-slot runs this after each build; ARG... is the gradlew call, START its start (epoch seconds), STATUS
+its exit status. A test run adds the classes that failed in it and takes out those that passed, so a class
+stays red until it has passed itself: another run that passed says nothing about it. A test run that ended
+without any result (it did not compile) leaves the line "build", which the next run with results takes out.
+Other builds, and runs stopped on purpose, change nothing. No red class, no FILE. hooks/review-order-gate.py reads it.
+"""
+import os
+import re
+import sys
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+
+sys.dont_write_bytecode = True
+loader = SourceFileLoader("unmatched", os.path.join(os.path.dirname(os.path.realpath(__file__)), "gradle-unmatched"))
+unmatched = module_from_spec(spec_from_loader("unmatched", loader))
+loader.exec_module(unmatched)
+TEST_TASK = re.compile(r"test([A-Za-z0-9_]*UnitTest)?")
+SUITE = re.compile(rb"<testsuite\b[^>]*>")
+BAD = re.compile(rb'\b(?:failures|errors)="[1-9]')
+
+
+def tasks(args):
+    out, i = [], 0
+    while i < len(args):
+        if args[i] == "--tests" or args[i] in unmatched.TAKES_VALUE:
+            i += 1
+        elif not args[i].startswith("-") and TEST_TASK.fullmatch(args[i].split(":")[-1]):
+            out.append(args[i])
+        i += 1
+    return out
+
+
+def main():
+    keep, root, start, status, args = sys.argv[1], sys.argv[2], float(sys.argv[3]), int(sys.argv[4]), sys.argv[5:]
+    ran = tasks(args)
+    filters = [f for _, f in unmatched.asked(args)[0]]
+    if not ran or status in (130, 143) or "-m" in args or "--dry-run" in args:
+        return
+    if filters and all(f == unmatched.NOTHING for f in filters):
+        return
+    red = set()
+    if os.path.exists(keep):
+        with open(keep) as f:
+            red = set(f.read().split())
+    seen = False
+    for task in ran:
+        for path in unmatched.result_files(root, task):
+            # A run that was up to date leaves the files of the run before: still true.
+            if status != 0 and os.path.getmtime(path) < start:
+                continue
+            seen = True
+            cls = os.path.basename(path)[len("TEST-"):-len(".xml")]
+            with open(path, "rb") as f:
+                head = SUITE.search(f.read(4096))
+            (red.add if head and BAD.search(head.group()) else red.discard)(cls)
+    if seen or status == 0:
+        red.discard("build")
+    else:
+        red.add("build")
+    if red:
+        with open(keep, "w") as f:
+            f.write("\n".join(sorted(red)) + "\n")
+    elif os.path.exists(keep):
+        os.remove(keep)
+
+
+if __name__ == "__main__":
+    main()
