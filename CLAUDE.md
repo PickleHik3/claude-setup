@@ -11,6 +11,11 @@
 - An owed device check is written down only when I say yes to it in chat. Propose one only when
   it is high value and high importance; the rest are recorded nowhere (termux-launcher:
   `docs/agents/testing.md`, "Owed checks").
+- An answer needs the same proof as a change. When the user says something is hard, slow, odd or
+  broken, also as "how do I improve X", reproduce it on the running thing first; code, comments and
+  docs only tell you where to look. Every cause, number and "yes" in a reply is one you observed (a
+  run or a measurement; for a published fact, its page opened) or says "not checked" in its own
+  sentence, and advice rests only on observed ones.
 - For a visual change, look at the result yourself before calling it done.
 - For a web page, use `agent-browser` (its skill); the user watches or signs in on the dashboard
   link `ab-dashboard` prints.
