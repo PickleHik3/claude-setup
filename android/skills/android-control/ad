@@ -130,8 +130,9 @@ rslot_stop() { RTIMEOUT=180 rcmd "$1" bash "$(rpath "$(target_field "$1" stop)")
 
 # Local emulator slots. `emu` is AVD tl16 (writable, keeps installs and settings between boots).
 # emu2 is a -read-only copy of AVD tl16b, so it can run beside emu; it loses installs
-# and settings when stopped. A slot stays up EMU_KEEP after its lease ends (`emu reap`). Each runs as a user service; the pool ones are one template unit.
+# and settings when stopped. emu2 stays up EMU_KEEP after its lease ends (`emu reap`). Each runs as a user service; the pool ones are one template unit.
 SLOTS="emu emu2"
+STAYS_UP=emu                 # never stopped for being idle: each start is a cold boot, and it writes little at rest
 MEMINFO="${AD_MEMINFO:-/proc/meminfo}"
 MIN_FREE_GIB=8               # refuse a start when less than this much memory is available
 BOOT_GAP=20                  # seconds between two emulator launches (read-only copies crash if closer)
@@ -152,7 +153,7 @@ ensure_emu() { # <slot>
   serial="$(slot_field "$slot" serial)"; unit="$(slot_field "$slot" unit)"
   systemctl --user cat "$unit" >/dev/null 2>&1 || die "no $unit user service on this machine"
   if ! slot_up "$slot"; then
-    echo "ad: starting $slot (emu resumes from its snapshot in about 15 s; a cold boot takes about 80 s)" >&2
+    echo "ad: starting $slot (a cold boot, about 80 s)" >&2
     watch=20
     # One launch at a time across every session, and none within BOOT_GAP s of the last one
     # (its time is kept in .boot.last, so only a second launch waits out the gap).
@@ -166,14 +167,11 @@ ensure_emu() { # <slot>
       for i in $(seq 1 120); do slot_up "$slot" && break; sleep 1; done
       exit 0
     ) 8>"$LEASES/.boot"
-    # Booted the moment adb sees it = resumed from a snapshot: no cold-boot ANR to wait for.
-    [ "$(adb -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] && watch=3
   fi
   for i in $(seq 1 180); do
     if [ "$(adb -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
       # A CPU-rendered cold boot often raises "System UI isn't responding"; answer Wait.
-      # A slot that was already up is past that and is handed over at once; one resumed from a
-      # snapshot is watched for 3 s only.
+      # A slot that was already up is past that and is handed over at once.
       for i in $(seq 1 $watch); do
         if adb -s "$serial" shell dumpsys window 2>/dev/null | grep -q 'mCurrentFocus=.*Application Not Responding'; then
           S="$serial" ui_dump --find aerr_wait --xy >/dev/null 2>&1 \
@@ -314,8 +312,9 @@ lease_locked() { mkdir -p "$LEASES"; ( flock -w 10 9 || die "lease lock busy"; "
 lease_ended() { local exp; exp="$(lease_get "$1" expires)"; [ -n "$exp" ] && [ $(( $(date +%s) - exp )) -ge "$EMU_KEEP" ]; }   # <key>
 reap_due() { [ -f "$(lease_file "$1")" ] && ! lease_live "$1" && [ "$(lease_get "$1" started_emu)" = 1 ] && lease_ended "$1"; }
 # A local slot is due when it is up with no live lease and its last lease ended EMU_KEEP ago; one
-# started by hand, with no lease on record, when it has been up that long.
+# started by hand, with no lease on record, when it has been up that long. STAYS_UP never is.
 local_due() { # <slot>
+  [ "$1" != "$STAYS_UP" ] || return 1
   slot_active "$1" || return 1
   lease_live "$1" && return 1
   if [ -f "$(lease_file "$1")" ]; then lease_ended "$1"; return; fi
@@ -475,11 +474,12 @@ lease_cmd() { # ad -s KEY lease acquire [--for MIN] [--wait] "purpose" | acquire
     release)
       lease_mine "$key" || { lease_live "$key" && die "$(lease_holder "$key"); not yours to release"; echo "no lease on $key"; return; }
       # An emulator slot stays up for the next driver: the lease is left behind as ended now, and the
-      # reaper stops the emulator EMU_KEEP later unless someone leased it meanwhile.
+      # reaper stops the emulator (all but STAYS_UP) EMU_KEEP later unless someone leased it meanwhile.
       if is_slot "$key" || is_rslot "$key"; then
         lease_locked lease_end "$key"
         up=0; if is_slot "$key"; then slot_active "$key" && up=1; else [ "$(lease_get "$key" started_emu)" = 1 ] && up=1; fi
-        if [ $up = 1 ]; then echo "released $key (its emulator stays up $((EMU_KEEP / 60)) min for the next driver; for a clean one, 'ad -s $key emu stop' before releasing)"
+        if [ $up = 1 ] && [ "$key" = "$STAYS_UP" ]; then echo "released $key (its emulator stays up, with what you installed)"
+        elif [ $up = 1 ]; then echo "released $key (its emulator stays up $((EMU_KEEP / 60)) min for the next driver; for a clean one, 'ad -s $key emu stop' before releasing)"
         else echo "released $key"; fi
         return
       fi
