@@ -5,6 +5,14 @@ Description=Headless Android 16 emulator pool slot (AVD tl16b, read-only, emulat
 Type=simple
 Environment=ANDROID_SDK_ROOT=%h/Android/Sdk
 Environment=ANDROID_HOME=%h/Android/Sdk
+# A -read-only copy keeps its disks in a temp folder: over 3 GB after a few hours, in memory where /tmp is a
+# tmpfs, and a crash leaves them there (4.7 GB of dead ones on 2026-12-28, the day the kernel ran out of memory
+# and killed this emulator). So they go on disk, in a folder emptied at each start. TMPDIR does not move them.
+# +C saves btrfs a copy at each write; elsewhere it fails and nothing is lost.
+Environment=ANDROID_TMP=%C/emulator-tmp/%i
+ExecStartPre=/bin/rm -rf %C/emulator-tmp/%i
+ExecStartPre=/bin/mkdir -p %C/emulator-tmp/%i
+ExecStartPre=-/usr/bin/chattr +C %C/emulator-tmp/%i
 # -read-only lets several copies of tl16b run at once; installs and settings reset on stop.
 # swangle (ANGLE on SwiftShader): -gpu auto segfaults qemu in host libEGL once apps draw (2026-10-23).
 ExecStart=%h/Android/Sdk/emulator/emulator -avd tl16b -read-only -port %i -no-window -no-boot-anim -no-audio -no-metrics -gpu swangle -feature -Vulkan

@@ -15,6 +15,8 @@
 # In the session scratch folders, APKs and Perfetto traces nobody wrote or read for two days go: one can
 # be built or taken again. Pictures, recordings, notes and scripts stay, and so does any file that a
 # memory note names.
+# In Gradle's temp folder, files a day old go: each test worker leaves its classpath there, and Gradle
+# never takes them away.
 set -u
 APPLY=0
 [ "${1:-}" = "--apply" ] && { APPLY=1; shift; }
@@ -113,5 +115,12 @@ if [ -d "$SCRATCH" ]; then
   done < <(find "$SCRATCH" -mindepth 3 -path '*/scratchpad/*' -name .git -prune -o -type f \
              \( -name '*.apk' -o -name '*.pftrace' -o -name '*.perfetto-trace' \) -mmin +2880 -amin +2880 -printf '%s %p\0')
   echo "$([ $APPLY = 1 ] && echo removed || echo "would remove") $n APKs and traces, $((bytes / 1048576)) MB, from the scratch folders"
+fi
+GTMP="${GRADLE_USER_HOME:-$HOME/.gradle}/.tmp"
+if [ -d "$GTMP" ]; then
+  act=(); [ $APPLY = 0 ] || act=(-delete)
+  find "$GTMP" -maxdepth 1 -type f -mmin +1440 -printf '%s\n' "${act[@]}" |
+    awk -v did="$([ $APPLY = 1 ] && echo removed || echo "would remove")" \
+      '{ n++; b += $1 } END { printf "%s %d files, %d MB, from Gradle'"'"'s temp folder\n", did, n, b / 1048576 }'
 fi
 [ $APPLY = 1 ] || echo "(dry run; pass --apply to act)"

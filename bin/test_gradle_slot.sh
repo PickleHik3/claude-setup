@@ -7,6 +7,7 @@ trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$T"' EXIT
 export GRADLE_SLOTS_DIR="$T/locks" GRADLE_SLOT_POLL=0.3 HOME="$T/home"
 unset GRADLE_SLOT_HELD GRADLE_SLOTS GRADLE_SLOT_LABEL GRADLE_SLOT_CAP GRADLE_SLOT_WORKERS GRADLE_SLOT_LOG \
   GRADLE_USER_HOME XDG_STATE_HOME GRADLE_SLOT_DAEMON CLAUDE_CODE_SESSION_ID
+export GRADLE_SLOT_MEM_GB=0  # this machine's own memory must not hold a check up
 export GRADLE_SLOT_DAEMONS=0  # the checks up to "A daemon of its own" read Gradle's arguments as given
 mkdir -p "$T/proj/sub" "$T/home"
 cat > "$T/proj/gradlew" <<'EOS'
@@ -150,6 +151,33 @@ rm "$HOME/.config/gradle-slots/workers"
 "$GS" --run -- "$GS" inner 2>/dev/null
 check "a build nested in --run gets the cap" '[ "$(last)" = "--max-workers=4 inner" ]'
 check "and the --run job's log line shows it" '[ "$(tail -1 "$HOME/.local/state/gradle-slots/jobs.tsv" | cut -f3,7 | tr "\t" " ")" = "run:gradle-slot 4" ]'
+
+# Memory: a build beside others waits while it is short; one alone does not.
+mem() { echo "MemAvailable: $(( $1 * 1048576 )) kB" > "$T/meminfo.new"; mv "$T/meminfo.new" "$T/meminfo"; }
+export GRADLE_SLOT_MEMINFO="$T/meminfo"; unset GRADLE_SLOT_MEM_GB
+mem 9; "$GS" --label tight tight 2> "$T/mem.err" & pm=$!
+waitfor "$T/mem.err" "waiting for memory: 9 GB available, a build beside others starts at 10 GB"
+check "short of memory beside another build: it waits and says so" 'kill -0 $pm && [ "$(last)" != "--max-workers=4 tight" ]'
+"$GS" --status > "$T/st"; check "status says what it waits for" 'grep -q "held by tight, .*(waiting for memory) tight" "$T/st"'
+mem 10; wait $pm
+check "it runs once there is enough" '[ $? = 0 ] && [ "$(last)" = "--max-workers=4 tight" ] && grep -q "got Gradle slot" "$T/mem.err"'
+mem 2; echo 2 > "$HOME/.config/gradle-slots/mem-gb"; timeout 10 "$GS" fits 2>/dev/null
+check "the limit from the config file" '[ "$(last)" = "--max-workers=4 fits" ]'
+rm "$HOME/.config/gradle-slots/mem-gb"; GRADLE_SLOT_MEM_GB=0 timeout 10 "$GS" off 2>/dev/null
+check "0 turns it off" '[ "$(last)" = "--max-workers=4 off" ]'
+GRADLE_SLOT_MEMINFO=/nope timeout 10 "$GS" blind 2>/dev/null
+check "no reading, no wait" '[ "$(last)" = "--max-workers=4 blind" ]'
+"$GS" quits 2> "$T/mem.err" & pm=$!
+waitfor "$T/mem.err" "waiting for memory"; kill -TERM $pm; wait $pm
+check "it can leave while it waits, and frees its slot" '[ $? = 143 ] && "$GS" --status | grep -q "slot 2: free"'
+"$GS" lastone 2> "$T/mem.err" & pm=$!
+waitfor "$T/mem.err" "waiting for memory"
+kill "$(cat "$T/fakepid")"; wait $ph 2>/dev/null; wait $pm
+check "when the other build ends it goes, uncapped" '[ $? = 0 ] && [ "$(last)" = lastone ]'
+timeout 10 "$GS" single 2> "$T/mem.err"; check "a build alone never waits for memory" '[ "$(last)" = single ] && [ ! -s "$T/mem.err" ]'
+export GRADLE_SLOT_MEM_GB=0; unset GRADLE_SLOT_MEMINFO
+FAKE_SLEEP=60 FAKE_PIDFILE="$T/fakepid" "$GS" --label holder hold & ph=$!
+waitfor "$T/locks/slot-1.owner" holder
 
 # The job log.
 J="$HOME/.local/state/gradle-slots/jobs.tsv"

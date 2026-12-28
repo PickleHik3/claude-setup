@@ -71,7 +71,24 @@ start a second daemon.
 A build that starts alone keeps its 12: most builds do run alone (see the baseline). The cap is decided once, at the
 start: a build that began alone keeps 12 when others join.
 
-Considered and left out until the log shows a need:
+## Why a build waits for memory
+
+Slots and workers limit the CPU; nothing limited memory. On 28 December 2026 amal-build (62 GB, 2 GB of swap,
+full) ran out: at 21:45 the kernel killed an emulator. In memory then: Java 35.6 GB, about 6 GB a
+slot; two emulators 13.7 GB; shared memory, mostly the emulators' disks in `/tmp`, 6.9 GB. Four minutes before, three
+builds had started with 6 GB available. At 21:00, with 0.8 GB available, half the CPU time was a wait for
+the disk, because programs' own pages were being read back.
+
+So a build that would start beside others waits while less than 10 GB is available
+(`~/.config/gradle-slots/mem-gb`). It waits with its slot in hand and the queue behind it, and goes ahead when it is
+the only build left. Of 5,603 jobs in the seven days to then, 78 had started below 10 GB, 41 of them that
+day. The check is made once, at the start: builds that start together all see the same free memory.
+
+In the log this wait is part of `waited_s`. `mem_free_gb` is read after it.
+
+## Left out so far
+
+Until the log shows a need:
 
 - CPU tokens in place of slots, and separate lanes for quick and heavy jobs. `--tests` does not mean
   quick: some runs pass dozens of patterns and use all their forks.
@@ -110,16 +127,22 @@ A unit-test task with no `--tests` exits 2 unless it comes from a script that sa
 a variable counts as none: of 76 refusals from 14 to 24 December, 67 had a filter. gradle-slot sees the
 arguments Gradle gets.
 
-## To decide from the first week of the log
+## Decided from the first week of the log (22 to 28 December 2026)
 
-- Do jobs wait for a slot while the CPU has room? Then raise `~/.config/gradle-slots/slots`.
-- Is the CPU at its limit with the slots full? Then lower `~/.config/gradle-slots/workers`.
+- Do jobs wait for a slot while the CPU has room? Yes, on the 28th: 3.8 hours of waiting in all, against
+  under one on each other day, with the CPU 68% busy on average while all six slots were held. Still
+  six slots, because memory was the limit. With 96 GB in the VM, eight may fit: look at the log again after
+  a few days of that.
+- Is the CPU at its limit with the slots full? No. The workers stay at 4.
 - Do capped builds hold their slots much longer than builds that ran alone? Not up to 25 December: among 1,818
   jobs that met other builds either way, capped ones took 0.9 times as long. The cap stays at 4.
-- Do small jobs wait behind suites? Only then are lanes worth building.
+- Do small jobs wait behind suites? Of 66 waits over 2 minutes, 39 overlapped a full suite. No lanes yet: more
+  slots would shorten the same waits.
 
 ## Change log
 
+- 2026-12-28: a build beside others waits while less than 10 GB of memory is available; emu2's disks moved out of
+  `/tmp`; `agent-tidy` empties Gradle's temp folder of files a day old (158,000 files, 5.2 GB).
 - 2026-12-25: a daemon for each slot, one build at a time in a checkout, and the refusal of a whole unit suite
   moved here from the hook.
 - 2026-12-24: `apk-store`, filled by `gradle-slot`.
