@@ -384,4 +384,9 @@ check "devices does not call a host asleep when only its adb is broken" '"$AD" d
 check "emu stop on a sleeping host says so" '! "$AD" -s sleeper emu stop 2>"$T/err" && grep -q "run .wakeit wake." "$T/err"'
 check "emu start says so when the host drops off during the script" '! "$AD" -s dozer emu start 2>"$T/err" && grep -q "run .wakeit wake." "$T/err"'
 check "emu start gives up early when the host drops off during the boot" '! timeout 30 "$AD" -s napper emu start 2>"$T/err" && grep -q "run .wakeit wake." "$T/err"'
+# Both local slots are up and were last leased long ago. The one that keeps its installs is left running.
+mkdir -p "$T/idle"; : >"$T/none"
+printf '#!/usr/bin/env bash\necho "systemctl $*" >>"$T/calls"; [ "$2" != show ] || echo 2020-01-01\n' >"$T/idle/systemctl"
+printf '#!/usr/bin/env bash\nexit 1\n' >"$T/idle/pgrep"; chmod +x "$T"/idle/*
+check "an idle emu2 is stopped, an idle emu stays up" 'PATH="$T/idle:$PATH" AD_TARGETS="$T/none" AD_LEASES="$T/idlel" "$AD" emu reap >/dev/null; grep -q "stop android-emulator-pool@5556" "$T/calls" && ! grep -q "stop android-emulator$" "$T/calls"'
 exit $fail

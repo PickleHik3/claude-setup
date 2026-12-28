@@ -52,8 +52,8 @@ $A -s emu lease release                          # when done; never stop the slo
 
 Looking (`top`, `ui`, `find`, `wait`, `shot`, `zoom`, `record`, `logcat`, `crash`) needs no lease; raw
 `adb` and `shell` always do. Subagents share their session's lease, so two parallel checks take a slot
-each. A slot stays up for 30 minutes after its lease, so one you lease may hold the last driver's
-installs and settings; for a clean `emu2`, `emu stop` it first. After a long pause `ad` may
+each. After its lease `emu` stays up, and `emu2` does for 30 minutes, so one you lease may hold the
+last driver's installs and settings; for a clean `emu2`, `emu stop` it first. After a long pause `ad` may
 refuse one command and say the slot was reset or driven by someone else: reinstall and redo the setup
 before carrying on, and don't report anything from before the gap as still true.
 

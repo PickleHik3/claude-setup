@@ -5,15 +5,15 @@ Description=Headless Android 16 emulator (AVD tl16, writable, emulator-5554)
 Type=simple
 Environment=ANDROID_SDK_ROOT=%h/Android/Sdk
 Environment=ANDROID_HOME=%h/Android/Sdk
-# The emulator kills itself 20 s into a shutdown by default, before its quick-boot snapshot (about
-# 6 GB of guest memory, 25 s to write) is complete, and the next start is then a cold boot (about
-# 70 s, against 15 s from the snapshot). Give the save time to finish (2026-12-08).
-Environment=ANDROID_EMULATOR_WAIT_TIME_BEFORE_KILL=180
+# -no-snapshot: the quick-boot snapshot rewrote 6.5 GB of guest memory at every stop, and on a busy disk
+# the save outlasted its limit and was lost. `ad` leaves this emulator running, so a start (about 70 s
+# cold, 15 s from the snapshot) is rare. Installs and settings are in the disk image and stay (2026-12-28).
 # swangle (ANGLE on SwiftShader): -gpu auto segfaults qemu in host libEGL once apps draw (2026-10-23).
-ExecStart=%h/Android/Sdk/emulator/emulator -avd tl16 -port 5554 -no-window -no-boot-anim -no-audio -no-metrics -gpu swangle -feature -Vulkan
+ExecStart=%h/Android/Sdk/emulator/emulator -avd tl16 -port 5554 -no-window -no-boot-anim -no-audio -no-metrics -gpu swangle -feature -Vulkan -no-snapshot
 # adb emu kill returns at once; systemd would then SIGTERM qemu mid graceful shutdown and its gRPC
-# event_engine aborts (2026-10-26). Wait for qemu to exit on its own instead.
-ExecStop=/bin/sh -c '%h/Android/Sdk/platform-tools/adb -s emulator-5554 emu kill; while kill -0 $MAINPID 2>/dev/null; do sleep 1; done'
+# event_engine aborts (2026-10-26). Wait for qemu to exit on its own instead. The kill is a power cut to
+# Android, so sync first: without it a file written just before the stop was gone at the next start.
+ExecStop=/bin/sh -c 'timeout 20 %h/Android/Sdk/platform-tools/adb -s emulator-5554 shell sync; %h/Android/Sdk/platform-tools/adb -s emulator-5554 emu kill; while kill -0 $MAINPID 2>/dev/null; do sleep 1; done'
 TimeoutStopSec=240
 Restart=on-failure
 RestartSec=10

@@ -87,9 +87,9 @@ the dashboard from other devices, run `tailscale serve --bg --https=4849 http://
   `test_ad.sh` tests it with a fake adb.
 - Device leases: one driver per device at a time across sessions; anything that changes a device
   needs its lease.
-- An emulator pool of two slots (`android/systemd/`), with a reaper timer that stops an emulator
-  30 minutes after its last lease ended (`AD_EMU_KEEP_MIN`). Enable with `systemctl --user enable --now emu-reaper.timer`; edit
-  the unit's AVD names and SDK path for your machine.
+- An emulator pool of two slots (`android/systemd/`). `emu` keeps its installs and stays up; a reaper
+  timer stops the others 30 minutes after their last lease ended (`AD_EMU_KEEP_MIN`). Enable with
+  `systemctl --user enable --now emu-reaper.timer`; edit the unit's AVD names and SDK path for your machine.
 - `device-checker` (`android/agents/`): a subagent that checks a change the way an end user meets
   it and reports with evidence. Hand device-level goals to it, before or after a merge.
 - `android/rules/android.md`: Android rules, linked to `~/.claude/rules/`.
