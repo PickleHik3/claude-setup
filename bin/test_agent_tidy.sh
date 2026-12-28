@@ -3,7 +3,7 @@
 AT="${1:-$(cd "$(dirname "$0")" && pwd)/agent-tidy}"
 T="$(mktemp -d)"; trap 'cd /; [ -z "${SP:-}" ] || kill $SP 2>/dev/null; rm -rf "$T"' EXIT
 export HOME="$T/home" GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
-export AGENT_TIDY_SCRATCH="$T/home/scratch"
+export AGENT_TIDY_SCRATCH="$T/home/scratch"; unset GRADLE_USER_HOME
 OLD='2026-01-01T00:00:00'; export GIT_AUTHOR_DATE=$OLD GIT_COMMITTER_DATE=$OLD
 R="$HOME/Projects/app"; W="$HOME/Projects"; mkdir -p "$R"; fail=0
 check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fail=1; fi; }
@@ -28,6 +28,8 @@ for f in "$R"/.git/worktrees/*; do case $f in */recent) ;; *) touch -d "$OLD" "$
 D="$HOME/scratch/111/scratchpad"; mkdir -p "$D/clone/.git" "$HOME/.claude-memory/p"
 for f in old.apk named.apk new.apk old.png old.pftrace clone/.git/x.apk; do echo x > "$D/$f"; done
 touch -d '3 days ago' "$D"/old.* "$D/named.apk" "$D/clone/.git/x.apk"; echo 'see named.apk' > "$HOME/.claude-memory/p/n.md"
+G="$HOME/.gradle/.tmp"; mkdir -p "$G/.cache"; for f in cp-old.txt cp-new.txt .cache/kept ../gradle.properties; do echo x > "$G/$f"; done
+touch -d '2 days ago' "$G/cp-old.txt" "$G/.cache/kept" "$G/../gradle.properties"
 unset GIT_AUTHOR_DATE GIT_COMMITTER_DATE
 state() { (cd "$HOME" && find . -printf '%p %s %T@\n' | sort; git -C "$R" for-each-ref; git -C "$R" worktree list) | sha256sum; }
 a="$(state)"; out="$(bash "$AT")"; b="$(state)"
@@ -40,5 +42,7 @@ check "build output and local.properties do not hold it" 'gone built'
 for k in fresh open tried edited report stood recent locked pre loose; do check "$k stays" '[ -d "$W/$k" ]'; done
 check "an old APK and trace go" '[ ! -e "$D/old.apk" ] && [ ! -e "$D/old.pftrace" ]'
 check "a new, a named and a cloned one, and pictures stay" '[ -e "$D/new.apk" ] && [ -e "$D/named.apk" ] && [ -e "$D/old.png" ] && [ -e "$D/clone/.git/x.apk" ]'
+check "a day-old file in Gradle's temp folder goes, and is counted" '[ ! -e "$G/cp-old.txt" ] && grep -q "^removed 1 files, 0 MB, from Gradle" <<<"$out"'
+check "a new one, and what lies above and below, stay" '[ -e "$G/cp-new.txt" ] && [ -e "$G/.cache/kept" ] && [ -e "$G/../gradle.properties" ]'
 [ $fail = 0 ] || echo "$out"
 exit $fail

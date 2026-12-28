@@ -1,5 +1,5 @@
 [Unit]
-Description=Remove merged agent worktrees, their branches and old work logs
+Description=Remove merged agent worktrees, their branches and other leftovers
 
 [Service]
 Type=oneshot
