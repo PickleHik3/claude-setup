@@ -14,12 +14,14 @@
 # A build that starts while another slot is held gets --max-workers=4 per slot it holds (test forks
 # follow it); one that starts alone keeps the project's own limit. Workers per slot:
 # $GRADLE_SLOT_WORKERS, else ~/.config/gradle-slots/workers, else 4; 0 turns the cap off. A build
-# that names its own --max-workers keeps it. A debug or staging APK built from a clean commit is
-# kept in apk-store, for whoever needs that version. Each job adds a line to jobs.tsv in
-# ~/.local/state/gradle-slots ($GRADLE_SLOT_LOG); gradle-slot-report reads it. Why: docs/gradle-slots.md.
+# that names its own --max-workers keeps it. A build that would start beside others waits while less than
+# 10 GB of memory is available: $GRADLE_SLOT_MEM_GB, else ~/.config/gradle-slots/mem-gb; 0 turns it off.
+# A debug or staging APK built from a clean commit is kept in apk-store, for whoever needs that version.
+# Each job adds a line to jobs.tsv in ~/.local/state/gradle-slots ($GRADLE_SLOT_LOG); gradle-slot-report
+# reads it. Why: docs/gradle-slots.md.
 set -u
 
-usage() { sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; }
 die() { echo "gradle-slot: $*" >&2; exit 2; }
 
 DIR="${GRADLE_SLOTS_DIR:-$HOME/.cache/gradle-slots}"
@@ -32,6 +34,9 @@ read_n
 W="${GRADLE_SLOT_WORKERS:-}"
 [ -z "$W" ] && [ -r "$HOME/.config/gradle-slots/workers" ] && W="$(tr -dc '0-9' < "$HOME/.config/gradle-slots/workers")"
 case "$W" in ''|*[!0-9]*) W=4 ;; esac
+M="${GRADLE_SLOT_MEM_GB:-}"
+[ -z "$M" ] && [ -r "$HOME/.config/gradle-slots/mem-gb" ] && M="$(tr -dc '0-9' < "$HOME/.config/gradle-slots/mem-gb")"
+case "$M" in ''|*[!0-9]*) M=10 ;; esac
 LOG="${GRADLE_SLOT_LOG:-${XDG_STATE_HOME:-$HOME/.local/state}/gradle-slots/jobs.tsv}"
 POLL="${GRADLE_SLOT_POLL:-2}"
 
@@ -305,18 +310,34 @@ while [ "${#HELD[@]}" -lt "$K" ]; do
   announce
   sleep "$POLL"
 done
-for i in "${HELD[@]}"; do
-  printf 'pid=%s\nlabel=%s\ncwd=%s\ntop=%s\nargs=%s\nstart=%s\n' \
-    "$$" "$LABEL" "$PWD" "${top:-$(basename "$PWD")}" "$ARGS" "$(now)" > "$DIR/slot-$i.owner"
+own_slots() { # [note]: write the owner notes of the slots held
+  local i
+  for i in "${HELD[@]}"; do
+    printf 'pid=%s\nlabel=%s\ncwd=%s\ntop=%s\nargs=%s\nstart=%s\n' \
+      "$$" "$LABEL" "$PWD" "${top:-$(basename "$PWD")}" "${1:-}$ARGS" "$(now)" > "$DIR/slot-$i.owner"
+  done
+}
+# Still under queue.lock, so no other job takes a slot while these are probed, and at most one waits here for
+# memory. With no other build left it goes ahead: what is short then is not the builds' to give back.
+short=0
+while :; do
+  OTHERS=0
+  for i in $(seq 1 "$N"); do
+    case " ${HELD[*]} " in *" $i "*) continue ;; esac
+    slot_busy "$i" && OTHERS=$((OTHERS + 1))
+  done
+  MEM="$(awk '/^MemAvailable:/{printf "%d", $2/1048576}' "${GRADLE_SLOT_MEMINFO:-/proc/meminfo}" 2>/dev/null)"; MEM="${MEM:--}"
+  { [ "$OTHERS" = 0 ] || [ "$MEM" = - ] || [ "$MEM" -ge "$M" ]; } && break
+  if [ "$short" = 0 ]; then
+    short=1 waited=1
+    own_slots "(waiting for memory) "
+    echo "waiting for memory: $MEM GB available, a build beside others starts at $M GB" >&2
+  fi
+  sleep "$POLL"
 done
+own_slots
 rm -f "$WAITNOTE"
-# Still under queue.lock, so no other job is taking a slot while these are probed.
-for i in $(seq 1 "$N"); do
-  case " ${HELD[*]} " in *" $i "*) continue ;; esac
-  slot_busy "$i" && OTHERS=$((OTHERS + 1))
-done
 GOT="$(now)"; CPU0="$(cpu_now)"
-MEM="$(awk '/^MemAvailable:/{printf "%d", $2/1048576}' /proc/meminfo 2>/dev/null)"; MEM="${MEM:--}"
 flock -u 8; exec 8>&-
 unset GRADLE_SLOT_CAP
 export GRADLE_SLOT_DAEMON="$DIR/daemon-${HELD[0]}"
