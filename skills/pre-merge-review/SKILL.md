@@ -47,19 +47,23 @@ claude.mainBranch` names it). Before a branch lands there, it gets one review.
      finding. The rest (a rare order of steps, a missing test, leftovers, wording in a comment) go to
      the user when you report the merge, one line each. They don't hold the merge up.
 
+   Test the batch with the tests it touches, not with the contract checks again: the merge command runs
+   those on the merged result.
+
    What the batch needs next depends on the last verdict:
-   - **After `merge`:** run the tests it touches, then
-     `cx stamp <worktree> --kind small --reason TEXT`. It takes docs, tests and a few lines of code on
-     top of the reviewed commit. When it refuses, the batch gets a second round.
+   - **After `merge`:** `cx stamp <worktree> --kind small --reason TEXT`. It takes docs, tests and
+     a few lines of code on top of the reviewed commit. When it refuses, the batch gets a second round.
    - **After `fix-first`:** a **second round**. Review again (step 3): name the commit the last round
      stamped and its report (`~/.local/state/cx/reports/<commit>.md`), say which finding each new commit answers, and ask for
      `git diff <stamped>..HEAD` only.
 
    Done when the head commit has a `merge` or a small stamp. Merging over a `fix-first` verdict is the
    user's decision.
-5. **Whole suite**, for a change the touched tests cannot cover (`scripts/touched-tests.sh` names on
-   stderr what it leaves to the full suite): once, on the stamped head that will be merged. Only one
-   runs at a time on the machine, and each commit after it needs another.
+5. **Whole suite.** Where CI runs it on the main working branch, leave it to CI: in termux-launcher the
+   merge command starts it, at most every four hours, and a later merge prints the result. Run it here
+   only for a removal or refactor too large to merge without it (`EARLY=1 scripts/full-suite.sh`), or,
+   in a repo without such a CI run, for a change the touched tests cannot cover: once, on the stamped
+   head that will be merged.
 6. **Merge** with the project's merge command (`scripts/merge-gated.sh <branch>` in
    termux-launcher, `git merge --no-ff <branch>` elsewhere), then tell the user what landed.
    Propose an owed device check only when it is high value and high importance; it is written down

@@ -141,6 +141,8 @@ arguments Gradle gets.
 
 ## Change log
 
+- 2026-12-29: termux-launcher's full suite runs in CI after a merge, not here on each branch
+  (`docs/review-rounds.md`).
 - 2026-12-28: a build beside others waits while less than 10 GB of memory is available; emu2's disks moved out of
   `/tmp`; `agent-tidy` empties Gradle's temp folder of files a day old (158,000 files, 5.2 GB).
 - 2026-12-25: a daemon for each slot, one build at a time in a checkout, and the refusal of a whole unit suite
