@@ -9,7 +9,7 @@
 # get defaults to debug and x86_64 (the emulators); a phone wants --abi arm64-v8a. COMMIT is anything git
 # resolves in the current repo (v2-redesign, abc123^1), or the start of a stored hash outside one.
 # Only a clean checkout is saved under its commit. Entries live in $APK_STORE (default
-# ~/.cache/apk-store)/<repo>/<commit>-<type>/<abi>.apk. Limit: $APK_STORE_GB, else 40. Over it, the
+# ~/.cache/apk-store)/<repo>/<commit>-<type>/<abi>.apk. Limit: $APK_STORE_GB, else 5. Over it, the
 # entries unused for longest go first; a commit on the main working branch (git config
 # claude.mainBranch) counts as used three days later than it was, since it is what others compare with.
 set -u
@@ -18,7 +18,7 @@ usage() { sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; }
 die() { echo "apk-store: $*" >&2; exit "${RC:-2}"; }
 
 ROOT="${APK_STORE:-$HOME/.cache/apk-store}"
-GB="${APK_STORE_GB:-40}"
+GB="${APK_STORE_GB:-5}"
 case "$GB" in ''|*[!0-9]*) die "APK_STORE_GB must be a whole number" ;; esac
 common="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
 REPO=""; [ -n "$common" ] && REPO="$(basename "$(dirname "$common")")"
