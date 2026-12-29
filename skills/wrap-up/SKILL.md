@@ -34,9 +34,8 @@ Touch nothing another session owns.
    session everything above.
 
    A device check still owed is not an open thread. If it is high value and high importance,
-   propose it to the user in chat; it goes on the project's list (termux-launcher:
-   `docs/agents/testing.md`, "Owed checks") only once they say yes. Otherwise it is recorded
-   nowhere: not in a handoff, a memory or an In flight line.
+   propose it to the user in chat; it goes on the project's list only once they say yes.
+   Otherwise it is recorded nowhere: not in a handoff, a memory or an In flight line.
 5. **Memory.** Keep the project's "In flight" lines in `MEMORY.md` current: one line per open
    thread with its branch and a link to its handoff file, if it has one. When work lands, delete its
    line and its handoff file, even when a device check is still owed. Save durable facts and

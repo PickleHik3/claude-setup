@@ -9,8 +9,7 @@
   elsewhere. When I repeat what a note or rule already says, don't reword it: propose the script,
   default or removed step that makes it unnecessary.
 - An owed device check is written down only when I say yes to it in chat. Propose one only when
-  it is high value and high importance; the rest are recorded nowhere (termux-launcher:
-  `docs/agents/testing.md`, "Owed checks").
+  it is high value and high importance; the rest are recorded nowhere.
 - An answer needs the same proof as a change. When the user says something is hard, slow, odd or
   broken, also as "how do I improve X", reproduce it on the running thing first; code, comments and
   docs only tell you where to look. Every cause, number and "yes" in a reply is one you observed (a
