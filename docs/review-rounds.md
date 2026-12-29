@@ -33,7 +33,29 @@ findings in a first report against 3.7. Which of the two weighs more was not sep
   `bin/cx`; skills and agent files count as code), a binary file, a merged branch, a rebased or amended
   one, and one whose last review said `fix-first`.
 
+## What a review costs in builds (25 to 29 December 2026)
+
+From `gradle-slot`'s job log and the stamps: 2,936 jobs on amal-build, 95 slot-hours (a job's time by the
+slots it holds). The reviewer runs no builds; the steps around it take 59%.
+
+| | Share |
+|---|---|
+| Full suites on branches | 23% |
+| Between a branch's first and last stamp: fixes and their tests | 23% |
+| The merge check | 8% |
+| Contract tests before the first review | 6% |
+
+- 70 full suites ran on 51 worktrees: 54 passed, 10 were stopped, 6 failed (5 worktrees). One was running in 59%
+  of the time that four or more slots were busy. So since 29 December CI runs the suite on what was merged,
+  started by `merge-gated.sh`, and a branch runs it only for a large removal or refactor.
+- Contract tests took 3.2 slot-hours between stamps, and the merge check repeats them on the merged result;
+  4 of its 172 jobs failed. So they run before the first review and not after its fixes, where the merge command
+  runs them (`merge-gated.sh`; a plain `git merge` checks nothing).
+
 ## To look at again
+
+If CI on v2-redesign is red more often than before 29 December, or a red one stays for more than a day, the suite
+has to go back before the merge for more changes than large refactors.
 
 If a bug reaches the main branch through a small stamp, lower `SMALL_LINES`. The stamps name the commit each
 one stands on: `grep -l '"kind": "small"' ~/.local/state/cx/stamps/*`.
