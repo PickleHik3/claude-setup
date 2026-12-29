@@ -45,11 +45,12 @@ slots it holds). The reviewer runs no builds; the steps around it take 59%.
 | The merge check | 8% |
 | Contract tests before the first review | 6% |
 
-- 70 full suites ran on 51 worktrees: 54 passed, 10 were stopped, 6 failed (5 worktrees). One was running in 58%
+- 70 full suites ran on 51 worktrees: 54 passed, 10 were stopped, 6 failed (5 worktrees). One was running in 59%
   of the time that four or more slots were busy. So since 29 December CI runs the suite on what was merged,
   started by `merge-gated.sh`, and a branch runs it only for a large removal or refactor.
 - Contract tests took 3.2 slot-hours between stamps, and the merge check repeats them on the merged result;
-  4 of its 172 jobs failed. So they run before the first review and not after its fixes.
+  4 of its 172 jobs failed. So they run before the first review and not after its fixes, where the merge command
+  runs them (`merge-gated.sh`; a plain `git merge` checks nothing).
 
 ## To look at again
 

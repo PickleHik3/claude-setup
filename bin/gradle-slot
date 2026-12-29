@@ -166,7 +166,7 @@ if [ "$RUN" = 0 ] && [ "${FULL_SUITE:-}" != 1 ] && [ "${LABEL#full-suite}" = "$L
       *) [[ "${a##*:}" =~ ^test([A-Za-z0-9_]*UnitTest)?$ ]] && suite=1 ;;
     esac
   done
-  [ "$suite" = 1 ] && [ "$filtered" = 0 ] && die "no --tests filter reached Gradle, so this would run the whole suite. Add --tests '<class or package>', or the repo's own picker (termux-launcher: \$(scripts/touched-tests.sh <base>)). A whole suite on purpose: scripts/full-suite.sh, or FULL_SUITE=1 before the command, in the background."
+  [ "$suite" = 1 ] && [ "$filtered" = 0 ] && die "no --tests filter reached Gradle, so this would run the whole suite. Add --tests '<class or package>', or the repo's own picker (termux-launcher: \$(scripts/touched-tests.sh <base>)). A whole suite on purpose, in the background: the repo's own scripts/full-suite.sh, which says when it may run, or FULL_SUITE=1 before the command in a repo without one."
 fi
 
 mkdir -p "$DIR" || die "cannot create $DIR"

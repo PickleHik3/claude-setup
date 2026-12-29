@@ -47,8 +47,10 @@ claude.mainBranch` names it). Before a branch lands there, it gets one review.
      finding. The rest (a rare order of steps, a missing test, leftovers, wording in a comment) go to
      the user when you report the merge, one line each. They don't hold the merge up.
 
-   Test the batch with the tests it touches, not with the contract checks again: the merge command runs
-   those on the merged result.
+   Test the batch with the tests it touches. The project's contract checks run once more on it only where
+   the merge is a plain `git merge`, which checks nothing; a `scripts/merge-gated.sh` runs them on the
+   merged result. In termux-launcher, a batch that changes a settings declaration still needs
+   `scripts/contract-tests.sh --regenerate`.
 
    What the batch needs next depends on the last verdict:
    - **After `merge`:** `cx stamp <worktree> --kind small --reason TEXT`. It takes docs, tests and
@@ -75,6 +77,8 @@ claude.mainBranch` names it). Before a branch lands there, it gets one review.
    session's merge.
    - **What it pushes.** Earlier merges still waiting there go out too: each passed its own checks.
      Pass `--no-push` only when the user asked to hold this merge; later merges are then held with it.
+   - **CI is RED** in its output: tell the user, with the failing step and the run's link, and fix it when
+     the run holds a commit of yours. Nobody else is told.
    - **A failed check or a conflict** leaves the main working branch as it was. Merge the branch the
      output names into yours in your worktree, fix or resolve it there, review the new commits, run
      it again. For the merge commit, ask the second round for `git show --remerge-diff <merge>`,
