@@ -9,8 +9,8 @@ Touch nothing another session owns.
 
 1. **Branches and worktrees this session created or used.** For each one:
    - merged: remove the worktree and delete the branch with `git branch -d`;
-   - finished but not merged: say so and ask whether to merge it now; a merge goes through the
-     `pre-merge-review` skill;
+   - finished but not merged: run the `pre-merge-review` skill on it now, through the merge. One that
+     waits for the user's yes (CLAUDE.md lists which): say so and ask;
    - unfinished: commit it as WIP on its branch (never on a shared branch), keep it, and note it.
 
    Uncommitted edits this session made directly in a shared checkout (not a worktree): list them

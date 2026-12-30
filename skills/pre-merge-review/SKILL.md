@@ -1,6 +1,6 @@
 ---
 name: pre-merge-review
-description: Review a working branch or worktree with the code-reviewer agent before merging it into the repo's main working branch (`git config claude.mainBranch`, e.g. v2-redesign in termux-launcher), then fix what holds up and merge. Use before merging any branch into the main working branch, and when the merge gate denies a merge for want of a review.
+description: Review a working branch or worktree with the code-reviewer agent before merging it into the repo's main working branch (`git config claude.mainBranch`, e.g. v2-redesign in termux-launcher), then fix what holds up and merge. Use as soon as the work on a branch does what was asked and its checks pass, without asking first, and when the merge gate denies a merge for want of a review.
 ---
 
 The repo's main working branch is the one its rules say work merges into (`git config
@@ -66,8 +66,9 @@ claude.mainBranch` names it). Before a branch lands there, it gets one review.
    only for a removal or refactor too large to merge without it (`EARLY=1 scripts/full-suite.sh`), or,
    in a repo without such a CI run, for a change the touched tests cannot cover: once, on the stamped
    head that will be merged.
-6. **Merge** with the project's merge command (`scripts/merge-gated.sh <branch>` in
-   termux-launcher, `git merge --no-ff <branch>` elsewhere), then tell the user what landed: of the
+6. **Merge**, in the same turn as the clean verdict, with the project's merge command
+   (`scripts/merge-gated.sh <branch>` in termux-launcher, which also pushes; `git merge --no-ff <branch>`
+   elsewhere). CLAUDE.md lists the few merges that wait for the user. Then tell the user what landed: of the
    findings left, name the `normal` ones and give a count of the others.
    Propose an owed device check only when it is high value and high importance; it is written down
    only once the user says yes in chat.
