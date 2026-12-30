@@ -1,11 +1,15 @@
 # ad named targets: NAME HOST:PORT. A HOST that is not an IP is resolved with `tailscale ip -4`.
-# The local emulator needs no entry (`ad -s emu`).
+# The local emulators need no entry (`ad -s local-1`, `ad -s local-2`).
+# name=NAME is what people and agents call the device, when that is not the first word of its line: `ad` prints it, and
+# -s takes both, a name in any spelling ("Omen 1" for omen-1). The first word stays the device's id: lease files, the log and
+# other tools go by it, so change the name, not the id.
 # A target reached over Tailscale needs drop=SSH_ALIAS, the ssh host of its Termux: `ad install`
 # sends the APK through R2 (xfer) and that Termux fetches it (drop_pkg=PKG names a Termux app other
 # than com.termux). Its large pulls, pushes, screenshots, recordings and logs go through R2 too, with
 # the device's own curl.
 # ad refuses to wipe an app (install --fresh, clear, uninstall) on anything but an emulator. wipe=ok on
-# a line allows it there: only for a test device that holds nothing of yours.
+# a line allows it there: only for a test device that holds nothing of yours. keep=PKG[,PKG...] beside it names the apps
+# that stay all the same, those the device is reached through (its VPN, the Termux of drop=).
 # front=PKG[,PKG...] on a phone someone carries: ad sends input to it and takes pictures of its screen only
 # while one of those apps is in front. AD_ANYWHERE=1 lets one command through. Give every line that
 # reaches the same phone the same front=. hw=SERIALNO (its `getprop ro.serialno`) also catches the phone
@@ -13,8 +17,8 @@
 phone    <tailscale-host-or-ip>:5555 drop=phone-termux front=com.example.app hw=<serialno>
 tablet   <tailscale-host-or-ip>:5555 drop=tablet-termux
 # A remote emulator slot: adb runs on SSH_ALIAS (an ssh host from ~/.ssh/config), and HOST:PORT is
-# the emulator's serial as that host sees it. `ad lease acquire --any` takes it before the local
-# emulators. Fields:
+# the emulator's serial as that host sees it. `ad lease acquire --any` takes it after the local
+# emulators, in the order of this file. Fields:
 #   via=SSH_ALIAS   the host adb runs on
 #   adb=PATH        the adb on that host (default `adb`)
 #   start=SCRIPT    boots the emulator; exits 3 and prints the line "already running" when one is
@@ -25,6 +29,8 @@ tablet   <tailscale-host-or-ip>:5555 drop=tablet-termux
 #                   `ad there` then runs whole scripts on it, and needs bwrap (bubblewrap), Python with Pillow, and
 #                   rsync there; add ImageMagick and ffmpeg for films and close-ups
 #   any=no          `lease acquire --any` never takes it; a lease that names it does
+#   quiet=yes       the host is used for other work too: it is leased only while nobody works there. `ad` looks at its load,
+#                   its graphics card and its agents' sessions first (host-busy.py; needs Python there)
 #   wake=COMMAND    a command on this machine; `COMMAND wake` wakes the host when it sleeps. ad never
 #                   runs it, only says so when the host does not answer
 # The scripts live in that host's home and are run with bash; in them and in adb=, `~/` means that home.

@@ -18,9 +18,8 @@ side, rough corners, text touching an icon. They come from four gaps:
 1. **List the surface.** From the diff, write down every element, screen and state the
    change touches: default, pressed or selected, disabled, empty, long text, error.
    Include the existing siblings it has to match.
-2. **Pick the device.** Iterate on an emulator, a remote slot first: it has a real GPU, and `emu`
-   and `emu2` render on the CPU. Do the final look
-   on the phone for phones and on
+2. **Pick the device.** Iterate on an emulator (`lease acquire --any`). `local-1` and `local-2` render on the
+   CPU, so look at blur, glass and shaders on `htc`. Do the final look on `htc` for phones and on
    `tablet` (a real GPU) for tablet or landscape layouts. Run `ad -s X top`
    first. Record or touch a real device only when the user asked for a device check, or
    the launcher or your app is in front.
@@ -35,11 +34,10 @@ side, rough corners, text touching an icon. They come from four gaps:
    each one back to the value you recorded. Don't use `reset` or a guessed default:
    a device may carry a deliberate size, density or theme that `reset` would wipe.
 5. **Check motion.** If the change appears, expands, slides or transitions, run
-   `ad -s phone frames 3 out/anim -- tap "<trigger>"`. Read `sheet.png` for the
+   `ad -s htc frames 3 out/anim -- tap "<trigger>"`. Read `sheet.png` for the
    sequence, then crop the frames where edges move:
    `magick out/anim/f012.png -crop 400x200+80+60 +repage -filter point -resize 400% out/f012-zoom.png`.
-   Judge how it looks on a slot with a GPU (a remote one) or the phone, and frame times on the phone only: a
-   local slot renders on the CPU, so its motion isn't real.
+   Judge motion and frame times on `htc`: a local slot renders on the CPU, so its motion isn't real.
 6. **Independent review.** This is part of "done", not optional. You built the change,
    so you see what you intended; a fresh agent sees what is there. Give the reviewer only:
    - the crop and full-screen paths, plus the folder's `zoom-index.tsv` (each crop's real

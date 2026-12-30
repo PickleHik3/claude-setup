@@ -147,6 +147,9 @@ for d in phone 10.0.0.1:5555; do
   check "raw uninstall is refused on $d" '! "$AD" -s '$d' adb uninstall com.x 2>/dev/null && ! wiped'
 done
 check "a second route to the same phone is refused too" '! "$AD" -s phone-usb install "$T/a.apk" --fresh 2>/dev/null && ! wiped'
+printf 'agents 10.0.0.3:5555 wipe=ok keep=com.way.in,io.net\n' >"$T/keept"
+keeps() { AD_TARGETS="$T/keept" AD_NO_LEASE=1 "$AD" -s agents "$@" 2>"$T/err"; }
+check "wipe=ok wipes any app but those of keep=" 'keeps clear com.x && wiped && : >"$T/calls" && ! keeps clear com.way.in && ! keeps shell "pm uninstall io.net" && ! keeps adb uninstall io.net && ! keeps install "$T/a.apk" --fresh && ! wiped'
 for c in "am force-stop a; pm clear com.x" "am force-stop a;pm clear com.x" "true&&pm clear com.x" "(pm clear com.x)" \
   "sh -c 'pm clear com.x'" "/system/bin/pm clear com.x" "cmd package uninstall com.x" "pm uninstall --user 0 com.x" 'pm "clear" com.x'; do
   check "refused on the phone: $c" '! "$AD" -s phone shell "$c" 2>/dev/null && ! wiped'
@@ -373,8 +376,24 @@ check "a remote target that just answered is not asked again, until a command on
 check "fifteen single calls over the relay get one hint" 'rm -f "$T"/leases/.far.*; for i in $(seq 17); do "$AD" -s remote shell true 2>&1; done >"$T/out"; [ "$(grep -c "there SCRIPT" "$T/out")" = 1 ]'
 unset OUT S
 
-cp "$T/targets" "$T/two"; sed '/^byname/b;/^farslot/b;d' "$T/two" >"$T/anyt"
-check "--any takes the slot that is open to all, never one marked any=no" '(export AD_TARGETS="$T/anyt" AD_LEASES="$T/anyl"; for i in 1 2 3 4; do AD_OWNER=any$i "$AD" lease acquire --any t 2>/dev/null; done >"$T/out"; grep -q "leased farslot" "$T/out" && ! grep -q "leased byname" "$T/out")'
+# --any: the local slots (down here, with memory to start one), then the remote ones as the file lists them.
+sed '/^byname/b;/^farslot/b;d' "$T/targets" >"$T/anyt"; echo "MemAvailable: 99999999 kB" >"$T/roomy"; echo "MemAvailable: 1000 kB" >"$T/full"
+any() { rm -rf "$T/anyl"; for i in 1 2 3 4; do AD_TARGETS="${1:-$T/anyt}" AD_LEASES="$T/anyl" AD_OWNER=any$i "$AD" lease acquire --any t 2>>"$T/err"; done | sed 's/ for.*//' | paste -sd,; }
+check "--any takes the local slots first, then the remote ones, never one marked any=no" 'o="$(AD_MEMINFO="$T/roomy" any)"; [ "$o" = "leased local-2,leased local-1,leased farslot" ]'
+check "--any passes over a local slot there is no memory to start" '[ "$(AD_MEMINFO="$T/full" any)" = "leased farslot" ]'
+# quiet=yes: python3 on the far host stands in for host-busy.py and says $AT_WORK.
+printf '#!/usr/bin/env bash\n[ "$*" = "-I -" ] || exec /usr/bin/python3 "$@"\ncat >/dev/null; echo asked >>"$T/calls"; [ -z "${AT_WORK:-}" ] || printf "%%b\\n" "$AT_WORK"; exit ${BUSY_RC:-0}\n' >"$T/far/python3"; chmod +x "$T/far/python3"
+printf 'pc1 10.0.1.2:5555 via=farhost start=a stop=b quiet=yes name=pc-1\npc2 10.0.1.3:5555 via=farhost start=a stop=b quiet=yes\nnapping 10.0.1.4:5555 via=asleep start=a stop=b quiet=yes\n' >"$T/quiet"
+q() { AD_TARGETS="$T/quiet" AD_LEASES="$T/quietl" "$AD" "$@"; }
+check "a computer at work on something else is not leased, by name" '! AT_WORK="python uses 5 cores\nan agent" q -s pc1 lease acquire t 2>"$T/err" && grep -q "pc-1 is not to be leased now, its computer is in use: python uses 5 cores; an agent" "$T/err"'
+check "nor by --any, which asks it once" 'rm -f "$T/err"; [ -z "$(AT_WORK=x AD_MEMINFO="$T/full" any "$T/quiet")" ] && [ "$(grep -c asked "$T/calls")" = 4 ] && grep -q "its computer is in use: x" "$T/err"'
+check "nor when its load cannot be read" '! BUSY_RC=1 q -s pc1 lease acquire t 2>"$T/err" && grep -q "could not be read" "$T/err"'
+check "the user's yes leases it all the same" 'AT_WORK=x AD_YES=1 q -s pc2 lease acquire t | grep -q "leased pc2"'
+check "at rest it is leased, and its holder extends the lease whatever runs there" 'q -s pc1 lease acquire t | grep -q "leased pc-1" && AT_WORK=x q -s pc1 lease acquire t | grep -q "leased pc-1"'
+check "one that sleeps is not at work" 'q -s napping lease acquire t | grep -q "leased napping"'
+check "a name is taken in any spelling, and the id with it" 'for n in "PC 1" pc1 pc-1 Pc_1; do q -s "$n" lease release; q -s pc1 lease acquire t; done >"$T/out" && [ "$(grep -c "released pc-1" "$T/out")" = 4 ] && [ -f "$T/quietl/pc1" ] && [ ! -e "$T/quietl/pc-1" ]'
+check "the local slots too" 'q -s "Local 2" lease acquire t | grep -q "leased local-2" && [ -f "$T/quietl/emu2" ] && q lease status | grep -q "^local-2 is leased by"'
+check "devices shows the name, with the id where the dock reads it" 'q devices 2>/dev/null | grep -qE "^emulators: local-1, id emu \(.*\)  local-2, id emu2 \(.*\)  pc-1, id pc1 \(.*\)  pc2 \("'
 check "that one is leased by its name" 'AD_TARGETS="$T/anyt" AD_LEASES="$T/anyl" "$AD" -s byname lease acquire t | grep -q "leased byname"'
 check "a host that does not answer names the command that wakes it" '! "$AD" -s sleeper top 2>"$T/err" && grep -q "run .wakeit wake., then try again" "$T/err"'
 check "without wake= it suggests ssh" '! "$AD" -s plain top 2>"$T/err" && grep -q "try: ssh asleep true" "$T/err"'

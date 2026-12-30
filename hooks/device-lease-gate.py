@@ -175,6 +175,7 @@ def main():
              "Leave it and ask; `ad` still reads logs (logcat, crash, top)." % (serial, said))
     elif hit:
         serial, key, fields = hit
+        key = fields.get("name") or key
         minutes = max(1, (int(fields.get("expires", "0")) - now + 59) // 60)
         deny("Another session holds the lease on %s (%s; up to %d min left), so this adb command to %s "
              "was not run, reads included. Wait for the device (`ad -s %s lease acquire --wait \"purpose\"`) "

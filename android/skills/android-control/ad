@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ad — drive Android devices: pick and connect a device, boot the emulator, look and act fast
 # over adb, set test conditions, read logs.
-# Target: `ad -s NAME|SERIAL|MODEL|emu|emu2 CMD`, else $ANDROID_SERIAL, else the only device.
+# Target: `ad -s NAME|SERIAL|MODEL CMD`, else $ANDROID_SERIAL, else the only device.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -50,7 +50,7 @@ connect_target() {
 # Remote targets: a line with via=SSH_ALIAS runs adb ON that ssh host (HOST:PORT is the serial as
 # seen from there; it is never resolved here). adb=PATH names the remote adb (default `adb`). With
 # start=SCRIPT and stop=SCRIPT (paths relative to the remote home, run with `bash`) the line is a
-# remote emulator slot: leased, started and stopped like emu/emu2, and taken first by --any. any=no
+# remote emulator slot: leased, started and stopped like a local one, and taken by --any after those. any=no
 # keeps it out of --any: only a lease that names it gets it.
 # wake=COMMAND names a local command whose `wake` wakes a host that sleeps; ad only suggests it.
 # One ssh connection per host is reused (ControlMaster), so a call costs about 0.4 s (the remote
@@ -88,9 +88,9 @@ rdevices() { RTIMEOUT=8 rcmd "$1" bash -c '"$0" connect "$1" >/dev/null 2>&1; "$
 rprobe_die() { # <target> <rc> [output]: say why a probe of its host failed
   local via wake; via="$(target_field "$1" via)"; wake="$(target_field "$1" wake)"
   case $2 in
-    255) die "cannot reach ssh host '$via' for $1 ($([ -n "$wake" ] && echo "it may be asleep: run '$wake wake', then try again" || echo "try: ssh $via true"))" ;;
-    124) die "$1: adb on '$via' did not answer within 8 s (its adb server may be restarting; try again${wake:+. If the host is asleep, run '$wake wake' first})" ;;
-    *)   die "$1: ssh to '$via' works but its adb failed (exit $2; check adb= in the targets file)${3:+: $(tail -1 <<<"$3")}" ;;
+    255) die "cannot reach ssh host '$via' for $(nm "$1") ($([ -n "$wake" ] && echo "it may be asleep: run '$wake wake', then try again" || echo "try: ssh $via true"))" ;;
+    124) die "$(nm "$1"): adb on '$via' did not answer within 8 s (its adb server may be restarting; try again${wake:+. If the host is asleep, run '$wake wake' first})" ;;
+    *)   die "$(nm "$1"): ssh to '$via' works but its adb failed (exit $2; check adb= in the targets file)${3:+: $(tail -1 <<<"$3")}" ;;
   esac
 }
 rstate() { local out; out="$(rdevices "$1" 2>/dev/null)" || return; awk -v s="$(rserial "$1")" '$1==s {print $2; exit}' <<<"$out"; }   # adb state, empty when absent; fails when unreachable
@@ -98,19 +98,19 @@ rslot_up() { [ "$(rstate "$1")" = device ]; }
 rslot_start() { # <target>: boot its emulator unless one is up or booting; 10 = it already was, 0 = started, 1 = the script failed, 255 = its host dropped off meanwhile (dies when the probe fails)
   local st rc=0 out
   st="$(rstate "$1")" || rprobe_die "$1" $?
-  [ "$st" = device ] && { echo "$1 is already running" >&2; return 10; }
+  [ "$st" = device ] && { echo "$(nm "$1") is already running" >&2; return 10; }
   if [ -n "$st" ]; then
     # offline/unauthorized is either a boot in progress or a stale entry of a dead emulator:
     # drop the entry and look again; a boot comes back the same way, a dead emulator is gone.
     RTIMEOUT=8 rcmd "$1" "$(rbin "$1")" disconnect "$(rserial "$1")" </dev/null >/dev/null 2>&1 || true
     st="$(rstate "$1")" || rprobe_die "$1" $?
-    [ -n "$st" ] && { echo "$1 is already $([ "$st" = device ] && echo running || echo "booting (adb: $st)")" >&2; return 10; }
+    [ -n "$st" ] && { echo "$(nm "$1") is already $([ "$st" = device ] && echo running || echo "booting (adb: $st)")" >&2; return 10; }
   fi
-  echo "ad: starting $1 on $(target_field "$1" via)" >&2
+  echo "ad: starting $(nm "$1") on $(target_field "$1" via)" >&2
   out="$(mktemp)"
   { rcmd "$1" bash "$(rpath "$(target_field "$1" start)")" </dev/null | tee "$out"; rc=${PIPESTATUS[0]}; } || true   # streams as it runs
   # Start-script contract: exit 3 with an "already running" line = an emulator was running there, nothing launched.
-  if [ $rc = 3 ] && grep -qx 'already running' "$out"; then rm -f "$out"; echo "$1 was already starting on its host" >&2; return 10; fi
+  if [ $rc = 3 ] && grep -qx 'already running' "$out"; then rm -f "$out"; echo "$(nm "$1") was already starting on its host" >&2; return 10; fi
   rm -f "$out"
   [ $rc != 255 ] || return 255
   [ $rc = 0 ] || return 1   # 1: the script failed, maybe after launching
@@ -124,25 +124,40 @@ rslot_boot_wait() { # <target>: wait up to 3 min for sys.boot_completed
     [ $gone -lt 3 ] || rprobe_die "$1" 255   # one lost probe is a blip, three in a row a host that is gone
     sleep 2
   done
-  die "$1 did not finish booting within 3 minutes. If it is stuck, run 'ad -s $1 emu stop', then 'ad -s $1 emu start' again"
+  die "$(nm "$1") did not finish booting within 3 minutes. If it is stuck, run 'ad -s $(nm "$1") emu stop', then 'ad -s $(nm "$1") emu start' again"
 }
 rslot_stop() { RTIMEOUT=180 rcmd "$1" bash "$(rpath "$(target_field "$1" stop)")" </dev/null; }   # bounded: a hung stop cannot hold its slot forever   # callers die with "<target>: its stop script failed" when they must
 
-# Local emulator slots. `emu` is AVD tl16 (writable, keeps installs and settings between boots).
-# emu2 is a -read-only copy of AVD tl16b, so it can run beside emu; it loses installs
+# Local emulator slots. `emu` (local-1) is AVD tl16 (writable, keeps installs and settings between boots).
+# emu2 (local-2) is a -read-only copy of AVD tl16b, so it can run beside emu; it loses installs
 # and settings when stopped. emu2 stays up EMU_KEEP after its lease ends (`emu reap`). Each runs as a user service; the pool ones are one template unit.
 SLOTS="emu emu2"
 STAYS_UP=emu                 # never stopped for being idle: each start is a cold boot, and it writes little at rest
 MEMINFO="${AD_MEMINFO:-/proc/meminfo}"
 MIN_FREE_GIB=8               # refuse a start when less than this much memory is available
 BOOT_GAP=20                  # seconds between two emulator launches (read-only copies crash if closer)
-slot_field() { # <slot> serial|unit|avd; empty when <slot> is not a slot
+slot_field() { # <slot> serial|unit|avd|name; empty when <slot> is not a slot
   case "$1:$2" in
-    emu:serial) echo emulator-5554 ;;  emu:unit) echo android-emulator ;;            emu:avd) echo tl16 ;;
-    emu2:serial) echo emulator-5556 ;; emu2:unit) echo android-emulator-pool@5556 ;; emu2:avd) echo tl16b ;;
+    emu:serial) echo emulator-5554 ;;  emu:unit) echo android-emulator ;;            emu:avd) echo tl16 ;;    emu:name) echo local-1 ;;
+    emu2:serial) echo emulator-5556 ;; emu2:unit) echo android-emulator-pool@5556 ;; emu2:avd) echo tl16b ;; emu2:name) echo local-2 ;;
   esac
 }
 is_slot() { [ -n "$(slot_field "$1" serial)" ]; }
+# A device has an id (a local slot's in SLOTS, else the first word of its line in $TARGETS) and may have a name (name=
+# on that line). Everything here and every tool that reads the lease files, the log or $TARGETS goes by the id;
+# people and agents read and type the name. -s takes both, a name in any spelling: "Omen 1", omen1, omen-1.
+nm() { # <id>: its name
+  local n; n="$(slot_field "$1" name)"; [ -n "$n" ] || n="$(target_field "$1" name)"; echo "${n:-$1}"
+}
+id_of() { # <what -s was given>: the id of the device with that name; anything else comes back as it is
+  local k n want="${1,,}"; want="${want//[ _-]/}"
+  if ! is_slot "$1" && [ -z "$( [ ! -f "$TARGETS" ] || rserial "$1")" ]; then
+    for k in $SLOTS; do n="$(slot_field "$k" name)"; [ "${n//-/}" != "$want" ] || { echo "$k"; return; }; done
+    k="$([ ! -f "$TARGETS" ] || awk -v w="$want" '!/^#/ && NF { for (i = 3; i <= NF; i++) { if ($i ~ /^#/) break; if (index($i, "name=") == 1) { n = tolower(substr($i, 6)); gsub(/[_-]/, "", n); if (n == w) { print $1; exit } } } }' "$TARGETS")"
+    [ -z "$k" ] || { echo "$k"; return; }
+  fi
+  echo "$1"
+}
 slot_up() { devices | awk -v s="$(slot_field "$1" serial)" '$1==s {f=1} END {exit !f}'; }
 slot_active() { systemctl --user is-active -q "$(slot_field "$1" unit)"; }
 mem_free_gib() { awk '/^MemAvailable:/ {print int($2 / 1048576)}' "$MEMINFO"; }
@@ -153,7 +168,7 @@ ensure_emu() { # <slot>
   serial="$(slot_field "$slot" serial)"; unit="$(slot_field "$slot" unit)"
   systemctl --user cat "$unit" >/dev/null 2>&1 || die "no $unit user service on this machine"
   if ! slot_up "$slot"; then
-    echo "ad: starting $slot (a cold boot, about 80 s)" >&2
+    echo "ad: starting $(nm "$slot") (a cold boot, about 80 s)" >&2
     watch=20
     # One launch at a time across every session, and none within BOOT_GAP s of the last one
     # (its time is kept in .boot.last, so only a second launch waits out the gap).
@@ -184,7 +199,7 @@ ensure_emu() { # <slot>
     fi
     sleep 1
   done
-  die "$slot did not finish booting in 5 min: journalctl --user -u $unit"
+  die "$(nm "$slot") did not finish booting in 5 min: journalctl --user -u $unit"
 }
 
 # That a remote target answered: asking takes a connection of its own (0.5 s over the relay), so the answer holds
@@ -201,19 +216,19 @@ pick() {
     local rc=0; out="$(rdevices "$want" 2>&1)" || rc=$?
     [ $rc = 0 ] || rprobe_die "$want" $rc "$out"
     awk -v s="$(rserial "$want")" '$1==s && $2=="device" {f=1} END {exit !f}' <<<"$out" && { mkdir -p "$LEASES"; : >"$up"; rserial "$want"; return; }
-    if is_rslot "$want"; then die "$want is not running. Start it with 'ad -s $want emu start' (lease it first)"; fi
-    die "$want: adb on $via cannot reach $(rserial "$want")"
+    if is_rslot "$want"; then die "$(nm "$want") is not running. Start it with 'ad -s $(nm "$want") emu start' (lease it first)"; fi
+    die "$(nm "$want"): adb on $via cannot reach $(rserial "$want")"
   fi
   if is_slot "$want"; then
     slot_up "$want" && { slot_field "$want" serial; return; }
-    die "$want is not running. Start it with 'ad -s $want emu start' (lease it first)$([ "$(slot_field "$want" avd)" = tl16b ] && echo ". It is read-only: a fresh start has nothing from earlier runs, so install your build again")"
+    die "$(nm "$want") is not running. Start it with 'ad -s $(nm "$want") emu start' (lease it first)$([ "$(slot_field "$want" avd)" = tl16b ] && echo ". It is read-only: a fresh start has nothing from earlier runs, so install your build again")"
   fi
   if [ -n "$want" ] && addr="$(target_addr "$want")"; then connect_target "$addr"; return; fi
   list="$(devices)"
   n="$(grep -c . <<<"$list" || true)"
   if [ -z "$want" ]; then
     [ "$n" = 1 ] && { awk '{print $1}' <<<"$list"; return; }
-    [ "$n" = 0 ] && die "no device connected. Named targets: $(names). Local: ad -s emu emu start"
+    [ "$n" = 0 ] && die "no device connected. Named targets: $(names). Local: ad -s local-1 emu start"
     die "$n devices connected; choose one with -s NAME|SERIAL:\n$list"
   fi
   awk -v w="$want" '$1==w {f=1} END {exit !f}' <<<"$list" && { echo "$want"; return; }
@@ -268,6 +283,7 @@ lease_write() { # <key> <expires> <purpose> <started_emu>   (call under lease_lo
   [ "$(lease_get "$1" owner)" != "$OWNER" ] || serial="$(lease_get "$1" serial)"
   [ -n "$serial" ] || serial="$(lease_serial "$1")"
   [ -z "$serial" ] || echo "serial=$serial" >> "$(lease_file "$1").tmp"
+  [ "$(nm "$1")" = "$1" ] || echo "name=$(nm "$1")" >> "$(lease_file "$1").tmp"   # for the hook's message
   # The Herdr terminal (HC_TERMINAL_ID, e.g. t142) of the agent holding it, so a dock can sit beside that agent's
   # pane. Kept when the same owner rewrites the lease from a shell without one.
   # terminal_core names the herdr core it belongs to (its socket's name, `default` for the usual one), since a bare
@@ -289,22 +305,38 @@ lease_try() { # <key> <minutes> <purpose>: take or extend; exit 3 when someone e
   lease_mine "$1" || rm -f "$(lease_file "$1")"
   lease_write "$1" $(( $(date +%s) + $2 * 60 )) "$3" "$started"
 }
-lease_try_any() { # <minutes> <purpose> [remote slot ...]: lease the first free slot, a running one first; prints it
-  local k pass mins="$1" purpose="$2"; shift 2
-  for k in "$@"; do   # remote emulators first: faster and GPU-rendered (the caller probes them before the lock)
-    lease_live "$k" && continue
-    lease_try "$k" "$mins" "$purpose" && { echo "$k"; return 0; }
-  done
+lease_try_local() { # <minutes> <purpose>: lease the first free local slot, a running one first; prints it
+  local k pass
   for pass in running any; do
     for k in emu2 emu; do   # the pool slot first, so throwaway work stays off emu's kept state
-      [ $pass = running ] && ! slot_up "$k" && continue
+      slot_up "$k" || { [ $pass = any ] && [ "$(mem_free_gib)" -ge "$MIN_FREE_GIB" ]; } || continue   # one that could not start now is no use
       lease_live "$k" && continue
-      lease_try "$k" "$mins" "$purpose" && { echo "$k"; return 0; }
+      lease_try "$k" "$1" "$2" && { echo "$k"; return 0; }
     done
   done
   return 1
 }
-rcandidates() { local k; for k in $(rslots); do [ "$(target_field "$k" any)" = no ] && continue; lease_live "$k" && continue; rdevices "$k" >/dev/null 2>&1 && echo "$k"; done; return 0; }   # free, reachable remote slots --any may take
+lease_any() { # <minutes> <purpose>: lease the first free slot and print it: a local one, else the remote ones in the order of $TARGETS
+  local k via why busy=" "
+  lease_locked lease_try_local "$1" "$2" && return
+  for k in $(rslots); do   # their hosts are asked outside the lock, so that never holds up other sessions
+    via="$(target_field "$k" via)"
+    [ "$(target_field "$k" any)" != no ] && ! lease_live "$k" && [[ "$busy" != *" $via "* ]] || continue
+    rdevices "$k" >/dev/null 2>&1 || continue
+    why="$(host_busy "$k")"; [ -z "$why" ] || { busy="$busy$via "; echo "ad: $why" >&2; continue; }
+    lease_locked lease_try "$k" "$1" "$2" && { echo "$k"; return; }
+  done
+  return 1
+}
+# quiet=yes on a remote target: its host is also used for other work, by people and agents who take no lease. It is
+# leased only while nobody works there (host-busy.py says who does). A host that is asleep is not at work.
+host_busy() { # <target>: why not to lease it now, in one line; nothing when it may be
+  [ "$(target_field "$1" quiet)" = yes ] && [ "${AD_YES:-0}" != 1 ] || return 0
+  local out rc=0
+  out="$(RTIMEOUT=20 rcmd "$1" python3 -I - <"$HERE/host-busy.py" 2>/dev/null)" || rc=$?
+  case $rc in 0) ;; 255) return 0 ;; *) out="its load could not be read (exit $rc)" ;; esac
+  [ -z "$out" ] || echo "$(nm "$1") is not to be leased now, its computer is in use: ${out//$'\n'/; }"
+}
 lease_locked() { mkdir -p "$LEASES"; ( flock -w 10 9 || die "lease lock busy"; "$@" ) 9>"$LEASES/.lock"; }
 # A remote stop is slow, so the stopper holds the slot with a short reservation (its own owner and a
 # unique token) and renews it every 60 s until the stop script exits; the lease file is deleted only
@@ -347,7 +379,7 @@ rstop_reserved() { # <key> <owner> <purpose> [due]: stop a remote slot while hol
 lease_end() { lease_mine "$1" && lease_write "$1" "$(date +%s)" "$(lease_get "$1" purpose)" "$(lease_get "$1" started_emu)"; return 0; }   # <key>   (under lease_locked)
 lease_holder() { # one line describing the holder of <key>
   local exp; exp="$(lease_get "$1" expires)"; local left=$(( ${exp:-0} - $(date +%s) ))
-  echo "$1 is leased by $(lease_get "$1" owner) for \"$(lease_get "$1" purpose)\", $((left / 60)) min left"
+  echo "$(nm "$1") is leased by $(lease_get "$1" owner) for \"$(lease_get "$1" purpose)\", $((left / 60)) min left"
 }
 lease_touch() { # extend my lease on every command that changes the device
   local key="$1" exp now; now=$(date +%s); exp="$(lease_get "$key" expires)"; exp="${exp:-0}"
@@ -357,9 +389,9 @@ lease_touch() { # extend my lease on every command that changes the device
 need_lease() { # <key>: die unless this session holds it
   [ "${AD_NO_LEASE:-0}" = 1 ] && return
   lease_mine "$1" && { lease_locked lease_touch "$1"; if is_slot "$1"; then seen_check "$1"; fi; return 0; }
-  if lease_live "$1"; then die "$(lease_holder "$1"). Wait with: ad -s $1 lease acquire --wait \"<purpose>\""; fi
-  local was=""; is_slot "$1" && [ -f "$SEEN/$1.$OWNER" ] && was=" You drove $1 before: it may have been reaped or used by another session since, so check what is installed before you rely on it."
-  die "no lease on $1. Take it first: ad -s $1 lease acquire \"<purpose>\" (release it when done).$was"
+  if lease_live "$1"; then die "$(lease_holder "$1"). Wait with: ad -s $(nm "$1") lease acquire --wait \"<purpose>\""; fi
+  local was=""; is_slot "$1" && [ -f "$SEEN/$1.$OWNER" ] && was=" You drove $(nm "$1") before: it may have been reaped or used by another session since, so check what is installed before you rely on it."
+  die "no lease on $(nm "$1"). Take it first: ad -s $(nm "$1") lease acquire \"<purpose>\" (release it when done).$was"
 }
 
 # A resumed agent must not trust a slot it left: pool slots reset on every restart, and another
@@ -382,15 +414,15 @@ seen_check() { # <slot>
   [ -n "$mine" ] && [ "$mine" = "$cur" ] && [ "$last" = "$OWNER" ] && return 0
   if [ -n "$mine" ]; then
     if [ -n "$last" ] && [ "$last" != "$OWNER" ]; then
-      why="another session drove $1 since your last command: what you installed or set there may be changed or gone"
+      why="another session drove $(nm "$1") since your last command: what you installed or set there may be changed or gone"
     elif [ "$(slot_field "$1" avd)" = tl16b ]; then
-      why="$1 restarted since your last command, and it is read-only: everything you installed, cleared or set there is gone"
+      why="$(nm "$1") restarted since your last command, and it is read-only: everything you installed, cleared or set there is gone"
     else
-      why="$1's data was reset since your last command: what you installed or set there is gone"
+      why="$(nm "$1")'s data was reset since your last command: what you installed or set there is gone"
     fi
   fi
   seen_mark "$1"
-  [ -z "$why" ] || die "$why. Check with 'ad -s $1 pkgs' and 'ad -s $1 top', reinstall or redo setup, then rerun (this warning shows once)."
+  [ -z "$why" ] || die "$why. Check with 'ad -s $(nm "$1") pkgs' and 'ad -s $(nm "$1") top', reinstall or redo setup, then rerun (this warning shows once)."
 }
 # What the user last said about a personal phone (a target with front=), for every session until they say
 # otherwise. A dotfile beside the leases, one per phone however it is reached (hw=).
@@ -398,8 +430,8 @@ word_file() { local hw; hw="$(target_field "$1" hw)"; echo "$LEASES/.word.${hw:-
 word_get() { local f; f="$(word_file "$1")"; [ ! -f "$f" ] || sed -n "s/^$2=//p" "$f" | head -1; }   # <target> word|said|at
 word_say() { # <target>: that word in one line
   local w; w="$(word_get "$1" word)"
-  if [ -z "$w" ]; then echo "$1: no word from the user yet: ask before you use it"
-  else echo "$1: $w since $(date -d "@$(word_get "$1" at)" '+%d %b %H:%M'), by the user's word: $(word_get "$1" said)"; fi
+  if [ -z "$w" ]; then echo "$(nm "$1"): no word from the user yet: ask before you use it"
+  else echo "$(nm "$1"): $w since $(date -d "@$(word_get "$1" at)" '+%d %b %H:%M'), by the user's word: $(word_get "$1" said)"; fi
 }
 word_serials() { # <target>: each serial raw adb may know this phone by, for hooks/device-lease-gate.py
   local n hw; hw="$(target_field "$1" hw)"; [ -z "$hw" ] || echo "$hw"
@@ -445,45 +477,46 @@ lease_cmd() { # ad -s KEY lease acquire [--for MIN] [--wait] "purpose" | acquire
   local key="$1" sub="${2:-status}"; shift 2 || true
   case "$sub" in
     acquire)
-      local mins=30 wait=0 purpose="" any=0 got
+      local mins=30 wait=0 purpose="" any=0 got why
       while [ $# -gt 0 ]; do case "$1" in --for) mins="$2"; shift 2 ;; --wait) wait=1; shift ;; --any) any=1; shift ;; *) purpose="$1"; shift ;; esac; done
-      [ -n "$purpose" ] || die "say what the lease is for: ad -s $key lease acquire \"<purpose>\""
+      [ -n "$purpose" ] || die "say what the lease is for: ad -s $(nm "$key") lease acquire \"<purpose>\""
       local phone=""
       [ $any = 1 ] || phone="$(phone_of "${TARGET:-emu}")"
       [ -z "$phone" ] || { busy_gate "$phone"; word_say "$phone" >&2; }
       local deadline=$(( $(date +%s) + 30 * 60 ))
       if [ $any = 1 ]; then
-        is_slot "$key" || is_rslot "$key" || die "--any picks an emulator slot; drop -s $key, or use -s emu"
+        is_slot "$key" || is_rslot "$key" || die "--any picks an emulator slot; drop -s $(nm "$key")"
         while :; do
-          # ssh probes run outside the lock, so they never hold up other sessions
-          if got="$(lease_locked lease_try_any "$mins" "$purpose" $(rcandidates))"; then
-            echo "leased $got for $mins min: $purpose"; return
+          if got="$(lease_any "$mins" "$purpose")"; then
+            echo "leased $(nm "$got") for $mins min: $purpose"; return
           fi
-          [ $wait = 1 ] && [ "$(date +%s)" -lt $deadline ] || die "every emulator slot is leased:\n$(lease_status)"
-          echo "ad: every emulator slot is leased; waiting" >&2; sleep 20
+          [ $wait = 1 ] && [ "$(date +%s)" -lt $deadline ] || die "no emulator is free:\n$(lease_status)"
+          echo "ad: no emulator is free; waiting" >&2; sleep 20
         done
       fi
       while :; do
         busy_gate "$phone"   # they may have taken it back while this waited
-        if lease_locked lease_try "$key" "$mins" "$purpose"; then
-          echo "leased $key for $mins min: $purpose"; return
+        why=""; lease_live "$key" || why="$(host_busy "$key")"
+        if [ -z "$why" ] && lease_locked lease_try "$key" "$mins" "$purpose"; then
+          echo "leased $(nm "$key") for $mins min: $purpose"; return
         fi
-        [ $wait = 1 ] && [ "$(date +%s)" -lt $deadline ] || die "$(lease_holder "$key")"
-        echo "ad: $(lease_holder "$key"); waiting" >&2; sleep 20
+        [ -n "$why" ] || why="$(lease_holder "$key")"
+        [ $wait = 1 ] && [ "$(date +%s)" -lt $deadline ] || die "$why"
+        echo "ad: $why; waiting" >&2; sleep 20
       done ;;
     release)
-      lease_mine "$key" || { lease_live "$key" && die "$(lease_holder "$key"); not yours to release"; echo "no lease on $key"; return; }
+      lease_mine "$key" || { lease_live "$key" && die "$(lease_holder "$key"); not yours to release"; echo "no lease on $(nm "$key")"; return; }
       # An emulator slot stays up for the next driver: the lease is left behind as ended now, and the
       # reaper stops the emulator (all but STAYS_UP) EMU_KEEP later unless someone leased it meanwhile.
       if is_slot "$key" || is_rslot "$key"; then
         lease_locked lease_end "$key"
         up=0; if is_slot "$key"; then slot_active "$key" && up=1; else [ "$(lease_get "$key" started_emu)" = 1 ] && up=1; fi
-        if [ $up = 1 ] && [ "$key" = "$STAYS_UP" ]; then echo "released $key (its emulator stays up, with what you installed)"
-        elif [ $up = 1 ]; then echo "released $key (its emulator stays up $((EMU_KEEP / 60)) min for the next driver; for a clean one, 'ad -s $key emu stop' before releasing)"
-        else echo "released $key"; fi
+        if [ $up = 1 ] && [ "$key" = "$STAYS_UP" ]; then echo "released $(nm "$key") (its emulator stays up, with what you installed)"
+        elif [ $up = 1 ]; then echo "released $(nm "$key") (its emulator stays up $((EMU_KEEP / 60)) min for the next driver; for a clean one, 'ad -s $(nm "$key") emu stop' before releasing)"
+        else echo "released $(nm "$key")"; fi
         return
       fi
-      rm -f "$(lease_file "$key")"; echo "released $key" ;;
+      rm -f "$(lease_file "$key")"; echo "released $(nm "$key")" ;;
     status) lease_status ;;
     *) die "usage: ad -s DEVICE lease acquire [--for MIN] [--wait] \"purpose\" | release | status\n       ad lease acquire --any [--for MIN] [--wait] \"purpose\"   (first free emulator slot)" ;;
   esac
@@ -493,15 +526,16 @@ lease_status() {
   for f in "$LEASES"/*; do
     [ -f "$f" ] || continue; k="$(basename "$f")"; any=1
     if lease_live "$k"; then echo "$(lease_holder "$k")$([ "$(lease_get "$k" owner)" = "$OWNER" ] && echo ' (you)')"
-    else echo "$k: free (last leased by $(lease_get "$k" owner))"; fi
+    else echo "$(nm "$k"): free (last leased by $(lease_get "$k" owner))"; fi
   done
   [ $any = 1 ] || echo "no leases"
 }
 
-names() { [ -f "$TARGETS" ] && awk '!/^#/ && NF {printf "%s ", $1}' "$TARGETS"; echo "emu emu2"; }
+names() { local k; for k in $([ ! -f "$TARGETS" ] || awk '!/^#/ && NF {print $1}' "$TARGETS") $SLOTS; do printf '%s ' "$(nm "$k")"; done; echo; }
 
 TARGET="${ANDROID_SERIAL:-}"
-if [ "${1:-}" = "-s" ]; then TARGET="${2:?ad: -s needs a name, serial, model or emu|emu2}"; shift 2; fi
+if [ "${1:-}" = "-s" ]; then TARGET="${2:?ad: -s needs a name, serial or model}"; shift 2; fi
+[ -z "$TARGET" ] || TARGET="$(id_of "$TARGET")"
 cmd="${1:-help}"; shift || true
 
 # Every call appends one JSON line (start time, duration, target, command, arguments, exit code,
@@ -538,14 +572,14 @@ ad_log_start "$@"
 
 # Run by `there` on the device's own host: the lease and the emulator are held from the side that started it.
 if [ "${AD_THERE:-}" = there ]; then
-  case "$cmd ${1:-}" in "lease "*|"emu start") echo "$TARGET is held and running: that is done from where this was started"; exit ;; esac
+  case "$cmd ${1:-}" in "lease "*|"emu start") echo "$(nm "$TARGET") is held and running: that is done from where this was started"; exit ;; esac
 fi
 case "$cmd" in
     lease) lease_cmd "$(lease_key "${TARGET:-emu}")" "$@"; exit ;;
     word)  word_cmd "$@"; exit ;;
     emu)   if [ "${1:-}" = start ] || [ "${1:-}" = stop ]; then
              SLOT="$(lease_key "${TARGET:-emu}")"
-             is_slot "$SLOT" || is_rslot "$SLOT" || die "emu start|stop needs -s emu|emu2 or a remote emulator target"
+             is_slot "$SLOT" || is_rslot "$SLOT" || die "emu start|stop needs -s and an emulator: $(names)"
              need_lease "$SLOT"
            fi ;;
 esac
@@ -626,14 +660,21 @@ screenshot() { # <local png>: at full quality, whatever the link
 }
 # Wiping an app's data is for emulators: on a phone it takes the user's settings, keys and files with
 # it. Fails closed, whatever name or serial the device was reached by; wipe=ok on a target's line in
-# $TARGETS opts a test device in.
+# $TARGETS opts a test device in, except for the packages in its keep=PKG[,PKG...]: those it is reached through.
 is_emulator() {
   [[ "$(sh_ 'getprop ro.boot.qemu; getprop ro.kernel.qemu' </dev/null 2>/dev/null | tr -d '\r')" == *1* ]]
 }
-may_wipe() { # <what>
-  [ "$(target_field "${TARGET:-}" wipe)" != ok ] || return 0
+may_wipe() { # <what> <the package, or the command line that names it>
+  local p
+  if [ "$(target_field "${TARGET:-}" wipe)" = ok ]; then
+    for p in $(target_field "$TARGET" keep | tr , ' '); do
+      [ -n "$2" ] || die "$1: cannot tell which app that is, and $(nm "$TARGET") has some to keep, so nothing was removed"
+      [[ "$2" != *"$p"* ]] || die "$1: $p stays on $(nm "$TARGET"), which is reached through it (keep= in $TARGETS)"
+    done
+    return 0
+  fi
   ! is_emulator || return 0
-  die "$1 wipes the app's data, and ${TARGET:-$S} is not an emulator. Install without --fresh to keep it, and check a first run on an emulator"
+  die "$1 wipes the app's data, and $(nm "${TARGET:-$S}") is not an emulator. Install without --fresh to keep it, and check a first run on an emulator"
 }
 wipes() { # a raw adb or shell command line that would, also inside sh -c '...' or after ; and &&
   local w line="$*"; line="${line//[\"\'\\]/}"
@@ -678,9 +719,9 @@ front_gate() { # call it right before the input or the picture, after any wait
     look="$(sh_ "$LOOK" </dev/null 2>/dev/null | tr -d '\r')" || true
     now="$(sed -n 's/^front=//p' <<<"$look")"; [ -z "$now" ] || break; sleep 0.4
   done
-  [[ "$look" != *ringing=1* ]] || die "not sent: an alarm is going off or a call is there on ${TARGET:-$S}. It is the user's: wait until it is gone"
+  [[ "$look" != *ringing=1* ]] || die "not sent: an alarm is going off or a call is there on $(nm "${TARGET:-$S}"). It is the user's: wait until it is gone"
   [ -z "$now" ] || [[ ",$want," != *",$now,"* ]] || return 0
-  die "not sent: ${now:-nothing that can be told (screen off or locked?)} is in front on ${TARGET:-$S}, not $want. Someone may be using it: leave it and ask. AD_ANYWHERE=1 lets one command through, on a screen the user agreed to"
+  die "not sent: ${now:-nothing that can be told (screen off or locked?)} is in front on $(nm "${TARGET:-$S}"), not $want. Someone may be using it: leave it and ask. AD_ANYWHERE=1 lets one command through, on a screen the user agreed to"
 }
 drives() { # a raw adb or shell command line that sends input or takes the screen's picture or text
   local line="$*"; line="${line//[\"\'\\]/}"; line="${line//dumpsys input/}"
@@ -813,7 +854,7 @@ there() { # [--with PATH]... SCRIPT|- [ARG...]
     rm -rf "$there_d"; exec env -i "${own[@]}" AD_THERE=here "$@"
   fi
   command -v rsync >/dev/null || die "there: rsync is not installed here"
-  bigs="$(env -i "${own[@]}" python3 "$HERE/carry.py" "$there_d/up.tgz" "$HERE" "$TARGET" "$S" "${with[@]}" -- "$@")" || { rm -rf "$there_d"; exit 1; }
+  bigs="$(env -i "${own[@]}" python3 "$HERE/carry.py" "$there_d/up.tgz" "$HERE" "$TARGET" "$S name=$(nm "$TARGET")" "${with[@]}" -- "$@")" || { rm -rf "$there_d"; exit 1; }
   while IFS= read -r f; do [ -z "$f" ] || { p="$(there_big "$f")" || { rm -rf "$there_d"; exit 1; }; big+=("$p" "$f"); }; done <<<"$bigs"
   run="run-$(date +%H%M%S)-$$-$RANDOM"
   mkfifo "$there_d/in"
@@ -1081,7 +1122,7 @@ if [ -n "$VIA" ] && [ "$cmd" != there ] && via_r2; then
   if [ $((now - since)) -gt 120 ]; then since=$now; count=0; fi
   count=$((count + 1)); mkdir -p "$LEASES"
   if [ $count = 15 ]; then
-    echo "ad: that was call 15 to $TARGET in $((now - since)) s, each one over a slow relay. A script of them runs on its host with 'ad -s $TARGET there SCRIPT' (or - for stdin), and what it writes comes back" >&2
+    echo "ad: that was call 15 to $(nm "$TARGET") in $((now - since)) s, each one over a slow relay. A script of them runs on its host with 'ad -s $(nm "$TARGET") there SCRIPT' (or - for stdin), and what it writes comes back" >&2
     since=$((now + 480))
   fi
   echo "$since $count" >"$far"
@@ -1090,11 +1131,12 @@ case "$cmd" in
   # --- devices -----------------------------------------------------------------
   devices) # connected devices, then named targets that are not connected
     adb devices -l | awk 'NR>1 && NF'
-    [ -f "$TARGETS" ] && awk '!/^#/ && NF {print "(target) " $1 " " $2}' "$TARGETS"
-    line=""; for k in $SLOTS; do   # one line: each slot, up or stopped, and who holds it
+    [ -f "$TARGETS" ] && awk '!/^#/ && NF {n = $1; for (i = 3; i <= NF; i++) { if ($i ~ /^#/) break; if (index($i, "name=") == 1) n = substr($i, 6) } print "(target) " n " " $2}' "$TARGETS"
+    # One line: each slot, up or stopped, leased or free. The id stays the word before the bracket: herdr-nightglass reads it there.
+    line=""; for k in $SLOTS; do
       if slot_up "$k"; then st=up; else st=stopped; fi
       if lease_live "$k"; then st="$st, leased"; else st="$st, free"; fi
-      line="$line$k ($st)  "
+      line="$line$(nm "$k"), id $k ($st)  "
     done
     for k in $(rbadname); do echo "ad: skipping remote slot '$k' in $TARGETS: its name must use only letters, digits, . _ -" >&2; done
     for k in $(rtaken); do echo "ad: ignoring remote target '$k' in $TARGETS: that name belongs to a local emulator slot" >&2; done
@@ -1105,7 +1147,7 @@ case "$cmd" in
         st=unreachable; w="$(target_field "$k" wake)"; [ $rc != 255 ] || [ -z "$w" ] || st="unreachable, asleep? $w wake"
       fi
       if lease_live "$k"; then st="$st, leased"; else st="$st, free"; fi
-      line="$k ($st)  $line"
+      n="$(nm "$k")"; [ "$n" = "$k" ] || n="$n, id $k"; line="$line$n ($st)  "
     done
     echo "emulators: ${line}| start: ad -s NAME emu start" ;;
   emu)     # ad -s SLOT emu start|stop, ad emu reap   (local emulators; only `start` boots one)
@@ -1118,7 +1160,7 @@ case "$cmd" in
                  lease_locked lease_write "$SLOT" "$(lease_get "$SLOT" expires)" "$(lease_get "$SLOT" purpose)" 1
                fi
                [ $rc != 255 ] || rprobe_die "$SLOT" 255
-               [ $rc = 1 ] && die "$SLOT: its start script failed (release the lease to stop anything it launched)"
+               [ $rc = 1 ] && die "$(nm "$SLOT"): its start script failed (release the lease to stop anything it launched)"
                rslot_boot_wait "$SLOT"   # also when it was already up: wait for sys.boot_completed
                exit 0
              fi
@@ -1133,10 +1175,10 @@ case "$cmd" in
       stop)  if is_rslot "$SLOT"; then
                rc=0; rslot_stop "$SLOT" || rc=$?
                [ $rc != 255 ] || rprobe_die "$SLOT" 255
-               [ $rc = 0 ] || die "$SLOT: its stop script failed"
+               [ $rc = 0 ] || die "$(nm "$SLOT"): its stop script failed"
                lease_locked lease_write "$SLOT" "$(lease_get "$SLOT" expires)" "$(lease_get "$SLOT" purpose)" 0   # nothing left for a release to stop
-               echo "$SLOT stopped"
-             else systemctl --user stop "$(slot_field "$SLOT" unit)" && echo "$SLOT stopped"
+               echo "$(nm "$SLOT") stopped"
+             else systemctl --user stop "$(slot_field "$SLOT" unit)" && echo "$(nm "$SLOT") stopped"
                lease_locked lease_write "$SLOT" "$(lease_get "$SLOT" expires)" "$(lease_get "$SLOT" purpose)" 0; fi ;;
       reap)  # run by emu-reaper.timer: stop each emulator that no live lease holds
         find "$SEEN" -type f -mtime +2 -delete 2>/dev/null || true
@@ -1147,22 +1189,22 @@ case "$cmd" in
           # and one that comes during the stop is told the reaper holds it.
           tok="$(date +%s%N).$$"
           lease_locked local_claim "$k" "$tok" || continue
-          echo "ad: no lease on $k for $((EMU_KEEP / 60)) min; stopping it"
+          echo "ad: no lease on $(nm "$k") for $((EMU_KEEP / 60)) min; stopping it"
           systemctl --user stop "$(slot_field "$k" unit)" || true
           lease_locked res_drop "$k" "$tok" || true
         done
         for k in $(rslots); do   # a remote emulator only when its expired lease says this tool started it
           lease_locked reap_due "$k" || continue
           RTIMEOUT=8 rcmd "$k" true </dev/null >/dev/null 2>&1 || continue   # host unreachable: try again next run
-          echo "ad: no lease on $k for $((EMU_KEEP / 60)) min; stopping it"   # whatever adb says: the stop script must work with adb dead
+          echo "ad: no lease on $(nm "$k") for $((EMU_KEEP / 60)) min; stopping it"   # whatever adb says: the stop script must work with adb dead
           rc=0; rstop_reserved "$k" reaper "stopping an unleased remote emulator" due || rc=$?
-          if [ $rc != 0 ] && [ $rc != 2 ]; then echo "ad: $k: its stop script failed; the record stays for the next run" >&2; fi
+          if [ $rc != 0 ] && [ $rc != 2 ]; then echo "ad: $(nm "$k"): its stop script failed; the record stays for the next run" >&2; fi
         done ;;
-      *)     die "usage: ad -s emu|emu2 emu start|stop   (ad emu reap: timer)\n       ad -s REMOTE emu start|stop   (a via=/start= target)" ;;
+      *)     die "usage: ad -s NAME emu start|stop   (an emulator; ad emu reap: timer)" ;;
     esac ;;
   reboot)  # ad reboot [--forced]   (an emulator: restart Android, back when apps can start)
     how=proper; for x in "$@"; do case "$x" in --forced) how=forced ;; *) die "usage: ad reboot [--forced]" ;; esac; done
-    is_emulator || die "reboot is for emulators: ${TARGET:-$S} would lose what is running, and its adb over the network"
+    is_emulator || die "reboot is for emulators: $(nm "${TARGET:-$S}") would lose what is running, and its adb over the network"
     brief() { if [ -n "$VIA" ]; then RTIMEOUT=8 rcmd "$TARGET" "$(rbin "$TARGET")" -s "$S" shell "$1" </dev/null; else timeout 8 adb -s "$S" shell "$1" </dev/null; fi 2>/dev/null | tr -d '\r'; }
     was="$(brief 'cat /proc/sys/kernel/random/boot_id')" || was=""
     [ -n "$was" ] || die "cannot read the boot id of ${TARGET:-$S}, so a restart could not be told from none"
@@ -1182,7 +1224,7 @@ case "$cmd" in
     [ -n "$up" ] || die "${TARGET:-$S} was not back 7 minutes after a $how restart; if it is stuck, 'emu stop' and 'emu start' it"
     k="$(lease_key "${TARGET:-$S}")"; ! is_slot "$k" || seen_mark "$k"   # a restart this session made is no surprise to it
     echo "restarted ($how) in $((SECONDS - t0)) s, boot $(brief 'settings get global boot_count' || true)" ;;
-  serial)  [ -z "$VIA" ] || die "$TARGET runs on $VIA: it has no serial here, so Gradle cannot install to it; build the APK and use 'ad -s $TARGET install APK'"
+  serial)  [ -z "$VIA" ] || die "$(nm "$TARGET") runs on $VIA: it has no serial here, so Gradle cannot install to it; build the APK and use 'ad -s $(nm "$TARGET") install APK'"
            echo "$S" ;;   # for ANDROID_SERIAL
   status)  echo "serial:  $S"
            echo "model:   $(sh_ getprop ro.product.manufacturer | tr -d '\r') $(sh_ getprop ro.product.model | tr -d '\r')"
@@ -1360,7 +1402,7 @@ case "$cmd" in
     apk="${1:?ad: install needs an APK}"; shift; fresh=""
     for x in "$@"; do case "$x" in --fresh) fresh=1 ;; *) die "install: unknown option $x" ;; esac; done
     [ -f "$apk" ] || die "install: no such file: $apk"
-    [ -z "$fresh" ] || may_wipe "install --fresh"
+    [ -z "$fresh" ] || may_wipe "install --fresh" "$(pkg_of_apk "$apk" 2>/dev/null || true)"
     alias="$(target_field "$TARGET" drop)"
     if [ -n "$alias" ]; then
       drop_install "$apk" "$alias" "$(target_field "$TARGET" drop_pkg)" "$fresh"
@@ -1377,7 +1419,7 @@ case "$cmd" in
   open)    sh_ am start -W -a android.intent.action.VIEW -d "$1" | grep -E 'Status|Activity|Error' ;;  # deep link
   stop)    sh_ am force-stop "$1" ;;
   kill)    sh_ am kill "$1" ;;      # background process death; app must be in background
-  clear)   may_wipe "clear"; sh_ pm clear "$1" ;;   # first-run state, keeps the APK
+  clear)   may_wipe "clear" "$1"; sh_ pm clear "$1" ;;   # first-run state, keeps the APK
   pkgs)    # ad pkgs [FILTER] [--all]
     f=-3; q=""; for x in "$@"; do [ "$x" = "--all" ] && f="" || q="$x"; done
     sh_ pm list packages $f | sed 's/package://' | tr -d '\r' | grep -i -- "$q" || true ;;
@@ -1429,12 +1471,12 @@ case "$cmd" in
   runas)   # ad -s DEVICE runas PKG "command"   (runs inside a debuggable app's own uid and data dir; prints output)
     pkg="${1:?ad -s DEVICE runas PKG \"command\"}"; shift
     [ $# -gt 0 ] || die "usage: ad -s DEVICE runas PKG \"command\"   (set AD_RUNAS_PRELUDE for an env prefix)"
-    ! wipes shell "$@" || may_wipe "$*"
+    ! wipes shell "$@" || may_wipe "$*" "$*"
     printf '%s\n%s\n' "${AD_RUNAS_PRELUDE:-}" "$*" | a shell run-as "$pkg" sh -s ;;
 
   # --- raw -------------------------------------------------------------------------------
   adb)     # on a relayed phone a large file goes through R2 here too, as it does on a files=xfer host
-    ! wipes "$@" || may_wipe "$*"
+    ! wipes "$@" || may_wipe "$*" "$*"
     if [ $# -eq 3 ] && [ "$1" = push ] && [ -z "$VIA" ] && [ -f "$2" ] && [ "$(stat -c %s "$2")" -ge "$R2_MIN" ] \
       && is_relayed && sh_ 'command -v curl' </dev/null >/dev/null 2>&1; then dev_put "$2" "$3"; exit; fi
     if [ "${1:-}" = pull ] && { [ $# -eq 2 ] || [ $# -eq 3 ]; } && [ "${2:0:1}" != - ] && is_relayed && sh_ "[ -f $(printf '%q' "$2") ]" </dev/null; then
@@ -1442,7 +1484,7 @@ case "$cmd" in
       dev_get "$2" "$dst"; echo "$2 -> $dst"; exit
     fi
     raw a "$@" ;;
-  shell)   ! wipes shell "$@" || may_wipe "$*"; if [ $# -eq 0 ]; then raw a shell; else raw sh_ "$@"; fi ;;
+  shell)   ! wipes shell "$@" || may_wipe "$*" "$*"; if [ $# -eq 0 ]; then raw a shell; else raw sh_ "$@"; fi ;;
 
   help|*)
     sed -n '/^# ad —/,/^set -e/p' "$0" | head -3
@@ -1450,8 +1492,8 @@ case "$cmd" in
     echo "  lease acquire|release|status: one driver per device; changing a device needs its lease"
     echo "  word [free|busy \"the user's words\"]: what the user last said about their phone, for every session until they say otherwise"
     echo "  a target with front=PKG in $TARGETS takes input and screenshots only while that app is in front; AD_ANYWHERE=1 for one command"
-    echo "  emulator pool: -s emu (writable) and emu2 (read-only, reset on stop); 2 slots, no more"
-    echo "  lease acquire --any [--for MIN] [--wait] \"purpose\": lease the first free emulator slot (remote emulator targets first, never one marked any=no)"
+    echo "  local emulators: -s local-1 (writable) and local-2 (read-only, reset on stop); 2 slots, no more"
+    echo "  lease acquire --any [--for MIN] [--wait] \"purpose\": lease the first free emulator (the local ones, then the remote ones in the order of the targets file; never one marked any=no, nor one marked quiet=yes while its computer is in use)"
     echo "  remote targets: a via=SSH_ALIAS line runs adb on that host; with start=/stop= it is a remote emulator slot (see targets.example)"
     echo "  large files to and from a target reached over Tailscale go through R2 by themselves (install, shot, record, logcat, adb pull|push)"
     echo "  Docs: $HERE/SKILL.md" ;;
