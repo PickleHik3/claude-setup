@@ -274,6 +274,10 @@ check "tap --wait taps once it appears" 'APPEARS=2 "$AD" -s emul tap Ready --wai
 for a in "tap Ready --dry" "tap Ready now" "tap 1 2 3" "tap 1 Ready" "tap Ready --wait 1 --dry" "long Ready --dry" "pinch in Ready --dry"; do
   check "a word it does not know touches nothing: $a" '! "$AD" -s emul $a 2>"$T/err" && ! grep -q "input" "$T/calls" && grep -q "nothing was touched" "$T/err"'
 done
+for a in "back --dry" "home now" "launch com.x --dry" "open x://y --dry" "stop com.x --dry" "kill com.x com.y" "clear com.x --dry" "font 1.3 --dry" "size reset now" "locale com.x ar-KW now" "perm com.x grant p --dry" "swipe up --dry" "swipe up 300 1" "swipe 1 2 3 4 5 6" "swipe 1 2 3 x" "key ENTER --dry" "logclear now"; do
+  check "so does every command that acts: $a" '! "$AD" -s emul $a 2>"$T/err" && grep -q "nothing was done" "$T/err" && ! grep -qE "input|am |pm |settings|wm |cmd |logcat" "$T/calls"'
+done
+check "and what they do know still works" '"$AD" -s emul swipe up && "$AD" -s emul swipe left 200 && "$AD" -s emul swipe 1 2 3 4 && "$AD" -s emul swipe -5 2 3 4 600 && "$AD" -s emul key HOME ENTER && "$AD" -s emul locale com.x "" && "$AD" -s emul font 1.3 && "$AD" -s emul stop com.x && [ "$(grep -c "input swipe" "$T/calls")" = 4 ] && [ "$(grep -c "input keyevent" "$T/calls")" = 2 ] && grep -q "force-stop com.x" "$T/calls"'
 node() { echo "<node text=\"$1\" content-desc=\"${2:-}\" bounds=\"$3\" clickable=\"${4:-true}\"/>"; }
 check "tap names the other places with the text" 'MORE="$(node Ready "" "[100,100][200,200]")$(node "" ready "[300,0][400,40]" false)" "$AD" -s emul tap Ready 2>"$T/err" && grep -q "input tap 10 20$" "$T/calls" && grep -q "also at @150,150 @350,20; this is the one @10,20" "$T/err"'
 check "long and tap --wait do as well" 'export MORE="$(node Ready "" "[100,100][200,200]")"; "$AD" -s emul long Ready 2>"$T/err" && grep -q "input swipe 10 20 10 20 800" "$T/calls" && grep -q "also at @150,150;" "$T/err" && "$AD" -s emul tap Ready --wait 2 2>"$T/err" && grep -q "input tap 10 20$" "$T/calls" && grep -q "also at @150,150;" "$T/err"; r=$?; unset MORE; [ $r = 0 ]'

@@ -14,10 +14,12 @@ if "quiet" not in sys.argv:
 open(sys.argv[1], "w").close()
 time.sleep(60)
 P
-start() { # <name> <session> <folder> [word...]
+# A program of its own, as adb is: a copy of Python under another name, which /proc then shows.
+PY="$(python3 -c 'import os,sys; print(os.path.realpath(sys.executable))')"; cp "$PY" "$T/project/adb"; cp "$PY" "$S/built"
+start() { # <name> <session> <folder> [word...]     PROGRAM=what runs it
   local name="$1" session="$2" dir="$3"; shift 3
   pushd "$dir" >/dev/null || exit 1
-  CLAUDE_CODE_SESSION_ID="$session" CLAUDE_CODE_TMPDIR="$T" python3 "$T/server.py" "$T/up-$name" "$@" &
+  CLAUDE_CODE_SESSION_ID="$session" CLAUDE_CODE_TMPDIR="$T" "${PROGRAM:-python3}" "$T/server.py" "$T/up-$name" "$@" &
   declare -g "$name=$!"; pids+=($!); disown; popd >/dev/null || exit 1
   for _ in $(seq 100); do [ -e "$T/up-$name" ] && return; sleep 0.05; done; echo "FAIL $name never came up"; exit 1
 }
@@ -26,11 +28,14 @@ end() { printf '{"session_id":"%s","reason":"other"}' "$1" | python3 "$HOOK" 2>"
 
 start infolder me "$S"; start byword me "$T/project" "--log=$S/x"; start six me "$S" six; start stubborn me "$S" stubborn
 start other you "$S"; start project me "$T/project"; start quiet me "$S" quiet
+PROGRAM="$T/project/adb" start daemon me "$S"; PROGRAM="$S/built" start built me "$T/project"
 end me; rc=$?
 check "a server standing in the scratch folder is stopped" '! alive $infolder'
 check "so is one whose command names it" '! alive $byword'
 check "and one that listens on IPv6" '! alive $six'
 check "and one that ignores the first signal" '! alive $stubborn'
+check "and a program that lies there" '! alive $built'
+check "a daemon that only stands there, as adb may, stays" 'alive $daemon'
 check "another session's stays" 'alive $other'
 check "one run from a project stays" 'alive $project'
 check "a program that serves nothing stays" 'alive $quiet'

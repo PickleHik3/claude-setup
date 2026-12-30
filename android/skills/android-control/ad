@@ -1167,6 +1167,19 @@ if [ -n "$VIA" ] && [ "$cmd" != there ] && via_r2; then
   fi
   echo "$since $count" >"$far"
 fi
+# A word too many is refused before anything happens: `ad clear PKG --dry` would clear. The commands not named
+# here read their own words.
+most=$#
+case "$cmd" in
+  back|home|status|serial|top|reader-stop|logclear|crash) most=0 ;;
+  launch|find|open|stop|kill|clear|perms|night|font|anim|airplane|density|size) most=1 ;;
+  locale) most=2 ;;
+  perm)   most=3 ;;
+  key)    for x in "$@"; do [[ "$x" =~ ^[A-Za-z0-9_]+$ ]] || die "nothing was done: '$x' is no key"; done ;;
+  swipe)  most=5; case "${1:-}" in up|down|left|right) most=2 ;; esac
+          for x in "${@:$((most == 2 ? 2 : 1))}"; do [[ "$x" =~ ^-?[0-9]+$ ]] || die "nothing was done: swipe takes a direction or numbers, not '$x'"; done ;;
+esac
+[ $# -le $most ] || die "nothing was done: 'ad $cmd' does not know '${*:$((most + 1)):1}'"
 case "$cmd" in
   # --- devices -----------------------------------------------------------------
   devices) # connected devices, then named targets that are not connected

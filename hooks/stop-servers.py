@@ -6,8 +6,10 @@ bound to a Tailscale address stays reachable. A saved `$!` is no sure way to sto
 `(cd DIR && server & echo $!)` it is the shell's, and killing that leaves the server.
 
 A process is stopped when all of this holds: it is this user's, it carries the ended session's id in
-CLAUDE_CODE_SESSION_ID, it listens on a TCP port, and its folder or a word of its command line lies in
-Claude Code's scratch folders. So adb, emulators, Gradle daemons and a server run from a project stay.
+CLAUDE_CODE_SESSION_ID, it listens on a TCP port, and it lies in Claude Code's scratch folders itself or
+names them on its command line. The folder it stands in counts for a script only (INTERPRETERS): adb,
+emulators, Gradle and agent-browser keep the folder of the session that happened to start them, and
+other sessions use them. A server run from a project stays as well.
 
 What it stopped goes to stderr with exit code 2, the only way a SessionEnd hook can tell the user
 something; it blocks nothing. Claude Code writes "SessionEnd hook [...] failed: " before it, hence the
@@ -15,9 +17,12 @@ wording (seen on 2.1.358, 2026-12-30). Anything it cannot read, it leaves alone.
 """
 import json
 import os
+import re
 import signal
 import sys
 import time
+
+INTERPRETERS = re.compile(r"(python|pypy|node|bun|deno|ruby|perl|php)[0-9.]*$")
 
 
 def read(path):
@@ -59,7 +64,11 @@ def server(pid, session, ports):
         return None
     scratch = os.path.join(env.get(b"CLAUDE_CODE_TMPDIR", b"/tmp").decode(), f"claude-{os.getuid()}") + "/"
     words = [w.decode("utf-8", "replace") for w in read(here + "/cmdline").split(b"\0") if w]
-    if not any(scratch in w for w in words + [os.readlink(here + "/cwd") + "/"]):
+    program = os.readlink(here + "/exe").removesuffix(" (deleted)")
+    places = words + [program]
+    if INTERPRETERS.match(os.path.basename(program)):
+        places.append(os.readlink(here + "/cwd") + "/")
+    if not any(scratch in p for p in places):
         return None
     mine = set()
     for fd in os.listdir(here + "/fd"):
