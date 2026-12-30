@@ -5,8 +5,8 @@
 per device under ~/.local/state/ad/leases, and refuses its own changing commands without it. A raw
 `adb -s SERIAL ...` goes round that: a chained command once read a phone seconds after its lease
 request had been refused. This hook closes the gap for the case that matters, a lease someone else
-holds now, and for a phone whose user has it back (`ad -s NAME word busy`), which stops every session, its
-lease holder too. Any other device nobody has leased is not gated: take a lease first all the same.
+holds now, for a phone whose user has it back (`ad -s NAME word busy`) and for an emulator they banned
+(`ad -s NAME ban`), which both stop every session, the lease holder too. Any other device nobody has leased is not gated: take a lease first all the same.
 
 Denied: a command word that is `adb` by basename, with `-s SERIAL` (or after `ANDROID_SERIAL=SERIAL`),
 anywhere in a chain or in a string handed to a local shell (`bash -c '...'`), when a live lease on
@@ -134,6 +134,22 @@ def busy_word(serial, directory):
     return None
 
 
+def banned(serial, directory):
+    """The id of the emulator at `serial` when `ad` recorded that the user banned it; else None."""
+    try:
+        names = [name for name in os.listdir(directory) if name.startswith(".ban.") and not name.endswith(".tmp")]
+    except OSError:
+        return None
+    for name in names:
+        try:
+            with open(os.path.join(directory, name)) as f:
+                if "serial=" + serial in f.read().splitlines():
+                    return name[len(".ban."):]
+        except (OSError, ValueError):
+            continue
+    return None
+
+
 def held_by_another(serial, owner, directory, now):
     """(key, fields) of a live lease on `serial` that is not `owner`'s, or None."""
     for key, fields in leases(directory):
@@ -159,8 +175,11 @@ def main():
         owner = os.environ.get("AD_OWNER") or os.environ.get("CLAUDE_CODE_SESSION_ID") or d.get("session_id") or ""
         directory = os.environ.get("AD_LEASES") or os.path.expanduser("~/.local/state/ad/leases")
         now = int(time.time())
-        hit = said = None
+        hit = said = ban = None
         for serial in serials(command):
+            ban = banned(serial, directory)
+            if ban is not None:
+                break
             said = busy_word(serial, directory)
             if said is not None:
                 break
@@ -170,7 +189,10 @@ def main():
                 break
     except Exception:
         return
-    if said is not None:
+    if ban is not None:
+        deny("The user banned the emulator %s (%s) for agents, so this adb command was not run, reads included. "
+             "Take another device (`ad devices`), or ask; only the user lifts it." % (ban, serial))
+    elif said is not None:
         deny('The user has the phone at %s back ("%s"), so this adb command was not run, reads included. '
              "Leave it and ask; `ad` still reads logs (logcat, crash, top)." % (serial, said))
     elif hit:

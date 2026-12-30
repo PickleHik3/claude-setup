@@ -42,5 +42,8 @@ lease mine me $((now + 600)) 100.64.0.5:5555
 check "a phone its user has back, by any address, my lease or not" deny 'adb -s 100.64.0.5:5555 shell input tap 1 1'
 check "and by its name" deny 'adb -s me.phone:5555 logcat -d'
 check "a phone they gave" allow 'adb -s 100.64.0.4:5555 shell ls'
+printf 'said=x\nat=1\nby=manual\nserial=emulator-5558\n' > "$L/.ban.emu3"
+lease emu3 me $((now + 600)) emulator-5558
+check "an emulator the user banned, my lease or not" deny 'adb -s emulator-5558 shell getprop'
 check "unbalanced quote fails open" allow "adb -s emulator-5554 shell 'echo"
 exit $fail

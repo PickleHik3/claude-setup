@@ -297,7 +297,8 @@ lease_write() { # <key> <expires> <purpose> <started_emu>   (call under lease_lo
   [ -z "$core" ] || echo "terminal_core=$core" >> "$(lease_file "$1").tmp"
   mv "$(lease_file "$1").tmp" "$(lease_file "$1")"
 }
-lease_try() { # <key> <minutes> <purpose>: take or extend; exit 3 when someone else holds it
+lease_try() { # <key> <minutes> <purpose>: take or extend; exit 3 when someone else holds it, 4 when it is banned
+  ! banned "$1" || return 4
   if lease_live "$1" && ! lease_mine "$1"; then return 3; fi
   # An expired lease from someone else is replaced, but whether a lease started the emulator
   # carries over, so whoever releases last still shuts down an emulator nobody stopped.
@@ -310,7 +311,7 @@ lease_try_local() { # <minutes> <purpose>: lease the first free local slot, a ru
   for pass in running any; do
     for k in emu2 emu; do   # the pool slot first, so throwaway work stays off emu's kept state
       slot_up "$k" || { [ $pass = any ] && [ "$(mem_free_gib)" -ge "$MIN_FREE_GIB" ]; } || continue   # one that could not start now is no use
-      lease_live "$k" && continue
+      if lease_live "$k" || banned "$k"; then continue; fi
       lease_try "$k" "$1" "$2" && { echo "$k"; return 0; }
     done
   done
@@ -321,7 +322,7 @@ lease_any() { # <minutes> <purpose>: lease the first free slot and print it: a l
   lease_locked lease_try_local "$1" "$2" && return
   for k in $(rslots); do   # their hosts are asked outside the lock, so that never holds up other sessions
     via="$(target_field "$k" via)"
-    [ "$(target_field "$k" any)" != no ] && ! lease_live "$k" && [[ "$busy" != *" $via "* ]] || continue
+    [ "$(target_field "$k" any)" != no ] && ! lease_live "$k" && ! banned "$k" && [[ "$busy" != *" $via "* ]] || continue
     rdevices "$k" >/dev/null 2>&1 || continue
     why="$(host_busy "$k")"; [ -z "$why" ] || { busy="$busy$via "; echo "ad: $why" >&2; continue; }
     lease_locked lease_try "$k" "$1" "$2" && { echo "$k"; return; }
@@ -473,6 +474,30 @@ word_cmd() { # ad -s NAME word [free|busy "the user's words"]
   esac
   word_say "$t"
 }
+# The user can ban an emulator, from the Herdr device list or with `ad -s NAME ban`: until they allow it again no session
+# gets its lease or uses it, the one that holds the lease included. A dotfile beside the leases, which herdr-nightglass
+# (mods/nightglass/devices.js) and hooks/device-lease-gate.py read too. It does not stop an emulator that runs.
+ban_file() { echo "$LEASES/.ban.$1"; }
+banned() { [ -f "$(ban_file "$1")" ]; }   # <key>
+ban_gate() { # <key>: stop when its user banned it
+  ! banned "$1" || die "$(nm "$1") is banned: the user switched it off for agents ($(sed -n 's/^said=//p' "$(ban_file "$1")" | head -1)). Take another device ('ad devices' lists them), or ask. Only the user lifts it"
+}
+all_banned() { # true when --any has nothing left that it may take
+  local k; for k in $SLOTS $(rslots); do banned "$k" || [ "$(target_field "$k" any)" = no ] || return 1; done
+}
+ban_cmd() { # ad -s NAME ban|allow ["the user's words"]
+  local how="$1" key said; shift
+  key="$(lease_key "${TARGET:-}")"
+  is_slot "$key" || is_rslot "$key" || die "$how is for an emulator: ad -s NAME $how   ($(names))"
+  said="${1:-}"; said="${said//$'\n'/ }"
+  [ -n "$said" ] || [ "$OWNER" = manual ] || die "that is the user's to decide; quote what they said: ad -s $(nm "$key") $how \"their words\""
+  if [ "$how" = allow ]; then rm -f "$(ban_file "$key")"; echo "$(nm "$key"): agents may use it"; return; fi
+  mkdir -p "$LEASES"
+  { printf 'said=%s\nat=%s\nby=%s\n' "${said:-at a shell}" "$(date +%s)" "$OWNER"
+    lease_serial "$key" | sed 's/^/serial=/'; } > "$(ban_file "$key").tmp"
+  mv "$(ban_file "$key").tmp" "$(ban_file "$key")"
+  echo "$(nm "$key"): banned, no agent may use it$(lease_live "$key" && echo " (nor $(lease_get "$key" owner), who holds its lease)")"
+}
 lease_cmd() { # ad -s KEY lease acquire [--for MIN] [--wait] "purpose" | acquire --any ... | release | status
   local key="$1" sub="${2:-status}"; shift 2 || true
   case "$sub" in
@@ -487,6 +512,7 @@ lease_cmd() { # ad -s KEY lease acquire [--for MIN] [--wait] "purpose" | acquire
       if [ $any = 1 ]; then
         is_slot "$key" || is_rslot "$key" || die "--any picks an emulator slot; drop -s $(nm "$key")"
         while :; do
+          ! all_banned || die "the user banned every emulator for agents: do without one, or ask"
           if got="$(lease_any "$mins" "$purpose")"; then
             echo "leased $(nm "$got") for $mins min: $purpose"; return
           fi
@@ -495,7 +521,7 @@ lease_cmd() { # ad -s KEY lease acquire [--for MIN] [--wait] "purpose" | acquire
         done
       fi
       while :; do
-        busy_gate "$phone"   # they may have taken it back while this waited
+        busy_gate "$phone"; ban_gate "$key"   # they may have taken it back while this waited
         why=""; lease_live "$key" || why="$(host_busy "$key")"
         if [ -z "$why" ] && lease_locked lease_try "$key" "$mins" "$purpose"; then
           echo "leased $(nm "$key") for $mins min: $purpose"; return
@@ -529,6 +555,7 @@ lease_status() {
     else echo "$(nm "$k"): free (last leased by $(lease_get "$k" owner))"; fi
   done
   [ $any = 1 ] || echo "no leases"
+  for f in "$LEASES"/.ban.*; do case "$f" in *.tmp|*'*') ;; *) echo "$(nm "${f##*/.ban.}"): banned by the user" ;; esac; done
 }
 
 names() { local k; for k in $([ ! -f "$TARGETS" ] || awk '!/^#/ && NF {print $1}' "$TARGETS") $SLOTS; do printf '%s ' "$(nm "$k")"; done; echo; }
@@ -577,14 +604,19 @@ fi
 case "$cmd" in
     lease) lease_cmd "$(lease_key "${TARGET:-emu}")" "$@"; exit ;;
     word)  word_cmd "$@"; exit ;;
+    ban|allow) ban_cmd "$cmd" "$@"; exit ;;
     emu)   if [ "${1:-}" = start ] || [ "${1:-}" = stop ]; then
              SLOT="$(lease_key "${TARGET:-emu}")"
              is_slot "$SLOT" || is_rslot "$SLOT" || die "emu start|stop needs -s and an emulator: $(names)"
+             [ "$1" = stop ] || ban_gate "$SLOT"
              need_lease "$SLOT"
            fi ;;
 esac
 VIA=""; is_remote "$TARGET" && VIA="$(target_field "$TARGET" via)"   # the ssh host of a remote target (never emu/emu2)
-case "$cmd" in help|devices|emu|sheet|pair) S="" ;; *) S="$(pick "$TARGET")" ;; esac
+case "$cmd" in help|devices|emu|sheet|pair) S="" ;;
+  *) [ -z "$TARGET" ] || ban_gate "$(lease_key "$TARGET")"
+     S="$(pick "$TARGET")"; ban_gate "$(lease_key "$S")" ;;   # again: it may have been reached by its serial or model
+esac
 
 # Looking needs no lease; anything that can change the device does. A getter (night, font, ...
 # with no value) only looks.
@@ -862,7 +894,7 @@ there() { # [--with PATH]... SCRIPT|- [ARG...]
   exec 7>"$there_d/in"
   trap 'stopped=1; exec 7>&-' INT TERM   # and wait: it puts back what it set
   # The lease is kept while it runs; a killed ad must not leave this behind, nor take a lease that is someone's by now.
-  ( i=0; while sleep 5 && kill -0 $$; do i=$((i+1)); [ $((i % 12)) != 0 ] || ! lease_mine "$key" || lease_locked lease_touch "$key"; done ) >/dev/null 2>&1 7>&- & touch=$!
+  ( i=0; while sleep 5 3>&- && kill -0 $$; do i=$((i+1)); ! banned "$key" || { echo "ad: $(nm "$key") was banned by the user; stopping the script" >&3; kill -TERM $$; break; }; [ $((i % 12)) != 0 ] || ! lease_mine "$key" || lease_locked lease_touch "$key"; done ) 3>&2 >/dev/null 2>&1 7>&- & touch=$!
   cat "$there_d/up.tgz" >&7 || true
   while :; do rc=0; wait $p || rc=$?; kill -0 $p 2>/dev/null || break; done
   exec 7>&-; kill $touch 2>/dev/null || true; trap - INT TERM
@@ -1136,6 +1168,7 @@ case "$cmd" in
     line=""; for k in $SLOTS; do
       if slot_up "$k"; then st=up; else st=stopped; fi
       if lease_live "$k"; then st="$st, leased"; else st="$st, free"; fi
+      ! banned "$k" || st="${st%, free}, banned by the user"
       line="$line$(nm "$k"), id $k ($st)  "
     done
     for k in $(rbadname); do echo "ad: skipping remote slot '$k' in $TARGETS: its name must use only letters, digits, . _ -" >&2; done
@@ -1147,6 +1180,7 @@ case "$cmd" in
         st=unreachable; w="$(target_field "$k" wake)"; [ $rc != 255 ] || [ -z "$w" ] || st="unreachable, asleep? $w wake"
       fi
       if lease_live "$k"; then st="$st, leased"; else st="$st, free"; fi
+      ! banned "$k" || st="${st%, free}, banned by the user"
       n="$(nm "$k")"; [ "$n" = "$k" ] || n="$n, id $k"; line="$line$n ($st)  "
     done
     echo "emulators: ${line}| start: ad -s NAME emu start" ;;
@@ -1491,6 +1525,7 @@ case "$cmd" in
     grep -E '^  [a-z|-]+\)' "$0" | sed -E 's/^  ([a-z|-]+)\).*/  \1/' | tr '\n' ' '; echo
     echo "  lease acquire|release|status: one driver per device; changing a device needs its lease"
     echo "  word [free|busy \"the user's words\"]: what the user last said about their phone, for every session until they say otherwise"
+    echo "  ban|allow [\"the user's words\"]: the user's switch for an emulator (-s NAME); while it is banned no session gets or uses it"
     echo "  a target with front=PKG in $TARGETS takes input and screenshots only while that app is in front; AD_ANYWHERE=1 for one command"
     echo "  local emulators: -s local-1 (writable) and local-2 (read-only, reset on stop); 2 slots, no more"
     echo "  lease acquire --any [--for MIN] [--wait] \"purpose\": lease the first free emulator (the local ones, then the remote ones in the order of the targets file; never one marked any=no, nor one marked quiet=yes while its computer is in use)"
