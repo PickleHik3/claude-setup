@@ -48,7 +48,7 @@ Touch nothing another session owns.
      the issue can be public.
    - **Compare** with `leftovers show`: the same thing in other words is already listed, and an item
      whose fix this session merged comes off with `--done`.
-   - **Sort** by who meets it: `normal` in normal use; `rare` only after a rare order of steps, setting
+   - **Sort** by who meets it, as a report's findings are tagged: `normal` in normal use; `rare` only after a rare order of steps, setting
      or failure; `code` nobody, such as a missing test, dead code or a comment's wording. In doubt
      between the first two, `rare`.
    - **Write** each for a reader without this conversation: what goes wrong, in bold and as the user

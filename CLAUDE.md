@@ -2,8 +2,9 @@
 
 - Branch work happens in a worktree; a shared main checkout stays on its branch.
 - A merge into a repo's main working branch (`git config claude.mainBranch`; v2-redesign in
-  termux-launcher) needs a review of the head commit first: `hooks/review-gate.py` denies it otherwise. The
-  `pre-merge-review` skill runs that review with the `code-reviewer` agent.
+  termux-launcher) needs a review of the head commit first, or a small stamp (`cx stamp --kind small`) on
+  top of a reviewed commit: `hooks/review-gate.py` denies it otherwise. The `pre-merge-review` skill
+  runs that review with the `code-reviewer` agent.
 - Memory holds what the repo and git can't: no commit hashes, merge or push status, or owed
   checks. Delete a work entry once its work is merged, keeping only a decision not written down
   elsewhere. When I repeat what a note or rule already says, don't reword it: propose the script,
