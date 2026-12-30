@@ -47,8 +47,10 @@ Then grade it. Lasting harm is data lost or sent where it should not go, or a cr
 - **P0**: lasting harm that is `normal`.
 - **P1**: lasting harm that is `rare`; or `normal`, and the change does not do what it is for or breaks
   what worked.
-- **P2**: any other `normal` finding, or a `rare` one that breaks something.
-- **P3**: the rest. `code` is P2 at most.
+- **P2**: any other `normal` finding, or a `rare` one where something does not work.
+- **P3**: the rest.
+
+`code` is P2 at most, but for a visual change without pictures, which stays a P1.
 
 Large text is 1.3 times the normal size. At 2 times, the most Android allows, report only text or a
 control that cannot be reached.

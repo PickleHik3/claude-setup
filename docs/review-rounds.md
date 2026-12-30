@@ -41,7 +41,7 @@ termux-launcher, 25 to 30 December: 189 repeat rounds whose commits are still he
   rebased. The 30 with up to 50 lines of code found no P0 or P1. The three that did had 61, 63 and 70 lines.
   So `SMALL_LINES` went from 30 to 50.
 - 113 came after `fix-first`; 22 were sent back again, 7 of them for fixes of up to 60 lines. That round stays.
-- In all repos, 88 of the 202 first reviews with a kept report had a P0 or P1, and 64 of them had exactly one. The reviewer's rules did not say
+- In all repos, about 45% of first reviews had a P0 or P1, and about three in four of those had exactly one. The reviewer's rules did not say
   what makes a P1. Of 30 P1 drawn at random, about 8 needed an unusual setting or order of steps. Of 94 P2
   and P3, about 17% showed in normal use, 44% were rare and 39% were tests, docs or wording. (One reader's
   sorting.)

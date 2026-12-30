@@ -361,7 +361,7 @@ def stamp_accepts(sha):
                                       (rec.get("kind") == "review" and rec.get("verdict") == "merge"))
 
 
-SMALL_LINES = 50  # why 30: docs/review-rounds.md
+SMALL_LINES = 50  # why 50: docs/review-rounds.md
 
 
 def is_docs_or_test(path):
