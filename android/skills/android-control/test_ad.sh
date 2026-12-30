@@ -149,7 +149,7 @@ done
 check "a second route to the same phone is refused too" '! "$AD" -s phone-usb install "$T/a.apk" --fresh 2>/dev/null && ! wiped'
 printf 'agents 10.0.0.3:5555 wipe=ok keep=com.way.in,io.net\n' >"$T/keept"
 keeps() { AD_TARGETS="$T/keept" AD_NO_LEASE=1 "$AD" -s agents "$@" 2>"$T/err"; }
-check "wipe=ok wipes any app but those of keep=" 'keeps clear com.x && wiped && : >"$T/calls" && ! keeps clear com.way.in && ! keeps shell "pm uninstall io.net" && ! keeps adb uninstall io.net && ! keeps install "$T/a.apk" --fresh && ! wiped'
+check "wipe=ok wipes any app but those of keep=" 'keeps clear com.x && wiped && : >"$T/calls" && ! keeps clear com.way.in && ! keeps shell "pm uninstall io.net" && ! keeps adb uninstall io.net && ! keeps install "$T/a.apk" --fresh && ! wiped && ! keeps clear com.way.in && grep -q "com.way.in stays on agents" "$T/err"'
 for c in "am force-stop a; pm clear com.x" "am force-stop a;pm clear com.x" "true&&pm clear com.x" "(pm clear com.x)" \
   "sh -c 'pm clear com.x'" "/system/bin/pm clear com.x" "cmd package uninstall com.x" "pm uninstall --user 0 com.x" 'pm "clear" com.x'; do
   check "refused on the phone: $c" '! "$AD" -s phone shell "$c" 2>/dev/null && ! wiped'
@@ -171,6 +171,11 @@ check "and by a serial no line names, as over USB" '! FRONT=com.chat "$AD" -s 10
 for c in "shell sh" "adb shell" "shell sh -s"; do
   check "a script piped to it is read first: $c" '! FRONT=com.chat "$AD" -s held '"$c"' <<<"sleep 0; input tap 1 2" 2>/dev/null && ! grep -q "input tap" "$T/calls"'
 done
+for c in shell "shell sh" "adb shell"; do
+  check "a piped script that wipes a kept app is refused: $c" '! keeps '"$c"' <<<"echo a; pm clear com.way.in" && ! wiped && grep -q "com.way.in stays on agents" "$T/err"'
+done
+check "one that wipes another app there runs whole" '[ "$(keeps shell sh <<<"echo one; : pm clear com.x; echo two")" = "$(printf "one\ntwo")" ]'
+check "a piped wipe is refused on a phone with front= too" '! FRONT=com.me "$AD" -s held shell <<<"pm clear com.x" 2>"$T/err" && ! wiped && grep -q "is not an emulator" "$T/err"'
 check "a piped script that sends nothing runs whole" '[ "$(FRONT=com.chat "$AD" -s held shell sh <<<"echo one; echo two")" = "$(printf "one\ntwo")" ]'
 check "and when nothing says who is in front" '! "$AD" -s held tap 1 2 2>/dev/null && ! sent'
 check "an app of front= gets its input, in a popup too" 'FRONT=com.me "$AD" -s held tap 1 2 && FRONT=com.me.two "$AD" -s held shell input tap 3 4 && grep -q "input tap 1 2" "$T/calls" && grep -q "input tap 3 4" "$T/calls"'

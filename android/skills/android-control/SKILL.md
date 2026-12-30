@@ -75,7 +75,10 @@ Every agent shares the adb server on port 5037; keep `ANDROID_ADB_SERVER_PORT` u
 ## 2. Whose device it is
 
 - **HTC** belongs to the agents: under a lease, use it as a user would and as freely as an emulator, with no
-  question first, wiping an app included. `ad` keeps the few apps it is reached through (`keep=`).
+  question first, wiping an app included, except those named in its `keep=`: the ones it is reached through, and the
+  launcher (`com.termux`), which holds an API key the user put there for agents. Install over the top there, and do a clean
+  first run on an emulator. On its Online model page, another service, another server's address, an emptied key or
+  Remove erases the key: `hub.md` says how to try another model without that, and how to put the key back.
   Sessions on Omen use it without a lease, so `top` first.
 - **A personal phone** (Pong) holds the user's accounts, messages and settings. Do only what was asked;
   accounts, payments, messages and contacts are the user's to touch, never yours.
@@ -186,7 +189,7 @@ keyboard, gestures, motion and the final look still need a device.
 
 ## 5. Apps, files, logs
 
-- **Install:** `$A install app.apk` keeps the app's data; `--fresh` (emulators, `htc`) uninstalls first so
+- **Install:** `$A install app.apk` keeps the app's data; `--fresh` (emulators, and `htc` for apps not in its `keep=`) uninstalls first so
   the first run shows. Then launch it and check `$A crash`. Phones are usually arm64.
 - **An older version, to compare with:** don't check it out and build it. `apk-store get COMMIT` prints the
   path of the APK already built from that commit (`--abi arm64-v8a` for a phone, `--type staging`), and

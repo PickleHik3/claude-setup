@@ -9,7 +9,7 @@
 # the device's own curl.
 # ad refuses to wipe an app (install --fresh, clear, uninstall) on anything but an emulator. wipe=ok on
 # a line allows it there: only for a test device that holds nothing of yours. keep=PKG[,PKG...] beside it names the apps
-# that stay all the same, those the device is reached through (its VPN, the Termux of drop=).
+# that stay all the same: those the device is reached through (its VPN, the Termux of drop=), and any that hold a key of yours.
 # front=PKG[,PKG...] on a phone someone carries: ad sends input to it and takes pictures of its screen only
 # while one of those apps is in front. AD_ANYWHERE=1 lets one command through. Give every line that
 # reaches the same phone the same front=. hw=SERIALNO (its `getprop ro.serialno`) also catches the phone
