@@ -8,12 +8,14 @@
 The issue is `git config claude.leftoversIssue N` in the repo. --add takes a JSON list ("-" for stdin):
   [{"area": "App drawer", "kind": "normal", "text": "**What is wrong.** When it shows."}]
 kind: normal (met in normal use) goes under its area's heading; rare and code go into two closed folds
-at the end. --done takes words that only one open item has, and removes that item. Every update also
-removes the items ticked on GitHub, and writes the issue once.
+at the end. --done takes words that only one open item has, and removes that item; words no open item
+has are passed over. Every update also removes the items ticked on GitHub, and writes the issue once.
+An item with an open item indented under it is never removed. Nothing else in the issue is changed.
 
-Sessions on this machine take turns (a lock around read, change and write). What was written is read
-back, since another machine is not held by the lock: exit 1 then says to run it again, which is safe,
-because an item already listed is not added twice.
+Sessions on this machine take turns (a lock around read, change and write). An edit made on GitHub or
+from another machine is not held by it: the issue is read again right before the write, and the change
+is made anew if it differs, which leaves about a second in which such an edit is lost (GitHub's edit
+history has it). It is safe to run the same update twice.
 """
 import argparse
 import fcntl
@@ -27,11 +29,12 @@ from pathlib import Path
 LATER = "## Kept for later"
 FOLDS = {"rare": "Rare or edge cases", "code": "Code and missing tests"}
 ITEM = re.compile(r"^- \[([ xX])\] ")
-PRIVATE = re.compile(r"/home/\w|/Users/\w|\b100\.\d+\.\d+\.\d+\b|[\w.+-]+@[\w-]+\.\w")
-
-
-def state_root():
-    return Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
+OPEN_UNDER = re.compile(r"^\s+(?:[-*+]|\d+[.)]) \[ \] ", re.M)
+# What ends the paragraph of an item without a blank line: a list item, heading, HTML, quote or code fence.
+BLOCK = re.compile(r"(?:[-*+]|\d+[.)]) |#|<|>|```|~~~")
+# A Kotlin label (this@Name.x) is no mail address.
+PRIVATE = re.compile(r"/home/\w|/Users/\w|\b100\.\d+\.\d+\.\d+\b|"
+                     r"\b(?!(?:this|super|return)@)[\w.+-]+@(?:[a-z0-9-]+\.)+[a-z]{2,}\b")
 
 
 def run(cmd, stdin=None):
@@ -57,115 +60,185 @@ def fetch(n):
     return d
 
 
+def fenced(lines):
+    """The lines of unindented code blocks: nothing in them is an item or a heading."""
+    out, mark = set(), None
+    for k, l in enumerate(lines):
+        if mark:
+            out.add(k)
+            if l.startswith(mark):
+                mark = None
+        elif l.startswith(("```", "~~~")):
+            out.add(k)
+            mark = l[:3]
+    return out
+
+
 def items(lines):
     """Every checklist item: (first line, line after its last, ticked, text)."""
-    out, i = [], 0
+    code, out, i = fenced(lines), [], 0
     while i < len(lines):
         m = ITEM.match(lines[i])
-        if not m:
+        if not m or i in code:
             i += 1
             continue
         end = j = i + 1
-        while j < len(lines) and (not lines[j].strip() or lines[j].startswith("  ")):
+        while j < len(lines):
+            if lines[j].strip():
+                indented = lines[j].startswith(("  ", "\t"))
+                if not indented and (end != j or BLOCK.match(lines[j])):
+                    break
+                end = j + 1
             j += 1
-            if lines[j - 1].strip():
-                end = j
         out.append((i, end, m.group(1) != " ", "\n".join(lines[i:end])[6:]))
         i = end
     return out
+
+
+def headings(lines):
+    code = fenced(lines)
+    return [k for k, l in enumerate(lines) if l.startswith("## ") and k not in code]
 
 
 def plain(text):
     return re.sub(r"\W+", " ", text).strip().lower()
 
 
+def first(text):
+    return text.split("\n")[0]
+
+
 def drop(lines, gone):
-    """Without those items, and without a heading that has nothing left under it."""
+    """Without those items, and without the area headings that this leaves empty."""
     cut = {k for a, b, _, _ in gone for k in range(a, b)}
-    kept = [l for k, l in enumerate(lines) if k not in cut]
-    out = []
-    for k, l in enumerate(kept):
-        if l.startswith("## ") and l != LATER:
-            rest = next((x for x in kept[k + 1:] if x.strip()), "## ")
-            if rest.startswith("## "):
-                continue
-        out.append(l)
+    heads = headings(lines)
+    for h in {max((h for h in heads if h < a), default=None) for a, _, _, _ in gone} - {None}:
+        stop = next((x for x in heads if x > h), len(lines))
+        if lines[h].strip() != LATER and not any(lines[k].strip() for k in range(h + 1, stop) if k not in cut):
+            cut.add(h)
+    out, joint = [], False
+    for k, l in enumerate(lines):
+        if k in cut:
+            joint = True
+        elif not (joint and not l.strip() and (not out or not out[-1].strip())):
+            out.append(l)
+            joint = joint and not l.strip()
     return out
+
+
+def insert(lines, at, block):
+    """block at that line, with one blank line, not two, where it meets blank lines."""
+    if block[0] == "" and (at == 0 or not lines[at - 1].strip()):
+        block = block[1:]
+    if block[-1] == "" and at < len(lines) and not lines[at].strip():
+        block = block[:-1]
+    lines[at:at] = block
 
 
 def section_end(lines, start):
     """The line after the last one with text in the section whose heading is at start."""
-    stop = next((k for k in range(start + 1, len(lines)) if lines[k].startswith("## ")), len(lines))
+    stop = next((k for k in headings(lines) if k > start), len(lines))
     while not lines[stop - 1].strip():
         stop -= 1
     return stop
+
+
+def add_item(lines, end, line):
+    """line after end, set apart from anything there that is not an item."""
+    in_list = any(b == end for _, b, _, _ in items(lines))
+    insert(lines, end, ([] if in_list else [""]) + [line])
 
 
 def summary(name, count):
     return "<summary><b>%s</b> (%d)</summary>" % (name, count)
 
 
+def later(lines):
+    return next((k for k in headings(lines) if lines[k].strip() == LATER), None)
+
+
 def fold_at(lines, name):
     """(summary line, </details> line) of a fold, or None."""
     for k, l in enumerate(lines):
-        if l.startswith("<summary><b>%s</b>" % name):
-            return k, lines.index("</details>", k)
+        if l.strip().startswith("<summary><b>%s</b>" % name):
+            for end in range(k + 1, len(lines)):
+                if lines[end].strip() == "</details>":
+                    return k, end
+                if lines[end].strip().startswith(("<details", "## ")):
+                    break
+            raise SystemExit("leftovers: the list %r in the issue has no </details> line: mend it there" % name)
     return None
 
 
 def put(lines, new):
     if new["kind"] == "normal":
-        text = "- [ ] " + new["text"]
-        want = plain(new["area"])
-        at = next((k for k, l in enumerate(lines) if l.startswith("## ") and plain(l) == want), None)
-        if at is None:
-            at = lines.index(LATER) if LATER in lines else len(lines)
-            lines[at:at] = ["", "## " + new["area"], "", text, ""]
-        else:
-            end = section_end(lines, at)
-            lines[end:end] = ([""] if end == at + 1 else []) + [text]
+        text, want = "- [ ] " + new["text"], plain(new["area"])
+        at = next((k for k in headings(lines) if plain(lines[k]) == want), None)
+        if at is not None:
+            add_item(lines, section_end(lines, at), text)
+            return
+        at = later(lines)
+        insert(lines, len(lines) if at is None else at, ["", "## " + new["area"], "", text, ""])
         return
     name = FOLDS[new["kind"]]
-    if LATER not in lines:
-        lines += ["", LATER, ""]
+    if later(lines) is None:
+        insert(lines, len(lines), ["", LATER, ""])
     if not fold_at(lines, name):
-        end = section_end(lines, lines.index(LATER))
-        lines[end:end] = ["", "<details>", summary(name, 0), "", "</details>"]
+        insert(lines, section_end(lines, later(lines)), ["", "<details>", summary(name, 0), "", "</details>", ""])
     top, end = fold_at(lines, name)
-    while not lines[end - 1].strip():
-        del lines[end - 1]
-        end -= 1
-    lines[end:end] = ([""] if end == top + 1 else []) + ["- [ ] **%s:** %s" % (new["area"], new["text"]), ""]
+    last = end
+    while not lines[last - 1].strip():
+        last -= 1
+    add_item(lines, last, "- [ ] %s: %s" % (new["area"], new["text"]))
+    end = fold_at(lines, name)[1]
+    if lines[end - 1].strip():
+        lines[end:end] = [""]
+
+
+def listed(lines):
+    """Each item as "area text" words, the area from its heading or, in the folds, from its own text."""
+    heads, out = headings(lines), set()
+    for a, _, _, text in items(lines):
+        h = max((h for h in heads if h < a), default=None)
+        area = "" if h is None or lines[h].strip() == LATER else lines[h] + " "
+        out.add(plain(area + text))
+    return out
 
 
 def change(body, add, done):
     """The new body and one line for each thing done to it."""
     lines, log = body.split("\n"), []
-    have = items(lines)
-    gone = [i for i in have if i[2]]
-    if gone:
-        log.append("removed %d ticked" % len(gone))
+    have, gone = items(lines), []
+    for i in have:
+        if i[2] and OPEN_UNDER.search(i[3]):
+            log.append("kept, ticked with an open item under it: %s" % first(i[3]))
+        elif i[2]:
+            gone.append(i)
+            log.append("removed, ticked: %s" % first(i[3]))
     for words in done:
-        hit = [i for i in have if not i[2] and plain(words) in plain(i[3])]
-        if len(hit) != 1:
+        hit = [i for i in have if not i[2] and i not in gone and plain(words) in plain(i[3])]
+        if not hit:
+            log.append("no open item has: %s" % words)
+        elif len(hit) > 1:
             raise SystemExit("leftovers: --done %r is in %d open items, not in one" % (words, len(hit)))
-        gone.append(hit[0])
-        log.append("removed: %s" % hit[0][3].split("\n")[0])
+        elif OPEN_UNDER.search(hit[0][3]):
+            raise SystemExit("leftovers: --done %r: that item has open items under it: edit it on GitHub" % words)
+        else:
+            gone.append(hit[0])
+            log.append("removed: %s" % first(hit[0][3]))
     lines = drop(lines, gone)
-    seen = [plain(i[3]) for i in items(lines)]
     for new in add:
-        if any(plain(new["text"]) in s for s in seen):
-            log.append("already listed: %s" % new["text"].split("\n")[0])
+        if plain(new["area"] + " " + new["text"]) in listed(lines):
+            log.append("already listed: %s" % first(new["text"]))
             continue
         put(lines, dict(new, text=new["text"].replace("\n", "\n  ")))
-        seen.append(plain(new["text"]))
-        log.append("added (%s, %s): %s" % (new["area"], new["kind"], new["text"].split("\n")[0]))
-    lines = "\n".join(lines).split("\n")
+        lines = "\n".join(lines).split("\n")
+        log.append("added (%s, %s): %s" % (new["area"], new["kind"], first(new["text"])))
     for name in FOLDS.values():
         at = fold_at(lines, name)
         if at:
             lines[at[0]] = summary(name, len(items(lines[at[0]:at[1]])))
-    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip() + "\n", log
+    return "\n".join(lines).strip() + "\n", log
 
 
 def read_add(path):
@@ -174,7 +247,8 @@ def read_add(path):
         new = json.loads(raw)
     except ValueError as e:
         raise SystemExit("leftovers: --add is not JSON: %s" % e)
-    for n in new if isinstance(new, list) else [new]:
+    new = new if isinstance(new, list) else [new]
+    for n in new:
         if not isinstance(n, dict) or not all(str(n.get(k) or "").strip() for k in ("area", "kind", "text")):
             raise SystemExit("leftovers: --add takes a list of items with area, kind and text")
         if n["kind"] not in ("normal", *FOLDS):
@@ -196,7 +270,7 @@ def cmd_reviews(a):
     if not me:
         raise SystemExit("leftovers: CLAUDE_CODE_SESSION_ID is not set")
     found = []
-    for f in (state_root() / "cx/stamps").glob("*"):
+    for f in (Path(os.environ.get("CX_STATE") or Path.home() / ".local/state/cx") / "stamps").glob("*"):
         try:
             rec = json.loads(f.read_text())
         except (OSError, ValueError):
@@ -212,20 +286,27 @@ def cmd_reviews(a):
 def cmd_update(a):
     n = issue_number()
     add = read_add(a.add) if a.add else []
-    lock_file = state_root() / "leftovers.lock"
+    lock_file = Path.home() / ".local/state/leftovers.lock"
     lock_file.parent.mkdir(parents=True, exist_ok=True)
     with open(lock_file, "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         d = fetch(n)
-        body, log = change(d["body"], add, a.done)
+        for _ in range(5):
+            body, log = change(d["body"], add, a.done)
+            now = d if a.dry_run else fetch(n)
+            if now["body"] == d["body"]:
+                break
+            d = now
+        else:
+            raise SystemExit("leftovers: the issue keeps changing, nothing written: run this again")
         print("\n".join(log) or "nothing to change")
         if a.dry_run:
             print("\n" + body)
             return
-        if log and body.strip() != d["body"].strip():
+        if body.strip() != d["body"].strip():
             run(["gh", "issue", "edit", n, "--body-file", "-"], stdin=body)
             if fetch(n)["body"].strip() != body.strip():
-                raise SystemExit("leftovers: the issue changed under this write: look at it, then run this again")
+                raise SystemExit("leftovers: the issue changed right after this write: look at it")
         print(d["url"])
 
 

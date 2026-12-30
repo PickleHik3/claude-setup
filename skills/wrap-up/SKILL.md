@@ -37,8 +37,9 @@ Touch nothing another session owns.
    propose it to the user in chat; it goes on the project's list only once they say yes.
    Otherwise it is recorded nowhere: not in a handoff, a memory or an In flight line.
 5. **Leftovers.** Small things this session found and did not do go into the repo's leftovers issue,
-   without asking. `git config claude.leftoversIssue` names it; where it is not set, list them in the
-   report and ask which issue to use, or whether to open one.
+   without asking. `git config claude.leftoversIssue` names it. Where it is not set, or `leftovers` is not
+   installed, list them in the report instead; for an unset one, ask which issue to use or whether to
+   open one.
    - **Collect** from the conversation, what you told the user was left included, and from the last
      report of each merged branch in `leftovers reviews`, which also covers what a compaction dropped.
      Keep what still holds in the merged code.
@@ -46,7 +47,7 @@ Touch nothing another session owns.
      user chose to keep as it is is no leftover. A security hole goes to the user in chat only, since
      the issue can be public.
    - **Compare** with `leftovers show`: the same thing in other words is already listed, and an item
-     this session fixed comes off with `--done`.
+     whose fix this session merged comes off with `--done`.
    - **Sort** by who meets it: `normal` in normal use; `rare` only after a rare order of steps, setting
      or failure; `code` nobody, such as a missing test, dead code or a comment's wording. In doubt
      between the first two, `rare`.
