@@ -597,7 +597,7 @@ class T(unittest.TestCase):
         self.commit("docs/a.txt", "x\n" * 500)
         self.commit("AGENTS.md", "x\n" * 500)
         self.commit("app/src/test/java/ATest.java", "x\n" * 500)
-        self.commit("app/src/main/A.java", "x\n" * 30)
+        self.commit("app/src/main/A.java", "x\n" * 50)
         self.assertEqual(self.small(), (0, ""))
         st = self.stamp()
         self.assertEqual(st["kind"], "small")
@@ -606,12 +606,12 @@ class T(unittest.TestCase):
 
     def test_small_stamps_add_up_from_the_reviewed_commit(self):
         self.reviewed()
-        self.commit("app/A.java", "x\n" * 20)
+        self.commit("app/A.java", "x\n" * 30)
         self.assertEqual(self.small()[0], 0)
-        self.commit("app/B.java", "x\n" * 20)
+        self.commit("app/B.java", "x\n" * 30)
         rc, err = self.small()
         self.assertEqual(rc, 1)
-        self.assertIn("40 lines", err)
+        self.assertIn("60 lines", err)
 
     def test_small_stamp_refuses_binaries_moves_and_merges(self):
         self.commit("app/big.java", "x\n" * 40)

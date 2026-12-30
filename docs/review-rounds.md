@@ -27,11 +27,27 @@ findings in a first report against 3.7. Which of the two weighs more was not sep
 
 ## What holds since
 
-- P2 and P3 are fixed when someone meets them in normal use; the rest are listed for the user.
+- P2 and P3 are fixed when someone meets them in normal use; the rest stay in the report for `/wrap-up`.
 - `cx stamp --kind small` replaces the round for a small change after a `merge` verdict. It counts from the
-  branch's last review, so small changes add up. It refuses over 30 lines of code (`SMALL_LINES` in
+  branch's last review, so small changes add up. It refuses over 50 lines of code (`SMALL_LINES` in
   `bin/cx`; skills and agent files count as code), a binary file, a merged branch, a rebased or amended
   one, and one whose last review said `fix-first`.
+
+## What was measured again (30 December 2026)
+
+termux-launcher, 25 to 30 December: 189 repeat rounds whose commits are still here.
+
+- 76 came after a `merge` verdict. In 52 of those the branch held only new commits, nothing merged in or
+  rebased. The 30 with up to 50 lines of code found no P0 or P1. The three that did had 61, 63 and 70 lines.
+  So `SMALL_LINES` went from 30 to 50.
+- 113 came after `fix-first`; 22 were sent back again, 7 of them for fixes of up to 60 lines. That round stays.
+- In all repos, about 45% of first reviews had a P0 or P1, and about three in four of those had exactly one. The reviewer's rules did not say
+  what makes a P1. Of 30 P1 drawn at random, about 8 needed an unusual setting or order of steps. Of 94 P2
+  and P3, about 17% showed in normal use, 44% were rare and 39% were tests, docs or wording. (One reader's
+  sorting.)
+
+So since 30 December each finding is tagged `normal`, `rare` or `code`, and a rare one is a P1 only when it
+does lasting harm. Large text is checked at 1.3 times; sessions had picked anything from 1.15 to 2.
 
 ## What a review costs in builds (25 to 29 December 2026)
 

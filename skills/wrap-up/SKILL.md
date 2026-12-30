@@ -40,15 +40,16 @@ Touch nothing another session owns.
    without asking. `git config claude.leftoversIssue` names it. Where it is not set, or `leftovers` is not
    installed, list them in the report instead; for an unset one, ask which issue to use or whether to
    open one.
-   - **Collect** from the conversation, what you told the user was left included, and from the last
-     report of each merged branch in `leftovers reviews`, which also covers what a compaction dropped.
-     Keep what still holds in the merged code.
+   - **Collect** from the conversation, what you told the user was left included, and from every
+     report of each merged branch in `leftovers reviews`, all rounds in a file included: a later round
+     does not repeat what an earlier one left. That also covers what a compaction dropped. Keep what
+     still holds in the merged code.
    - **Elsewhere:** what a handoff carries stays there; an owed device check follows step 4; what the
      user chose to keep as it is is no leftover. A security hole goes to the user in chat only, since
      the issue can be public.
    - **Compare** with `leftovers show`: the same thing in other words is already listed, and an item
      whose fix this session merged comes off with `--done`.
-   - **Sort** by who meets it: `normal` in normal use; `rare` only after a rare order of steps, setting
+   - **Sort** by who meets it, as a report's findings are tagged: `normal` in normal use; `rare` only after a rare order of steps, setting
      or failure; `code` nobody, such as a missing test, dead code or a comment's wording. In doubt
      between the first two, `rare`.
    - **Write** each for a reader without this conversation: what goes wrong, in bold and as the user

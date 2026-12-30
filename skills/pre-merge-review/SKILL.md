@@ -9,12 +9,13 @@ claude.mainBranch` names it). Before a branch lands there, it gets one review.
 1. **Try it as its user.** Reviews mostly send a branch back for paths nobody tried, so try them
    first, on the running app:
    - **Paths.** The project's own list, and each of these that applies: turned on its side and back
-     with the state kept, light and dark, large text, nothing / one / many / two alike, cancel, Back
-     and Undo, a second visit, a restart.
+     with the state kept, light and dark, large text (1.3 times; at 2 times only that all text and
+     controls can be reached), nothing / one / many / two alike, cancel, Back and Undo, a second
+     visit, a restart.
    - **Siblings.** For each bug fixed, search for the same mistake in the code beside it, and fix
      it there too.
-   - **Looks.** For a change that shows on screen, follow the project's UI rules (`ui-finish.md` in
-     termux-launcher), or else the checklist in the `android-control` skill's
+   - **Looks.** For a change that shows on screen, follow the project's UI rules, or else
+     the checklist in the `android-control` skill's
      `references/visual-review.md`. Look at zoomed pictures, fix what is uneven, misaligned or
      tacked on, and keep the final ones.
    - **Checks.** The tests the change touches and the project's contract checks
@@ -43,9 +44,8 @@ claude.mainBranch` names it). Before a branch lands there, it gets one review.
 4. **Fix.** Read the whole report and check each finding against the code, then make every fix in one
    batch:
    - **P0 and P1** that hold: fix them all.
-   - **P2 and P3** that hold: fix those someone meets in **normal use**, going by the scenario in the
-     finding. The rest (a rare order of steps, a missing test, leftovers, wording in a comment) go to
-     the user when you report the merge, one line each. They don't hold the merge up.
+   - **P2 and P3** that hold: fix those tagged `normal`. Leave `rare` and `code` ones in the report,
+     where `/wrap-up` finds them for the leftovers issue. They don't hold the merge up.
 
    Test the batch with the tests it touches. The project's contract checks run once more on it only where
    the merge is a plain `git merge`, which checks nothing; a `scripts/merge-gated.sh` runs them on the
@@ -67,7 +67,8 @@ claude.mainBranch` names it). Before a branch lands there, it gets one review.
    in a repo without such a CI run, for a change the touched tests cannot cover: once, on the stamped
    head that will be merged.
 6. **Merge** with the project's merge command (`scripts/merge-gated.sh <branch>` in
-   termux-launcher, `git merge --no-ff <branch>` elsewhere), then tell the user what landed.
+   termux-launcher, `git merge --no-ff <branch>` elsewhere), then tell the user what landed: of the
+   findings left, name the `normal` ones and give a count of the others.
    Propose an owed device check only when it is high value and high importance; it is written down
    only once the user says yes in chat.
 

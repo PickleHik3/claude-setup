@@ -29,8 +29,8 @@ side, rough corners, text touching an icon. They come from four gaps:
    for "correct".
 4. **Repeat under conditions.** First record each setting's current value: `ad night`,
    `ad font`, `ad locale PKG`, `ad size` and `ad density` print it when given no value.
-   Then redo step 3 in light and dark (`ad night no|yes`), at `ad font 1.3` (and `1.8` for
-   text-heavy screens), and with `ad locale PKG ar-KW` when strings show. Afterwards, set
+   Then redo step 3 in light and dark (`ad night no|yes`), at `ad font 1.3` (on
+   text-heavy screens also at `2`, only to see that all text and controls can be reached), and with `ad locale PKG ar-KW` when strings show. Afterwards, set
    each one back to the value you recorded. Don't use `reset` or a guessed default:
    a device may carry a deliberate size, density or theme that `reset` would wipe.
 5. **Check motion.** If the change appears, expands, slides or transitions, run

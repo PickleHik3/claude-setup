@@ -41,7 +41,7 @@ steps on it as `NN-name-before.mp4`. List every recording and still in the repor
 session can show them and build the report page.
 
 Pass 2 — five minutes as an end user, around the changed area: arrive cold, take the obvious
-path, then the same with large text, dark theme, the keyboard up, and rotated. Look for what a
+path, then the same with large text (1.3 times), dark theme, the keyboard up, and rotated. Look for what a
 focused check misses: clipped or overlapping text, a control that looks tappable and is not, a
 stale label, a way in with no way out, motion that stutters or jumps, anything that simply looks
 wrong. Report only what you would actually complain about.

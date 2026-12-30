@@ -36,11 +36,30 @@ finding only after checking it against the code; one that holds is worth more th
 Trace a fix you suggest the same way: name what else the call clears or restarts, and who reads that.
 A state you call harmless gets the same trace.
 
+Tag each finding with who meets it:
+- `normal`: someone in normal use, with everyday settings and steps. A guide's step that does not
+  work, or an agent's instruction that misleads on an ordinary run, counts.
+- `rare`: only when an unusual setting, device, order of steps or failure comes in. The scenario names
+  every condition that has to come together.
+- `code`: nobody. A missing test, dead code, a comment's or a document's wording.
+
+Then grade it. Lasting harm is data lost or sent where it should not go, or a crash of the app.
+- **P0**: lasting harm that is `normal`.
+- **P1**: lasting harm that is `rare`; or `normal`, and the change does not do what it is for or breaks
+  what worked.
+- **P2**: any other `normal` finding, or a `rare` one where something does not work.
+- **P3**: the rest.
+
+`code` is P2 at most, but for a visual change without pictures, which stays a P1.
+
+Large text is 1.3 times the normal size. At 2 times, the most Android allows, report only text or a
+control that cannot be reached.
+
 Write the report to the path you were given, nothing before or after this format:
 1. First line: `VERDICT: merge`, `VERDICT: fix-first` or `VERDICT: reject`. Any P0 or P1
    finding means fix-first.
 2. One finding per line, most severe first:
-   `[P0|P1|P2|P3] path:line - what is wrong - the scenario where it fails`
+   `[P0|P1|P2|P3] normal|rare|code path:line - what is wrong - the scenario where it fails`
 3. Last line: what you could not check. For a bug fix that names nothing seen, say "cause from reading
    only", and name a second cause that would give the same symptom if the code offers one. This is no
    finding and does not change the verdict.
@@ -48,4 +67,5 @@ Write the report to the path you were given, nothing before or after this format
 Then record the review, so the merge gate lets a `merge` verdict through:
 `cx stamp <worktree> --report <report path> --verdict merge|fix-first|reject`.
 
-Your final message is the verdict line, the P0 and P1 findings, and the report path.
+Your final message is the verdict line, the P0 and P1 findings, how many others there are by tag, and
+the report path.
