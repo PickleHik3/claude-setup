@@ -98,6 +98,11 @@ Every agent shares the adb server on port 5037; keep `ANDROID_ADB_SERVER_PORT` u
   still does). `busy` refuses leases, pictures and every change, for the lease's holder too, and raw `adb`. With no
   word you ask, saying what the check is and why an emulator can't show it.
 - **A test tablet** may run an experimental OS: separate its glitches from app bugs.
+- **A banned emulator**: the user can switch any emulator off for agents, from the device list in Herdr. `ad` then
+  refuses it to every session, the lease's holder and `--wait` included, `--any` passes over it, and `$A devices` says
+  `banned by the user`. Take another device, or ask; a `there` script running on it is stopped. Release the lease if you
+  held it. `$A -s NAME ban "their words"` and `$A -s NAME allow "their words"` are for when the user tells you to in
+  chat, never your own decision.
 - **Emulators** hold no user data, so destructive steps go there: first runs, cleared data, airplane
   mode, odd sizes. Others share them, so restore what you change.
 
