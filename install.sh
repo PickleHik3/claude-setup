@@ -57,6 +57,7 @@ link bin/leftovers "$HOME/.local/bin/leftovers"
 link bin/xfer "$HOME/.local/bin/xfer"
 command -v rclone >/dev/null || echo "note: bin/xfer needs rclone (pacman -S rclone), then xfer setup"
 link hooks/usage-collect.py "$CLAUDE/hooks/usage-collect.py"
+link hooks/stop-servers.py "$CLAUDE/hooks/stop-servers.py"
 link hooks/pkill-gate.py "$CLAUDE/hooks/pkill-gate.py"
 link hooks/wait-loop-gate.py "$CLAUDE/hooks/wait-loop-gate.py"
 link hooks/gradle-gate.py "$CLAUDE/hooks/gradle-gate.py"
@@ -160,6 +161,13 @@ for event in ("SessionEnd", "SubagentStop"):
         entries.append({"hooks": [{"type": "command",
                                    "command": 'python3 "%s/hooks/usage-collect.py"' % config_dir,
                                    "timeout": 60}]})
+# Servers the ended session left running from its scratch folder are stopped (hooks/stop-servers.py).
+# An existing entry is kept as it is.
+ends = data["hooks"]["SessionEnd"]
+if not any("stop-servers.py" in h.get("command", "") for entry in ends for h in entry.get("hooks", [])):
+    ends.append({"hooks": [{"type": "command",
+                            "command": 'python3 "%s/hooks/stop-servers.py"' % config_dir,
+                            "timeout": 10}]})
 # Built-in subagents without a model of their own (general-purpose, the claude catch-all) run on
 # Sonnet; Explore keeps its Haiku file and Plan keeps the main model. Anthropic-backed profiles
 # only (see section 1). An existing value is kept.

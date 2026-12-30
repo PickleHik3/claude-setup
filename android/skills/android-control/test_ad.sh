@@ -70,7 +70,7 @@ cat >"$T/far/uiautomator" <<'EOS'
 #!/usr/bin/env bash
 [ -z "${NODUMP:-}" ] || exit 0
 n=$(($(cat "$T/dumps" 2>/dev/null || echo 0) + 1)); echo $n >"$T/dumps"; t=
-[ $n -lt "${APPEARS:-1}" ] || t='<node text="Ready" bounds="[0,0][20,40]" clickable="true"/>'
+[ $n -lt "${APPEARS:-1}" ] || t='<node text="Ready" bounds="[0,0][20,40]" clickable="true"/>'"${MORE:-}"
 echo "<hierarchy><node text=\"\" bounds=\"[0,0][9,9]\">$t</node></hierarchy>" >"$T/dev/sdcard/ad-ui.xml"
 EOS
 # The reader's end of the port: READER=real knows the proof, READER=fake is another app that does not.
@@ -79,7 +79,7 @@ cat >"$T/far/toybox" <<'EOS'
 read -r token ask; echo "nc $ask" >>"$T/calls"
 case "${READER:-}" in
   real) [ "$token" = tok ] || exit
-        case "$ask" in still*Ready) echo "proof ok"; echo "50 60" ;; dump) echo "proof ok"; cat "$T/ready.xml" ;; *) echo "proof ok" ;; esac ;;
+        case "$ask" in still*Ready) echo "proof ok"; echo "50 60${MORE:+ 70 80}" ;; dump) echo "proof ok"; cat "$T/ready.xml" ;; *) echo "proof ok" ;; esac ;;
   fake) for first in ok "none ok" " ok"; do echo "$first"; echo "500 900"; done | sed -n "${FAKE:-1,2}p" ;;
 esac
 EOS
@@ -271,12 +271,22 @@ check "wait --still says what never rests" 'rm -f "$T/looks"; ! FRONT=com.x FRAM
 check "wait --still with nothing in front is an error" '! "$AD" -s emul wait --still 1 2>"$T/err" && grep -q "nothing is in front after 1 s" "$T/err"'
 check "wait --still starts again when another app comes to the front" 'rm -f "$T/looks"; FRONT=com.x THEN=com.y FRAMES="9 0 0 0 0 0" "$AD" -s emul wait --still 5 | grep -q "^still" && [ "$(cat "$T/looks")" = 5 ]'
 check "tap --wait taps once it appears" 'APPEARS=2 "$AD" -s emul tap Ready --wait 5 && grep -q "input tap 10 20" "$T/calls"'
+for a in "tap Ready --dry" "tap Ready now" "tap 1 2 3" "tap 1 Ready" "tap Ready --wait 1 --dry" "long Ready --dry" "pinch in Ready --dry"; do
+  check "a word it does not know touches nothing: $a" '! "$AD" -s emul $a 2>"$T/err" && ! grep -q "input" "$T/calls" && grep -q "nothing was touched" "$T/err"'
+done
+node() { echo "<node text=\"$1\" content-desc=\"${2:-}\" bounds=\"$3\" clickable=\"${4:-true}\"/>"; }
+check "tap names the other places with the text" 'MORE="$(node Ready "" "[100,100][200,200]")$(node "" ready "[300,0][400,40]" false)" "$AD" -s emul tap Ready 2>"$T/err" && grep -q "input tap 10 20$" "$T/calls" && grep -q "also at @150,150 @350,20; this is the one @10,20" "$T/err"'
+check "long and tap --wait do as well" 'export MORE="$(node Ready "" "[100,100][200,200]")"; "$AD" -s emul long Ready 2>"$T/err" && grep -q "input swipe 10 20 10 20 800" "$T/calls" && grep -q "also at @150,150;" "$T/err" && "$AD" -s emul tap Ready --wait 2 2>"$T/err" && grep -q "input tap 10 20$" "$T/calls" && grep -q "also at @150,150;" "$T/err"; r=$?; unset MORE; [ $r = 0 ]'
+check "not one that only contains it, is inside the match or has no size" 'MORE="$(node "Ready or not" "" "[100,100][200,200]")$(node Ready "" "[2,2][9,9]" false)$(node Ready "" "[0,0][500,500]" false)$(node Ready "" "[50,50][50,50]")" "$AD" -s emul tap Ready 2>"$T/err" && [ ! -s "$T/err" ]'
+check "one that contains it counts when no node is the text itself" 'MORE="$(node "Already on" "" "[100,100][200,200]")" "$AD" -s emul tap read 2>"$T/err" && grep -q "also at @150,150;" "$T/err"'
+check "wait still says one place" '[ "$(MORE="$(node Ready "" "[100,100][200,200]")" "$AD" -s emul wait Ready 1)" = "'"'Ready' @10,20"'" ]'
 
 # The jar is only a file here: nothing runs it, so a reader that must be started never comes up.
 jar="reader-$(sha256sum Reader.java | cut -c1-12).jar"; mkdir -p "$T/cache/ad"; echo jar >"$T/cache/ad/$jar"
 tmpd="$T/dev/data/local/tmp"
 r() { cp "$T/cache/ad/$jar" "$tmpd/ad-$jar"; echo "tok proof" >"$tmpd/ad-reader.token"; AD_READER= XDG_CACHE_HOME="$T/cache" "$AD" -s emul "$@"; }
 check "the reader finds and taps in one go" 'READER=real r tap Ready && grep -q "input tap 50 60" "$T/calls"'
+check "and names the other places it found" 'MORE=1 READER=real r tap Ready 2>"$T/err" && grep -q "input tap 50 60$" "$T/calls" && grep -q "also at @70,80; this is the one @50,60" "$T/err"'
 check "a miss by the reader is an error and taps nothing" '! READER=real r tap Nope 2>/dev/null && ! grep -q "input tap [0-9]" "$T/calls"'
 check "another app on the reader's port is not believed" 'READER=fake r tap Ready && ! grep -q "input tap 500 900" "$T/calls" && grep -q "input tap 10 20" "$T/calls"'
 check "nor when there is no token to compare with" 'for l in 1,2 3,4 5,6; do rm -f "$tmpd/ad-reader.token"; FAKE=$l READER=fake AD_READER= XDG_CACHE_HOME="$T/cache" "$AD" -s emul tap Ready; done; ! grep -q "input tap 500 900" "$T/calls" && grep -q "input tap 10 20" "$T/calls"'

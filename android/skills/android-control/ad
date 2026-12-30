@@ -1103,7 +1103,7 @@ play_check() { # the script on stdin
 }
 
 # Read the screen until TEXT is on it (or, with gone, off it); prints the node's "x y". A dump that
-# fails (the screen is animating) counts as "not yet".
+# fails (the screen is animating) counts as "not yet". Other places that match follow the first (one_xy).
 wait_xy() { # <text> <seconds> [gone]
   local end=$((SECONDS + $2)) xml xy
   if xy="$(reader_seek "$([ -n "${3:-}" ] && echo gone || echo find)" "$2" "$1")"; then
@@ -1113,7 +1113,7 @@ wait_xy() { # <text> <seconds> [gone]
   fi
   while :; do
     if xml="$( (ui_xml) 2>/dev/null)" && [ -n "$xml" ]; then
-      xy="$(python3 "$HERE/ui.py" --find "$1" --xy <<<"$xml")" || xy=""
+      xy="$(python3 "$HERE/ui.py" --find "$1" --xy --also <<<"$xml")" || xy=""
       if [ -n "${3:-}" ]; then [ -n "$xy" ] || return 0; elif [ -n "$xy" ]; then echo "$xy"; return 0; fi
     fi
     [ $SECONDS -lt $end ] || return 1
@@ -1140,15 +1140,20 @@ still() { # <seconds>
     echo \"ad: wait --still: \$w after $1 s\" >&2; exit 1" </dev/null
 }
 # "x y" as is; "text" -> center of the first matching node; --wait SECS lets the text appear first.
+one_xy() { # <text> <"x y", then those of other places that match>: prints the first, and tells of the others
+  local x y rest; read -r x y rest <<<"$2"; echo "$x $y"
+  [ -z "$rest" ] || echo "ad: '$1' is also at $(sed -E 's/([0-9]+) ([0-9]+)/@\1,\2/g' <<<"$rest"); this is the one @$x,$y (another: give X Y)" >&2
+}
 resolve_xy() {
   local xy secs="" args=()
   while [ $# -gt 0 ]; do case "$1" in --wait) secs="${2:?--wait needs seconds}"; shift 2 ;; *) args+=("$1"); shift ;; esac; done
   set -- "${args[@]}"
-  if [[ "${1:?a text or X Y}" =~ ^[0-9]+$ ]] && [[ "${2:-}" =~ ^[0-9]+$ ]]; then echo "$1 $2"; return; fi
-  if [ -n "$secs" ]; then wait_xy "$1" "$secs" || die "'$1' did not appear within $secs s (run 'ad ui')"; return; fi
-  xy="$(ui_dump --find "$1" --xy)"
-  [ -n "$xy" ] || die "no node matching '$1' on screen (run 'ad ui')"
-  echo "$xy"
+  if [ $# = 2 ] && [[ "$1 $2" =~ ^[0-9]+\ [0-9]+$ ]]; then echo "$1 $2"; return; fi
+  [ $# -le 1 ] || die "nothing was touched: '$2' is no option here. Give one text, in quotes, or X Y; and --wait SECONDS"
+  : "${1:?a text or X Y}"
+  if [ -n "$secs" ]; then xy="$(wait_xy "$1" "$secs")" || die "'$1' did not appear within $secs s (run 'ad ui')"
+  else xy="$(ui_dump --find "$1" --xy --also)"; [ -n "$xy" ] || die "no node matching '$1' on screen (run 'ad ui')"; fi
+  one_xy "$1" "$xy"
 }
 
 # Many single calls over the relay: say once in ten minutes that a script would be quicker.
@@ -1272,7 +1277,7 @@ case "$cmd" in
   # --- acting (fast adb input; never changes the keyboard) ------------------------------
   tap)     # with the reader, a tap on a text is found and tapped in the same round trip
     # (on a phone with front=, found first: who is in front is asked between the two)
-    rc=1; act='[ $# -ne 2 ] || input tap $1 $2'; [ -z "$(front_pkgs)" ] || act=""
+    rc=1; act='[ $# -lt 2 ] || input tap $1 $2'; [ -z "$(front_pkgs)" ] || act=""
     if [ -n "${1:-}" ] && { [ $# -eq 1 ] || { [ $# -eq 3 ] && [ "$2" = --wait ]; }; }; then
       # A second even without --wait: the tap before may still be opening this screen.
       rc=0; xy="$(reader_seek still "${3:-1}" "$1" "$act")" || rc=$?
@@ -1280,6 +1285,7 @@ case "$cmd" in
     [ $rc != 3 ] || die "the connection failed around the tap: look (ad ui) before tapping '$1' again"
     if [ $rc = 0 ]; then
       [ -n "$xy" ] || die "no node matching '$1' on screen$([ -z "${3:-}" ] || echo " within $3 s") (run 'ad ui')"
+      xy="$(one_xy "$1" "$xy")"
       [ -z "$act" ] || exit 0
     else xy="$(resolve_xy "$@")" || exit 1; fi
     read -r x y <<<"$xy"; front_gate; sh_ input tap "$x" "$y" ;;
@@ -1357,7 +1363,7 @@ case "$cmd" in
     text="${1:?usage: ad wait TEXT [SECONDS] [--gone]}"; shift; secs=10; gone=""
     for x in "$@"; do case "$x" in --gone) gone=1 ;; *[!0-9]*) die "wait: '$x' is not a number of seconds" ;; *) secs="$x" ;; esac; done
     xy="$(wait_xy "$text" "$secs" "$gone")" || die "'$text' $([ -n "$gone" ] && echo "was still there" || echo "did not appear") after $secs s (run 'ad ui')"
-    [ -n "$gone" ] && echo "'$text' is gone" || echo "'$text' @${xy/ /,}" ;;
+    [ -n "$gone" ] && echo "'$text' is gone" || { read -r x y _ <<<"$xy"; echo "'$text' @$x,$y"; } ;;
   shot)    out="${1:-/tmp/ad-$(date +%H%M%S).png}"; mkdir -p "$(dirname "$out")"; screenshot "$out"; echo "$out" ;;
   record)  # ad record SECONDS [out.mp4]  (screenrecord; frame loop where there is no encoder)
     secs="${1:-10}"; out="${2:-/tmp/ad-$(date +%H%M%S).mp4}"; mkdir -p "$(dirname "$out")"

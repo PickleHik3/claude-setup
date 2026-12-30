@@ -19,7 +19,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.security.SecureRandom;
-import java.util.Arrays;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -139,25 +140,33 @@ public final class Reader {
     static final long SETTLE_MS = 2000;
 
     /**
-     * "X Y" of the match, or "gone"; "" when the time is up, null when no window could be read.
+     * "X Y" of the match, with those of other places after it (see also()), or "gone"; "" when the time is up,
+     * null when no window could be read.
      * Polled here, so a wait costs the caller one round trip and ends as the text appears. A match
      * counts once two reads agree on where it is: a tap on something sliding in would miss it.
      */
     static String seek(boolean gone, long ms, String text) {
         long end = SystemClock.elapsedRealtime() + ms, settled = 0; // settled: when to stop waiting for that
-        int[] last = null;
+        Match last = null;
         while (true) {
             AccessibilityNodeInfo root = root();
-            int[][] best = new int[2][];
+            Match[] best = new Match[2];
             find(root, text, best);
-            int[] at = best[0] != null ? best[0] : best[1];
+            Match at = best[0] != null ? best[0] : best[1];
             if (gone && root != null && at == null) return "gone";
             boolean settling = root == null || !gone && at != null;
             long now = SystemClock.elapsedRealtime();
             if (!settling) settled = 0; else if (settled == 0 || at != null && last == null) settled = now + SETTLE_MS;
             boolean over = now >= (settling ? Math.max(end, settled) : end);
             if (root == null && over) return null;
-            if (!gone && at != null && (over || Arrays.equals(at, last))) return at[0] + " " + at[1];
+            if (!gone && at != null && (over || last != null && at.toString().equals(last.toString()))) {
+                List<Match> found = new ArrayList<>();
+                found.add(at);
+                also(root, text, found);
+                StringBuilder all = new StringBuilder();
+                for (Match m : found) all.append(all.length() == 0 ? "" : " ").append(m);
+                return all.toString();
+            }
             if (over) return "";
             last = at;
             SystemClock.sleep(80);
@@ -170,17 +179,49 @@ public final class Reader {
         return ui.getRootInActiveWindow();
     }
 
-    /** Fills {@code best} with the centre of the first clickable node that has {@code text}, and of the first other. */
-    static void find(AccessibilityNodeInfo n, String text, int[][] best) {
-        if (n == null || best[0] != null || !n.isVisibleToUser()) return;
-        String all = str(n.getText()) + " " + str(n.getContentDescription()) + " " + str(n.getViewIdResourceName());
-        if (all.toLowerCase().contains(text)) {
-            Rect r = new Rect();
-            n.getBoundsInScreen(r);
-            int kind = n.isClickable() ? 0 : 1;
-            if (best[kind] == null) best[kind] = new int[]{(r.left + r.right) / 2, (r.top + r.bottom) / 2};
+    /** A node that has the text: where it is, and whether the text is all it says. */
+    static final class Match {
+        final Rect at = new Rect();
+        final boolean whole;
+
+        private Match(AccessibilityNodeInfo n, String text) {
+            n.getBoundsInScreen(at);
+            whole = str(n.getText()).equalsIgnoreCase(text) || str(n.getContentDescription()).equalsIgnoreCase(text);
         }
+
+        /** Null when {@code n} does not have it. */
+        static Match of(AccessibilityNodeInfo n, String text) {
+            String all = str(n.getText()) + " " + str(n.getContentDescription()) + " " + str(n.getViewIdResourceName());
+            return all.toLowerCase().contains(text) ? new Match(n, text) : null;
+        }
+
+        /** Its centre, "X Y". */
+        @Override public String toString() {
+            return (at.left + at.right) / 2 + " " + (at.top + at.bottom) / 2;
+        }
+    }
+
+    /** Fills {@code best} with the first clickable node that has {@code text}, and the first other. */
+    static void find(AccessibilityNodeInfo n, String text, Match[] best) {
+        if (n == null || best[0] != null || !n.isVisibleToUser()) return;
+        Match m = Match.of(n, text);
+        int kind = n.isClickable() ? 0 : 1;
+        if (m != null && best[kind] == null) best[kind] = m;
         for (int i = 0; i < n.getChildCount(); i++) find(n.getChild(i), text, best);
+    }
+
+    /**
+     * Adds up to three other places a person could have meant to {@code found}, which holds the match. A card and
+     * the screen behind it are read alike, so the match may be under the card. Not one that only contains the
+     * text when the match is the text, nor a node inside one that is counted, or around it.
+     */
+    static void also(AccessibilityNodeInfo n, String text, List<Match> found) {
+        if (n == null || found.size() == 4 || !n.isVisibleToUser()) return;
+        Match m = Match.of(n, text);
+        boolean other = m != null && !m.at.isEmpty() && (m.whole || !found.get(0).whole);
+        if (other) for (Match f : found) if (f.at.contains(m.at) || m.at.contains(f.at)) other = false;
+        if (other) found.add(m);
+        for (int i = 0; i < n.getChildCount(); i++) also(n.getChild(i), text, found);
     }
 
     static String str(CharSequence value) {

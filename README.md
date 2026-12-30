@@ -32,6 +32,7 @@ adds device driving for apps.
 | `bench/cx-review/` | Benchmark of code reviewers for `cx review` (Claude models and efforts against Codex, blind judge); it set the fallback reviewer |
 | `bin/cc-usage`, `usage/` | Tokens, list-price cost and time per agent across sessions and every `~/.claude*` profile (`CC_USAGE_CONFIG_DIRS` restricts): `collect`, `report [--profile] [--html]` |
 | `hooks/usage-collect.py` | SessionEnd / SubagentStop hook that runs `cc-usage collect`; linked and enabled by the installer |
+| `hooks/stop-servers.py` | SessionEnd hook: stops the servers the session started from its scratch folder and left running, and names them to the user |
 | `bin/xfer` | Moves files between the user's devices through a Cloudflare R2 bucket (rclone): `put`, `get KEY` (deletes it from R2 after, unless `--keep`), `ls`, `rm`, `url KEY [--put]` (a signed download or upload link for curl), `setup` (asks for the R2 keys), `push HOST...` (copies the script and its config to another device). `ad` sends large files to and from Tailscale targets through it. `bin/test_xfer.sh` tests it against a local folder |
 | `bin/claude-memory-link` | Shares auto-memory across every `~/.claude*` home whose models are Anthropic's: one copy per project in `~/.claude-memory/`, symlinked into each home; run by a SessionStart hook the installer adds |
 | `docs/usage-tracking.md` | What is measured, how cost is computed, its limits |
