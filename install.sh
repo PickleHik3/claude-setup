@@ -53,6 +53,7 @@ link gradle/small-build-cache.gradle "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/
 link bin/cc-usage "$HOME/.local/bin/cc-usage"
 link bin/cx "$HOME/.local/bin/cx"
 link bin/claude-memory-link "$HOME/.local/bin/claude-memory-link"
+link bin/leftovers "$HOME/.local/bin/leftovers"
 link bin/xfer "$HOME/.local/bin/xfer"
 command -v rclone >/dev/null || echo "note: bin/xfer needs rclone (pacman -S rclone), then xfer setup"
 link hooks/usage-collect.py "$CLAUDE/hooks/usage-collect.py"

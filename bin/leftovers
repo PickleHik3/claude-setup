@@ -1,0 +1,248 @@
+#!/usr/bin/env python3
+"""Keep a repo's small leftovers in the description of one GitHub issue.
+
+  leftovers show                     the issue as it is now
+  leftovers reviews                  the kept review reports of this session, by branch, oldest first
+  leftovers update [--add FILE] [--done TEXT]... [--dry-run]
+
+The issue is `git config claude.leftoversIssue N` in the repo. --add takes a JSON list ("-" for stdin):
+  [{"area": "App drawer", "kind": "normal", "text": "**What is wrong.** When it shows."}]
+kind: normal (met in normal use) goes under its area's heading; rare and code go into two closed folds
+at the end. --done takes words that only one open item has, and removes that item. Every update also
+removes the items ticked on GitHub, and writes the issue once.
+
+Sessions on this machine take turns (a lock around read, change and write). What was written is read
+back, since another machine is not held by the lock: exit 1 then says to run it again, which is safe,
+because an item already listed is not added twice.
+"""
+import argparse
+import fcntl
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+LATER = "## Kept for later"
+FOLDS = {"rare": "Rare or edge cases", "code": "Code and missing tests"}
+ITEM = re.compile(r"^- \[([ xX])\] ")
+PRIVATE = re.compile(r"/home/\w|/Users/\w|\b100\.\d+\.\d+\.\d+\b|[\w.+-]+@[\w-]+\.\w")
+
+
+def state_root():
+    return Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
+
+
+def run(cmd, stdin=None):
+    r = subprocess.run(cmd, input=stdin, capture_output=True, text=True, timeout=60)
+    if r.returncode:
+        raise SystemExit("leftovers: %s failed: %s" % (" ".join(cmd[:3]), r.stderr.strip()))
+    return r.stdout
+
+
+def issue_number():
+    r = subprocess.run(["git", "config", "--get", "claude.leftoversIssue"], capture_output=True, text=True)
+    n = r.stdout.strip().lstrip("#")
+    if not n.isdigit():
+        raise SystemExit("leftovers: this repo names no issue for them: git config claude.leftoversIssue N")
+    return n
+
+
+def fetch(n):
+    d = json.loads(run(["gh", "issue", "view", n, "--json", "title,url,state,body"]))
+    if d["state"] != "OPEN":
+        raise SystemExit("leftovers: %s is closed" % d["url"])
+    d["body"] = d["body"].replace("\r\n", "\n")
+    return d
+
+
+def items(lines):
+    """Every checklist item: (first line, line after its last, ticked, text)."""
+    out, i = [], 0
+    while i < len(lines):
+        m = ITEM.match(lines[i])
+        if not m:
+            i += 1
+            continue
+        end = j = i + 1
+        while j < len(lines) and (not lines[j].strip() or lines[j].startswith("  ")):
+            j += 1
+            if lines[j - 1].strip():
+                end = j
+        out.append((i, end, m.group(1) != " ", "\n".join(lines[i:end])[6:]))
+        i = end
+    return out
+
+
+def plain(text):
+    return re.sub(r"\W+", " ", text).strip().lower()
+
+
+def drop(lines, gone):
+    """Without those items, and without a heading that has nothing left under it."""
+    cut = {k for a, b, _, _ in gone for k in range(a, b)}
+    kept = [l for k, l in enumerate(lines) if k not in cut]
+    out = []
+    for k, l in enumerate(kept):
+        if l.startswith("## ") and l != LATER:
+            rest = next((x for x in kept[k + 1:] if x.strip()), "## ")
+            if rest.startswith("## "):
+                continue
+        out.append(l)
+    return out
+
+
+def section_end(lines, start):
+    """The line after the last one with text in the section whose heading is at start."""
+    stop = next((k for k in range(start + 1, len(lines)) if lines[k].startswith("## ")), len(lines))
+    while not lines[stop - 1].strip():
+        stop -= 1
+    return stop
+
+
+def summary(name, count):
+    return "<summary><b>%s</b> (%d)</summary>" % (name, count)
+
+
+def fold_at(lines, name):
+    """(summary line, </details> line) of a fold, or None."""
+    for k, l in enumerate(lines):
+        if l.startswith("<summary><b>%s</b>" % name):
+            return k, lines.index("</details>", k)
+    return None
+
+
+def put(lines, new):
+    if new["kind"] == "normal":
+        text = "- [ ] " + new["text"]
+        want = plain(new["area"])
+        at = next((k for k, l in enumerate(lines) if l.startswith("## ") and plain(l) == want), None)
+        if at is None:
+            at = lines.index(LATER) if LATER in lines else len(lines)
+            lines[at:at] = ["", "## " + new["area"], "", text, ""]
+        else:
+            end = section_end(lines, at)
+            lines[end:end] = ([""] if end == at + 1 else []) + [text]
+        return
+    name = FOLDS[new["kind"]]
+    if LATER not in lines:
+        lines += ["", LATER, ""]
+    if not fold_at(lines, name):
+        end = section_end(lines, lines.index(LATER))
+        lines[end:end] = ["", "<details>", summary(name, 0), "", "</details>"]
+    top, end = fold_at(lines, name)
+    while not lines[end - 1].strip():
+        del lines[end - 1]
+        end -= 1
+    lines[end:end] = ([""] if end == top + 1 else []) + ["- [ ] **%s:** %s" % (new["area"], new["text"]), ""]
+
+
+def change(body, add, done):
+    """The new body and one line for each thing done to it."""
+    lines, log = body.split("\n"), []
+    have = items(lines)
+    gone = [i for i in have if i[2]]
+    if gone:
+        log.append("removed %d ticked" % len(gone))
+    for words in done:
+        hit = [i for i in have if not i[2] and plain(words) in plain(i[3])]
+        if len(hit) != 1:
+            raise SystemExit("leftovers: --done %r is in %d open items, not in one" % (words, len(hit)))
+        gone.append(hit[0])
+        log.append("removed: %s" % hit[0][3].split("\n")[0])
+    lines = drop(lines, gone)
+    seen = [plain(i[3]) for i in items(lines)]
+    for new in add:
+        if any(plain(new["text"]) in s for s in seen):
+            log.append("already listed: %s" % new["text"].split("\n")[0])
+            continue
+        put(lines, dict(new, text=new["text"].replace("\n", "\n  ")))
+        seen.append(plain(new["text"]))
+        log.append("added (%s, %s): %s" % (new["area"], new["kind"], new["text"].split("\n")[0]))
+    lines = "\n".join(lines).split("\n")
+    for name in FOLDS.values():
+        at = fold_at(lines, name)
+        if at:
+            lines[at[0]] = summary(name, len(items(lines[at[0]:at[1]])))
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip() + "\n", log
+
+
+def read_add(path):
+    raw = sys.stdin.read() if path == "-" else Path(path).read_text()
+    try:
+        new = json.loads(raw)
+    except ValueError as e:
+        raise SystemExit("leftovers: --add is not JSON: %s" % e)
+    for n in new if isinstance(new, list) else [new]:
+        if not isinstance(n, dict) or not all(str(n.get(k) or "").strip() for k in ("area", "kind", "text")):
+            raise SystemExit("leftovers: --add takes a list of items with area, kind and text")
+        if n["kind"] not in ("normal", *FOLDS):
+            raise SystemExit("leftovers: kind is normal, rare or code, not %r" % n["kind"])
+        n["area"], n["text"] = " ".join(n["area"].split()), n["text"].strip()
+        found = PRIVATE.search(n["area"] + " " + n["text"])
+        if found:
+            raise SystemExit("leftovers: %r does not belong in an issue: %s" % (found.group(), n["text"][:80]))
+    return new
+
+
+def cmd_show(a):
+    d = fetch(issue_number())
+    print("%s\n%s\n\n%s" % (d["title"], d["url"], d["body"]))
+
+
+def cmd_reviews(a):
+    me = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    if not me:
+        raise SystemExit("leftovers: CLAUDE_CODE_SESSION_ID is not set")
+    found = []
+    for f in (state_root() / "cx/stamps").glob("*"):
+        try:
+            rec = json.loads(f.read_text())
+        except (OSError, ValueError):
+            continue
+        if isinstance(rec, dict) and rec.get("session") == me and rec.get("copy"):
+            found.append((rec.get("branch", ""), rec.get("time", ""), rec.get("verdict", ""), rec["copy"]))
+    for branch, when, verdict, copy in sorted(found):
+        print("%s\t%s\t%s\t%s" % (branch, when, verdict, copy))
+    if not found:
+        print("no reviews in this session")
+
+
+def cmd_update(a):
+    n = issue_number()
+    add = read_add(a.add) if a.add else []
+    lock_file = state_root() / "leftovers.lock"
+    lock_file.parent.mkdir(parents=True, exist_ok=True)
+    with open(lock_file, "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        d = fetch(n)
+        body, log = change(d["body"], add, a.done)
+        print("\n".join(log) or "nothing to change")
+        if a.dry_run:
+            print("\n" + body)
+            return
+        if log and body.strip() != d["body"].strip():
+            run(["gh", "issue", "edit", n, "--body-file", "-"], stdin=body)
+            if fetch(n)["body"].strip() != body.strip():
+                raise SystemExit("leftovers: the issue changed under this write: look at it, then run this again")
+        print(d["url"])
+
+
+def main():
+    p = argparse.ArgumentParser(prog="leftovers", description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(required=True)
+    sub.add_parser("show").set_defaults(f=cmd_show)
+    sub.add_parser("reviews").set_defaults(f=cmd_reviews)
+    u = sub.add_parser("update")
+    u.add_argument("--add", metavar="FILE")
+    u.add_argument("--done", metavar="TEXT", action="append", default=[])
+    u.add_argument("--dry-run", action="store_true")
+    u.set_defaults(f=cmd_update)
+    a = p.parse_args()
+    a.f(a)
+
+
+if __name__ == "__main__":
+    main()
