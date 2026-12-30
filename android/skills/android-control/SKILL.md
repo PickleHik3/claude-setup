@@ -21,39 +21,52 @@ reaches it. `phone` and `tablet` below stand for your own target names.
 
 ## 1. Pick the device
 
-`-s TARGET` comes first on every call. Take the device from the request, and ask when it leaves it
-open. TARGET is one of:
+`-s TARGET` comes first on every call. A device the request names is the one to use; otherwise the check
+decides, and the first free one in its row is yours:
 
-- **A named target** from `~/.config/ad/targets` (fields: `targets.example`). `ad` connects it.
-- **A local slot**, `emu` or `emu2`: Android 16, 1080x2400 at 420 dpi, x86_64 (arm64 apps run
-  translated), rendered on the CPU. `emu` keeps installs and settings between boots and resumes in
-  about 30 s on the screen it was left on, so press `home` first; `emu2` is read-only, resets when stopped and boots in about 90 s.
-- **A remote slot**: a targets line with `via=`, `start=` and `stop=`. Used like `emu`, with a real
-  GPU.
-  Install to it, and to a relayed phone, with `$A -s NAME install`: Gradle's own install cannot reach
+| The check | Device |
+|---|---|
+| Performance, frame times, smoothness, agentic features, blur and glass, whatever has to hold on a real user's phone | **HTC** `htc`. When it is leased, `--wait`: no emulator can stand in |
+| How a screen looks, where smoothness does not matter | `$A lease acquire --any "purpose"`: **Local 2** `local-2`, **Local 1** `local-1`, then **HP office** `hp-office`, then **Omen 1** `omen-1`, **Omen 2** `omen-2` |
+| What only the user's own phone has or can settle | **Pong** `pong`, on their word (section 2) |
+
+Call them by these names when you write to the user. `-s` takes a name in any spelling (`"Omen 1"`, `omen1`), and
+the device's id, which `$A devices` shows beside it and some scripts still use. What each one is:
+
+- **HTC**, the agents' own phone: arm64, Android 15, a real GPU. Read `~/.config/ad/hub.md` before you
+  drive it.
+- **Local 1** and **Local 2**: Android 16, 1080x2400 at 420 dpi, x86_64 (arm64 apps run
+  translated), rendered on the CPU. `local-1` keeps installs and settings between boots and resumes in
+  about 30 s on the screen it was left on, so press `home` first; `local-2` is read-only, resets when stopped and boots in about 90 s.
+- **HP office, Omen 1, Omen 2**, remote slots: a targets line with `via=`, `start=` and `stop=`. Used like the
+  local ones, with a real GPU.
+  Install to one, and to a relayed phone, with `$A -s NAME install`: Gradle's own install cannot reach
   a remote slot and crawls over the relay to a phone.
-  When its host sleeps, `$A devices` shows it as unreachable and names the command that wakes it: for
-  `omen` and `omen2` that is `omen-power wake` (about 30 s). It refuses outside the user's working
-  hours; then ask the user, and add `--force` only on their word. `--any` skips a sleeping host.
-- An exact serial, or a unique piece of the model name.
+- Any other named target from `~/.config/ad/targets` (fields: `targets.example`), an exact serial, or a unique
+  piece of the model name.
 
-For any emulator, `$A lease acquire --any "purpose"` takes a free slot, a remote one first. A slot whose
-targets line says `any=no` is left out: lease it by name, only when the user allows it. The slots
-that exist are all there are: when every one is leased, add `--wait`; never create another emulator.
+**Omen is the user's desktop, and other agents work on it.** Before a lease `ad` looks at its load; when somebody's
+work is running there it refuses and says what it saw. Take another device, or `--wait`; `AD_YES=1` before the lease
+is for when the user says to use it all the same. When Omen sleeps, `$A devices` shows it as unreachable:
+`omen-power wake` wakes it (about 30 s). It refuses outside the user's working hours; then ask the user, and add
+`--force` only on their word. `--any` skips a sleeping host.
+
+A slot whose targets line says `any=no` is left out of `--any`: lease it by name, only when the user allows it. The
+slots that exist are all there are: when every one is leased, add `--wait`; never create another emulator.
 Never start Waydroid on this host: next to the emulator it panicked the kernel twice.
 
 **Lease before you change anything.** Sessions from every account share these devices.
 
 ```bash
-$A -s emu lease acquire "verify palette chips"   # --wait to queue, --for MIN (default 30)
-$A -s emu emu start                              # at once when it is already up
-$A -s emu lease release                          # when done; never stop the slot to finish
+$A -s local-1 lease acquire "verify palette chips"   # --wait to queue, --for MIN (default 30)
+$A -s local-1 emu start                              # at once when it is already up
+$A -s local-1 lease release                          # when done; never stop the slot to finish
 ```
 
 Looking (`top`, `ui`, `find`, `wait`, `shot`, `zoom`, `record`, `logcat`, `crash`) needs no lease; raw
 `adb` and `shell` always do. Subagents share their session's lease, so two parallel checks take a slot
-each. After its lease `emu` stays up, and `emu2` does for 30 minutes, so one you lease may hold the
-last driver's installs and settings; for a clean `emu2`, `emu stop` it first. After a long pause `ad` may
+each. After its lease `local-1` stays up, and `local-2` does for 30 minutes, so one you lease may hold the
+last driver's installs and settings; for a clean `local-2`, `emu stop` it first. After a long pause `ad` may
 refuse one command and say the slot was reset or driven by someone else: reinstall and redo the setup
 before carrying on, and don't report anything from before the gap as still true.
 
@@ -61,10 +74,13 @@ Every agent shares the adb server on port 5037; keep `ANDROID_ADB_SERVER_PORT` u
 
 ## 2. Whose device it is
 
-- **A personal phone** holds the user's accounts, messages and settings. Do only what was asked;
+- **HTC** belongs to the agents: under a lease, use it as a user would and as freely as an emulator, with no
+  question first, wiping an app included. `ad` keeps the few apps it is reached through (`keep=`).
+  Sessions on Omen use it without a lease, so `top` first.
+- **A personal phone** (Pong) holds the user's accounts, messages and settings. Do only what was asked;
   accounts, payments, messages and contacts are the user's to touch, never yours.
   Never wipe an app there: `ad` refuses `install --fresh`, `clear`, and a raw `uninstall` or
-  `pm clear` on anything that is not an emulator, and the refusal is not yours to get around. Ask
+  `pm clear` on anything but an emulator or a target marked `wipe=ok`, and the refusal is not yours to get around. Ask
   before you change `night`, `font`, `locale`, `airplane`, `size` or `density`, and restore what you
   changed. Note `$A -s NAME top` first and leave the same app in front. A locked screen is the
   user's to unlock.
@@ -116,17 +132,17 @@ and the build, and "do not change anything" for a read-only question. Leave the 
   prints the time and names it in a system trace. A key needs a `wait` before the next touch. On a personal
   phone a touch comes up to half a second late when the wait before it is shorter than that.
 
-**On a relayed slot** (`omen`) every single call crosses the relay and takes a second or more. Put the steps in
+**On a relayed slot** (`omen-1`, `omen-2`) every single call crosses the relay and takes a second or more. Put the steps in
 one script and run it there: `there` sends it with the files it names, runs it on the slot's own host, and what
 it writes comes back to the same paths.
 
 ```bash
-OUT=$S/shots $A -s omen there $S/check.sh arg        # or `there - <<'E' ... E` for a script typed here
+OUT=$S/shots $A -s omen-1 there $S/check.sh arg        # or `there - <<'E' ... E` for a script typed here
 ```
 
 - The script has bash, `ad`, Python, ImageMagick and ffmpeg, your exported variables, `$AD`, `$SLOT` and `$OUT`.
   Its home holds only what was sent; git, Gradle, `apk-store`, `xfer` and ssh are not there, so settle those before
-  (`APK=$(apk-store get REF) $A -s omen there ...` sends that APK). `--with PATH` adds a file it could not
+  (`APK=$(apk-store get REF) $A -s omen-1 there ...` sends that APK). `--with PATH` adds a file it could not
   guess, or a folder with what is in it (a folder it only names goes empty); it says what it left out.
   Pictures already in `$OUT` stay here: the script may move, copy, clear or write over them, but not look into them.
 - Stopped half way, the script gets a TERM: a `trap` can put back what it set.
@@ -165,7 +181,7 @@ keyboard, gestures, motion and the final look still need a device.
 
 ## 5. Apps, files, logs
 
-- **Install:** `$A install app.apk` keeps the app's data; `--fresh` (emulators) uninstalls first so
+- **Install:** `$A install app.apk` keeps the app's data; `--fresh` (emulators, `htc`) uninstalls first so
   the first run shows. Then launch it and check `$A crash`. Phones are usually arm64.
 - **An older version, to compare with:** don't check it out and build it. `apk-store get COMMIT` prints the
   path of the APK already built from that commit (`--abi arm64-v8a` for a phone, `--type staging`), and

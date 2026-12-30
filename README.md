@@ -83,11 +83,12 @@ the dashboard from other devices, run `tailscale serve --bg --https=4849 http://
   swipe, look, zoom, frame capture), user conditions (dark mode, font size, locale, airplane),
   installs, logs, and `runas` into a debuggable app. Devices may be local, or named in
   `~/.config/ad/targets` and reached over Tailscale; large files to and from those go through R2.
-  Wiping an app (`install --fresh`, `clear`, `uninstall`) is refused on anything but an emulator.
+  Wiping an app (`install --fresh`, `clear`, `uninstall`) is refused on anything but an emulator or a test device
+  marked `wipe=ok`.
   `test_ad.sh` tests it with a fake adb.
 - Device leases: one driver per device at a time across sessions; anything that changes a device
   needs its lease.
-- An emulator pool of two slots (`android/systemd/`). `emu` keeps its installs and stays up; a reaper
+- An emulator pool of two slots (`android/systemd/`). `local-1` keeps its installs and stays up; a reaper
   timer stops the others 30 minutes after their last lease ended (`AD_EMU_KEEP_MIN`). Their throwaway disks
   are in `~/.cache/emulator-tmp`, not in `/tmp`, which may be memory. Enable with
   `systemctl --user enable --now emu-reaper.timer`; edit the unit's AVD names and SDK path for your machine.

@@ -4,7 +4,7 @@
 # shots/, ad.jsonl (this run's ad commands) and meta.json (wall time, exit). Score with score.py.
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-MODEL="${1:?model}"; EFFORT="${2:?effort}"; SLOT="${3:-emu2}"; CAP="${4:-45}"
+MODEL="${1:?model}"; EFFORT="${2:?effort}"; SLOT="${3:-local-2}"; CAP="${4:-45}"
 APK="${BENCH_APK:-$HOME/.cache/ad-bench-terl-332053dd6-x86_64.apk}"
 OUT="${BENCH_OUT:-$HOME/reports/device-checker-bench}"
 RUN="codex-${MODEL}-${EFFORT}-$(date +%m%d-%H%M%S)"
