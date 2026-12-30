@@ -12,7 +12,7 @@ a screenshot at each condition; the finding is the difference between them.
 | Returning user after update | `ad install new.apk` over the old build | — | migrations, login kept, no forced re-onboarding |
 | Denies a permission | `ad perm PKG revoke android.permission.CAMERA` (see `ad perms PKG`) | `grant` | rationale, graceful fallback, no crash, a way to ask again |
 | Dark mode | `ad night yes` (or `no` if it was already on) | the recorded value | unreadable text, hardcoded white cards, icons that vanish |
-| Large fonts | `ad font 1.3`, then `1.8` | the recorded value | clipped labels, overlapping buttons, truncated `...`, buttons pushed off-screen |
+| Large fonts | `ad font 1.3`; then `2`, only for text and controls out of reach | the recorded value | clipped labels, overlapping buttons, truncated `...`, buttons pushed off-screen |
 | Arabic / RTL (Kuwait) | `ad locale PKG ar-KW` (per app, no restart) | `ad locale PKG ""` | mirrored layout, untranslated strings, numerals, date and currency formats, text direction in inputs |
 | Offline / flaky | `ad airplane enable` before or during the flow | `ad airplane disable` | spinners that never end, error copy, retry, cached content, queued writes |
 | Different phone | `ad size 1080x2340` + `ad density 420`; for a real tablet use `-s tablet` | the recorded values (`reset` would wipe a deliberate override) | breakpoints, tablet two-pane layout, overflow on small screens |
