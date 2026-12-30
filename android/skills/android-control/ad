@@ -760,11 +760,13 @@ drives() { # a raw adb or shell command line that sends input or takes the scree
   local line="$*"; line="${line//[\"\'\\]/}"; line="${line//dumpsys input/}"
   [[ "$line" =~ (^|[^A-Za-z0-9_.-])(input[[:space:]]+[a-z-]|(screencap|screenrecord|uiautomator|monkey|sendevent|app_process|Gesture)([^A-Za-z0-9_.-]|$)) ]]
 }
-raw() { # <function> args...: run a raw line; one that drives the screen, itself or in a script on stdin, asks first
+raw() { # <function> args...: run a raw line; one that drives the screen, itself or in a script on stdin, asks first,
+  # and so does a script that wipes, on a device with something to keep
   local fn="$1" script; shift
   if drives "$@"; then front_gate
-  elif [ ! -t 0 ] && [[ " $* " =~ (^|[ /])(sh|bash|shell)([[:space:]]+-[a-z]+)*[[:space:]]*$ ]] && [ -n "$(front_pkgs)" ]; then
-    script="$(cat)"; ! drives "$script" || front_gate
+  elif [ ! -t 0 ] && [[ " $* " =~ (^|[ /])(sh|bash|shell)([[:space:]]+-[a-z]+)*[[:space:]]*$ ]] && [ -n "$(front_pkgs)$(target_field "${TARGET:-}" keep)" ]; then
+    script="$(cat)"; ! wipes shell "$script" || may_wipe "a piped script" "$script"
+    ! drives "$script" || front_gate
     "$fn" "$@" <<<"$script"; return
   fi
   "$fn" "$@"

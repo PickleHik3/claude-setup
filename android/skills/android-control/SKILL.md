@@ -77,8 +77,8 @@ Every agent shares the adb server on port 5037; keep `ANDROID_ADB_SERVER_PORT` u
 - **HTC** belongs to the agents: under a lease, use it as a user would and as freely as an emulator, with no
   question first, wiping an app included, except those named in its `keep=`: the ones it is reached through, and the
   launcher (`com.termux`), which holds an API key the user put there for agents. Install over the top there, and do a clean
-  first run on an emulator. In the launcher, an online model's address changed in Settings erases the key, and so does
-  Remove: `hub.md` says how to try another model without that, and how to put the key back.
+  first run on an emulator. On its Online model page, another service, another server's address, an emptied key or
+  Remove erases the key: `hub.md` says how to try another model without that, and how to put the key back.
   Sessions on Omen use it without a lease, so `top` first.
 - **A personal phone** (Pong) holds the user's accounts, messages and settings. Do only what was asked;
   accounts, payments, messages and contacts are the user's to touch, never yours.
