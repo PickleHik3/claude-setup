@@ -5,6 +5,7 @@
   ui.py --all           every node
   ui.py --find TEXT     nodes whose text/desc/id contains TEXT (case-insensitive)
   ui.py --find TEXT --xy   just "x y" of the first match's center (for `ad tap`)
+                           with --also, after it "x y" of up to three other places that match as well
   ui.py --find TEXT --bounds   "x1 y1 x2 y2" of every match, in screen order (for `ad zoom`)
 """
 import re
@@ -68,7 +69,24 @@ if xy_only:
     # prefer a clickable match; else the first
     pick = next((r for r in rows if "clickable" in r[5]), rows[0] if rows else None)
     if pick:
-        print(f"{pick[7][0]} {pick[7][1]}")
+        found = [pick]
+        if "--also" in args:
+            # Reader.java's also(): not what only contains the text when the pick is the text, nor a node inside
+            # one that is counted, or around it.
+            def whole(r):
+                return needle in (r[2].lower(), r[3].lower())
+
+            def inside(a, b):
+                return a[0] >= b[0] and a[1] >= b[1] and a[2] <= b[2] and a[3] <= b[3]
+
+            for r in rows:
+                if len(found) == 4:
+                    break
+                if whole(pick) and not whole(r) or r[6][2] <= r[6][0] or r[6][3] <= r[6][1]:
+                    continue
+                if not any(inside(r[6], f[6]) or inside(f[6], r[6]) for f in found):
+                    found.append(r)
+        print(" ".join(f"{r[7][0]} {r[7][1]}" for r in found))
     sys.exit(0 if pick else 1)
 
 pkg = nodes[0][1].get("package", "?") if nodes else "?"
