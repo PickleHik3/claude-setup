@@ -482,6 +482,9 @@ banned() { [ -f "$(ban_file "$1")" ]; }   # <key>
 ban_gate() { # <key>: stop when its user banned it
   ! banned "$1" || die "$(nm "$1") is banned: the user switched it off for agents ($(sed -n 's/^said=//p' "$(ban_file "$1")" | head -1)). Take another device ('ad devices' lists them), or ask. Only the user lifts it"
 }
+all_banned() { # true when --any has nothing left that it may take
+  local k; for k in $SLOTS $(rslots); do banned "$k" || [ "$(target_field "$k" any)" = no ] || return 1; done
+}
 ban_cmd() { # ad -s NAME ban|allow ["the user's words"]
   local how="$1" key said; shift
   key="$(lease_key "${TARGET:-}")"
@@ -509,6 +512,7 @@ lease_cmd() { # ad -s KEY lease acquire [--for MIN] [--wait] "purpose" | acquire
       if [ $any = 1 ]; then
         is_slot "$key" || is_rslot "$key" || die "--any picks an emulator slot; drop -s $(nm "$key")"
         while :; do
+          ! all_banned || die "the user banned every emulator for agents: do without one, or ask"
           if got="$(lease_any "$mins" "$purpose")"; then
             echo "leased $(nm "$got") for $mins min: $purpose"; return
           fi
@@ -890,7 +894,7 @@ there() { # [--with PATH]... SCRIPT|- [ARG...]
   exec 7>"$there_d/in"
   trap 'stopped=1; exec 7>&-' INT TERM   # and wait: it puts back what it set
   # The lease is kept while it runs; a killed ad must not leave this behind, nor take a lease that is someone's by now.
-  ( i=0; while sleep 5 && kill -0 $$; do i=$((i+1)); ! banned "$key" || { echo "ad: $(nm "$key") was banned by the user; stopping the script" >&3; kill -TERM $$; break; }; [ $((i % 12)) != 0 ] || ! lease_mine "$key" || lease_locked lease_touch "$key"; done ) 3>&2 >/dev/null 2>&1 7>&- & touch=$!
+  ( i=0; while sleep 5 3>&- && kill -0 $$; do i=$((i+1)); ! banned "$key" || { echo "ad: $(nm "$key") was banned by the user; stopping the script" >&3; kill -TERM $$; break; }; [ $((i % 12)) != 0 ] || ! lease_mine "$key" || lease_locked lease_touch "$key"; done ) 3>&2 >/dev/null 2>&1 7>&- & touch=$!
   cat "$there_d/up.tgz" >&7 || true
   while :; do rc=0; wait $p || rc=$?; kill -0 $p 2>/dev/null || break; done
   exec 7>&-; kill $touch 2>/dev/null || true; trap - INT TERM
