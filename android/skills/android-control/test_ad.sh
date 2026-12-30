@@ -149,7 +149,7 @@ done
 check "a second route to the same phone is refused too" '! "$AD" -s phone-usb install "$T/a.apk" --fresh 2>/dev/null && ! wiped'
 printf 'agents 10.0.0.3:5555 wipe=ok keep=com.way.in,io.net\n' >"$T/keept"
 keeps() { AD_TARGETS="$T/keept" AD_NO_LEASE=1 "$AD" -s agents "$@" 2>"$T/err"; }
-check "wipe=ok wipes any app but those of keep=" 'keeps clear com.x && wiped && : >"$T/calls" && ! keeps clear com.way.in && ! keeps shell "pm uninstall io.net" && ! keeps adb uninstall io.net && ! keeps install "$T/a.apk" --fresh && ! wiped'
+check "wipe=ok wipes any app but those of keep=" 'keeps clear com.x && wiped && : >"$T/calls" && ! keeps clear com.way.in && ! keeps shell "pm uninstall io.net" && ! keeps adb uninstall io.net && ! keeps install "$T/a.apk" --fresh && ! wiped && ! keeps clear com.way.in && grep -q "com.way.in stays on agents" "$T/err"'
 for c in "am force-stop a; pm clear com.x" "am force-stop a;pm clear com.x" "true&&pm clear com.x" "(pm clear com.x)" \
   "sh -c 'pm clear com.x'" "/system/bin/pm clear com.x" "cmd package uninstall com.x" "pm uninstall --user 0 com.x" 'pm "clear" com.x'; do
   check "refused on the phone: $c" '! "$AD" -s phone shell "$c" 2>/dev/null && ! wiped'

@@ -692,7 +692,8 @@ screenshot() { # <local png>: at full quality, whatever the link
 }
 # Wiping an app's data is for emulators: on a phone it takes the user's settings, keys and files with
 # it. Fails closed, whatever name or serial the device was reached by; wipe=ok on a target's line in
-# $TARGETS opts a test device in, except for the packages in its keep=PKG[,PKG...]: those it is reached through.
+# $TARGETS opts a test device in, except for the packages in its keep=PKG[,PKG...]: those it is reached through,
+# or that hold something of the user's.
 is_emulator() {
   [[ "$(sh_ 'getprop ro.boot.qemu; getprop ro.kernel.qemu' </dev/null 2>/dev/null | tr -d '\r')" == *1* ]]
 }
@@ -701,7 +702,7 @@ may_wipe() { # <what> <the package, or the command line that names it>
   if [ "$(target_field "${TARGET:-}" wipe)" = ok ]; then
     for p in $(target_field "$TARGET" keep | tr , ' '); do
       [ -n "$2" ] || die "$1: cannot tell which app that is, and $(nm "$TARGET") has some to keep, so nothing was removed"
-      [[ "$2" != *"$p"* ]] || die "$1: $p stays on $(nm "$TARGET"), which is reached through it (keep= in $TARGETS)"
+      [[ "$2" != *"$p"* ]] || die "$1: $p stays on $(nm "$TARGET"): it is reached through it, or it holds something of the user's (keep= in $TARGETS). Install without --fresh, and check a first run on an emulator"
     done
     return 0
   fi
