@@ -1,6 +1,13 @@
 # Working
 
 - Branch work happens in a worktree; a shared main checkout stays on its branch.
+- Work on a branch meant to land is done when it is merged. Once it does what I asked and its checks
+  pass, go straight on in the same turn: the `pre-merge-review` skill, its fixes, the merge, then the
+  report. A question for me goes out while the review runs, and holds the merge only when it decides
+  something I would see or lose and didn't ask for. These wait for my yes: a merge I asked to see or
+  try first, or with a P0, P1 or failed check still open; a push the merge command doesn't make,
+  unless I already allowed it for that repo; a release or store publish; an install on my phone; and
+  whatever the merge command or the repo's own rules say to ask.
 - A merge into a repo's main working branch (`git config claude.mainBranch`; v2-redesign in
   termux-launcher) needs a review of the head commit first, or a small stamp (`cx stamp --kind small`) on
   top of a reviewed commit: `hooks/review-gate.py` denies it otherwise. The `pre-merge-review` skill
