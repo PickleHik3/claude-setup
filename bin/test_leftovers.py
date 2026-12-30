@@ -180,6 +180,7 @@ Related: #522.
         body = "## Dock\n\n- [x] **Polish**\n  - [ ] shadow is cut\n  - [x] glass\n"
         self.assertEqual(self.body_after(body), body)
         self.assertIn("kept, ticked with an open item", self.out)
+        self.assertIn("open items under it", self.go("update", "--done", "shadow is cut", fails=True))
         body = body.replace("- [x] **P", "- [ ] **P")
         self.issue.write_text(body)
         self.assertIn("open items under it", self.go("update", "--done", "glass", fails=True))
@@ -188,6 +189,26 @@ Related: #522.
     def test_an_item_goes_with_its_unindented_lines(self):
         body = "## Dock\n\n- [ ] A.\n- [x] B is cut\nwhen the keyboard is open.\n\n  more\n- [ ] C.\n\nA remark.\n"
         self.assertEqual(self.body_after(body), "## Dock\n\n- [ ] A.\n- [ ] C.\n\nA remark.\n")
+
+    def test_where_an_item_ends(self):
+        for after in ("---", "* * *", " - B", " - [ ] B", "> quote", "### Sub", "<!-- note -->", '<img src="x">'):
+            self.assertEqual(self.body_after("## Dock\n\n- [ ] A.\n- [x] gone\n%s\n" % after),
+                             "## Dock\n\n- [ ] A.\n%s\n" % after)
+        for own in ("#522 has it", "<kbd>K</kbd> too", "-- so"):
+            self.assertEqual(self.body_after("- [ ] A.\n- [x] gone\n%s\n" % own), "- [ ] A.\n")
+        self.assertEqual(self.body_after("- [x] Log:\n\n  ```\n  x\n  ```\nNote for the rest.\n"), "Note for the rest.\n")
+
+    def test_code_blocks_of_every_shape(self):
+        body = "````\n```\n- [x] example\n```\n````\n\n```one line```\n\n## Dock\n\n- [ ] A.\n"
+        self.assertEqual(self.body_after(body + "- [x] gone\n", add=self.new(text="N.")), body + "- [ ] N.\n")
+        self.issue.write_text("```\nopen\n")
+        self.assertIn("never closed", self.go("update", add=self.new(), fails=True))
+
+    def test_done_needs_words_and_words_beside_the_count_stay(self):
+        for words in ("", "**"):
+            self.assertIn("needs words", self.go("update", "--done", words, fails=True))
+        body = self.body_after(BODY.replace("(2)</summary>", "(2), oldest first</summary>"))
+        self.assertIn("<b>Rare or edge cases</b> (1), oldest first</summary>", body)
 
     def test_what_is_written_by_hand_stays(self):
         body = ("## Ideas\n\n## Log\n\n```\n## not a heading\n- [x] not an item\n\n\n\nend\n```\n\n\n\nTwo blanks above.\n\n"
@@ -218,7 +239,10 @@ Related: #522.
                  "<details>\n<summary>keep</summary>\n\n- [ ] keep\n- [x] gone\n\n</details>"]
         for seed in range(3000):
             r, n = random.Random(seed), iter(range(10 ** 6))
-            body = "\n\n".join(r.choice(parts) for _ in range(r.randint(0, 12)))
+            body = ""
+            for part in r.choices(parts, k=r.randint(0, 12)):
+                # Plain text on the line after an item is the item's; any other part starts something new.
+                body += r.choice(("\n", "\n\n") if part != "keep\nkeep" else ("\n\n",)) + part
             body = re.sub(r"keep|gone|head", lambda m: "%s%d." % (m.group(), next(n)), body)
             add = [{"area": r.choice(("Dock", "Drawer")), "kind": r.choice(("normal", "rare", "code")), "text": "new%d" % k}
                    for k in range(r.randint(0, 4))]
