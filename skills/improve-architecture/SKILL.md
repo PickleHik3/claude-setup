@@ -25,10 +25,8 @@ Follow its steps 1 and 2 with these changes:
   its rules for the text (six-word bullets, glossary terms only, no paragraphs). The user reads this
   page, so each card says in whole sentences what is wrong today, what will change and what that
   makes better, with any architecture term explained.
-- **No question at the end.** Where it says to ask which candidate to explore, the answer is below.
-
-Before the first edit, send the user a message with the link to the report and the list: one sentence
-per candidate, in the order you will do them. Then go on in the same turn.
+- **No question at the end.** Open the report for the user as it says, then go on in the same turn.
+  Where it says to ask which candidate to explore, the answer is below.
 
 From its step 3, leave out the grilling and keep the records: new or sharper terms go into the
 glossary, and a decision a later review would otherwise reopen goes into an ADR.
@@ -57,4 +55,4 @@ How to work with it:
 ## 3. Report
 
 Tell the user what was built, what was dropped and why, what they might notice in the app, and what
-was not tested.
+was not tested. Add the link to the review page.
