@@ -16,6 +16,8 @@ adds device driving for apps.
 | `agents/code-reviewer.md` | Read-only reviewer on Opus, high effort: reviews a branch against its base, writes a report with a verdict and stamps it with `cx stamp` |
 | `agents/Explore.md` | Override of the built-in Explore agent on Haiku, medium effort; with `CLAUDE_CODE_SUBAGENT_MODEL=sonnet` (set by the installer) general-purpose and other built-ins without a model of their own run on Sonnet, while Plan keeps the main model. Both choices come from the model-performance ledger. Profiles that set `ANTHROPIC_BASE_URL` get neither |
 | `skills/pre-merge-review/` | Before a branch merges into the main working branch: review with `code-reviewer`, fix what holds up, merge |
+| `skills/improve-architecture/` | `/improve-architecture [area]`: runs the plugin's `improve-codebase-architecture` review, then carries out the whole list by the user's standing answer, asking only before a change to the app's UI or behaviour |
+| `output-styles/plain.md` | How Claude writes to the user: whole sentences that start from the situation, no invented names. The installer selects it with `outputStyle` unless the profile already has one; `/output-style default` turns it off in a project |
 | `hooks/pkill-gate.py` | PreToolUse hook on `Bash`: denies `pkill -f PATTERN` and `pgrep -f PATTERN`, which match the shell running them (pkill kills it, pgrep always finds it); a bracket in the pattern (`'[l]ogcat'`) or a saved PID is the way round |
 | `hooks/wait-loop-gate.py` | PreToolUse hook on `Bash`: denies an `until`/`while` polling loop on `pgrep` or on `grep -q` with `sleep`, which never ends or outlives its job (use `run_in_background` or `timeout: 600000`), and a foreground `sleep` over a minute, which blocks the session (use `run_in_background`) |
 | `hooks/gradle-gate.py` | PreToolUse hook on `Bash`: denies a bare `./gradlew ...` (use `gradle-slot`), and any `--stop`, which would kill other sessions' daemons; `--version`/`--help` and `gradle-slot` itself pass |
@@ -54,12 +56,12 @@ adds device driving for apps.
 It installs into `$CLAUDE_CONFIG_DIR` when that is set and into `~/.claude` otherwise; for
 several profiles, run it once per profile (`CLAUDE_CONFIG_DIR=~/.claude_x ./install.sh`; from inside a
 Claude session that variable is already set to the session's own profile, so name `~/.claude`
-explicitly too), or link each profile's `agents`, `skills`, `rules` and
-`CLAUDE.md` to one of them and merge the settings below by hand. It is safe to re-run and touches
+explicitly too), or link each profile's `agents`, `skills`, `rules`,
+`output-styles` and `CLAUDE.md` to one of them and merge the settings below by hand. It is safe to re-run and touches
 only the config directory, `~/.local/bin`, `~/.config/systemd/user`, `~/.config/fish/conf.d` and `~/.config/ad`. Files are symlinked into place; a real file already at a target is moved aside to
 `<name>.bak`. It also merges these into `~/.claude/settings.json` (the old file is kept as
 `settings.json.bak`, every other key is preserved): the pkill-gate, wait-loop-gate, gradle-gate,
-gradle-failures, review-gate, review-order-gate and usage-collect hooks, and `skillOverrides` setting `mattpocock-skills:diagnosing-bugs` to `user-invocable-only` (its
+gradle-failures, review-gate, review-order-gate and usage-collect hooks, `outputStyle` (`Plain`, unless one is set), and `skillOverrides` setting `mattpocock-skills:diagnosing-bugs` to `user-invocable-only` (its
 description matches every bug report and it stops for a scripted reproduction; `/diagnosing-bugs`
 still runs it).
 

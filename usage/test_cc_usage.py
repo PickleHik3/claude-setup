@@ -312,20 +312,34 @@ class TestInstallMerge(unittest.TestCase):
             os.makedirs(cfg)
             mine = {"hooks": [{"type": "command", "command": 'python3 "/elsewhere/hooks/usage-collect.py"', "timeout": 60}]}
             with open(os.path.join(cfg, "settings.json"), "w") as f:
-                json.dump({"keep": 1, "hooks": {"SessionEnd": [mine]}}, f)
+                json.dump({"keep": 1, "outputStyle": "Concise", "hooks": {"SessionEnd": [mine]}}, f)
             env = dict(os.environ, HOME=t, CLAUDE_CONFIG_DIR=cfg, CLAUDE_SETUP_NO_SYSTEM="1")
             for _ in range(2):
                 subprocess.run(["bash", os.path.join(repo, "install.sh")], env=env, check=True, capture_output=True)
             with open(os.path.join(cfg, "settings.json")) as f:
                 data = json.load(f)
             self.assertEqual(data["keep"], 1)
-            self.assertEqual(data["hooks"]["SessionEnd"], [mine])
+            self.assertEqual(data["outputStyle"], "Concise")
+            self.assertEqual(data["hooks"]["SessionEnd"], [mine, {"hooks": [
+                {"type": "command", "timeout": 10, "command": 'python3 "%s/hooks/stop-servers.py"' % cfg}]}])
             sub = data["hooks"]["SubagentStop"]
             self.assertEqual(sub, [{"hooks": [{"type": "command", "timeout": 60,
                                                "command": 'python3 "%s/hooks/usage-collect.py"' % cfg}]}])
             gates = sorted(os.path.basename(h["command"].split('"')[1])
                            for e in data["hooks"]["PreToolUse"] for h in e["hooks"])
-            self.assertEqual(gates, ["gradle-gate.py", "pkill-gate.py", "review-gate.py", "wait-loop-gate.py"])
+            self.assertEqual(gates, ["gradle-gate.py", "pkill-gate.py", "review-gate.py",
+                                     "review-order-gate.py", "wait-loop-gate.py"])
+
+    def test_plain_style_selected_in_a_fresh_profile(self):
+        repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with tempfile.TemporaryDirectory() as t:
+            cfg = os.path.join(t, ".claude_x")
+            env = dict(os.environ, HOME=t, CLAUDE_CONFIG_DIR=cfg, CLAUDE_SETUP_NO_SYSTEM="1")
+            subprocess.run(["bash", os.path.join(repo, "install.sh")], env=env, check=True, capture_output=True)
+            with open(os.path.join(cfg, "settings.json")) as f:
+                self.assertEqual(json.load(f)["outputStyle"], "Plain")
+            with open(os.path.join(cfg, "output-styles", "plain.md")) as f:
+                self.assertIn("name: Plain\n", f.read())
 
 
 if __name__ == "__main__":

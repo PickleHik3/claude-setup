@@ -47,6 +47,9 @@ else
 fi
 link skills/wrap-up "$CLAUDE/skills/wrap-up"
 link skills/pre-merge-review "$CLAUDE/skills/pre-merge-review"
+link skills/improve-architecture "$CLAUDE/skills/improve-architecture"
+# How Claude writes to the user (section 2 selects it).
+link output-styles/plain.md "$CLAUDE/output-styles/plain.md"
 link bin/agent-tidy "$HOME/.local/bin/agent-tidy"
 # Every Gradle build of this user reads it.
 link gradle/small-build-cache.gradle "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/small-build-cache.gradle"
@@ -185,6 +188,8 @@ if not any("claude-memory-link" in h.get("command", "") for entry in starts for 
 # scripted reproduction; keep it for "diagnose" by hand. An existing choice is kept.
 data.setdefault("skillOverrides", {}).setdefault(
     "mattpocock-skills:diagnosing-bugs", "user-invocable-only")
+# The writing style of output-styles/plain.md. An existing choice is kept.
+data.setdefault("outputStyle", "Plain")
 with open(path, "w") as f:
     json.dump(data, f, indent=2)
     f.write("\n")
