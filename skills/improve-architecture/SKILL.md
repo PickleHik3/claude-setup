@@ -19,9 +19,19 @@ That skill can't be called with the Skill tool, so read its file. This prints th
 ls "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/plugins/cache/*/mattpocock-skills/*/skills/engineering/improve-codebase-architecture/SKILL.md | sort -V | tail -1
 ```
 
-Follow its steps 1 and 2, report included. Give the user the link to the report and the list in chat,
-and go on in the same turn. Where it says to ask which candidate to explore, the answer is below. Its
-step 3, the grilling, is left out.
+Follow its steps 1 and 2 with these changes:
+
+- **The report's words.** Keep the cards and the before/after diagrams of `HTML-REPORT.md`, but not
+  its rules for the text (six-word bullets, glossary terms only, no paragraphs). The user reads this
+  page, so each card says in whole sentences what is wrong today, what will change and what that
+  makes better, with any architecture term explained.
+- **No question at the end.** Where it says to ask which candidate to explore, the answer is below.
+
+Before the first edit, send the user a message with the link to the report and the list: one sentence
+per candidate, in the order you will do them. Then go on in the same turn.
+
+From its step 3, leave out the grilling and keep the records: new or sharper terms go into the
+glossary, and a decision a later review would otherwise reopen goes into an ADR.
 
 ## 2. The user's answer
 
