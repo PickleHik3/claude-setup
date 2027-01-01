@@ -39,8 +39,7 @@ claude.mainBranch` names it). Before a branch lands there, it gets one review.
    - a report path: `<scratchpad>/reviews/<branch>.md`.
 
    It writes the report, stamps the head commit with its verdict and returns the P0 and P1
-   findings. Run it in the background and carry on checking the change meanwhile. Keep the device
-   or emulator leased until the last round's verdict is in: a finding is often settled by one look.
+   findings. Run it in the background.
 4. **Fix.** Read the whole report and check each finding against the code, then make every fix in one
    batch:
    - **P0 and P1** that hold: fix them all.
@@ -70,8 +69,9 @@ claude.mainBranch` names it). Before a branch lands there, it gets one review.
    (`scripts/merge-gated.sh <branch>` in termux-launcher, which also pushes; `git merge --no-ff <branch>`
    elsewhere). CLAUDE.md lists the few merges that wait for the user. Then tell the user what landed: of the
    findings left, name the `normal` ones and give a count of the others.
-   Propose an owed device check only when it is high value and high importance; it is written down
-   only once the user says yes in chat.
+   In termux-launcher, what is left to look at on a device goes along as `--check`; elsewhere propose an
+   owed device check only when it is high value and high importance, and write it down only once the
+   user says yes in chat.
 
    `merge-gated.sh` queues: it waits for the merge before it, merges and checks in a worktree of its
    own (`wt-merge-check`; never work there), and moves the main working branch only once the merge
