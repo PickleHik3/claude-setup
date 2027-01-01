@@ -16,13 +16,6 @@
   checks. Delete a work entry once its work is merged, keeping only a decision not written down
   elsewhere. When I repeat what a note or rule already says, don't reword it: propose the script,
   default or removed step that makes it unnecessary.
-- An owed device check is written down only when I say yes to it in chat. Propose one only when
-  it is high value and high importance; the rest are recorded nowhere.
-- An answer needs the same proof as a change. When the user says something is hard, slow, odd or
-  broken, also as "how do I improve X", reproduce it on the running thing first; code, comments and
-  docs only tell you where to look. Every cause, number and "yes" in a reply is one you observed (a
-  run or a measurement; for a published fact, its page opened) or says "not checked" in its own
-  sentence, and advice rests only on observed ones.
 - For a visual change, look at the result yourself before calling it done.
 - For a web page, use `agent-browser` (its skill); the user watches or signs in on the dashboard
   link `ab-dashboard` prints.
@@ -34,6 +27,3 @@
 - A question for the user that a picture makes clearer (a layout, a diagram, options side by
   side) gets one: draw a PNG in the scratchpad and Read it just before the AskUserQuestion call.
   It draws in the terminal and stays in view while the dialog is open.
-- Grilling (`grilling`, `/grill-me`, `/grill-with-docs`) asks each round through AskUserQuestion:
-  your recommended answer is the first option, marked "(Recommended)", and a frontier of more than
-  four questions goes out as consecutive calls in the same round.
