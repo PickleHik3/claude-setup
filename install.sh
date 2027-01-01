@@ -61,6 +61,7 @@ link bin/xfer "$HOME/.local/bin/xfer"
 command -v rclone >/dev/null || echo "note: bin/xfer needs rclone (pacman -S rclone), then xfer setup"
 link hooks/usage-collect.py "$CLAUDE/hooks/usage-collect.py"
 link hooks/stop-servers.py "$CLAUDE/hooks/stop-servers.py"
+link hooks/herdr-resume.py "$CLAUDE/hooks/herdr-resume.py"
 link hooks/pkill-gate.py "$CLAUDE/hooks/pkill-gate.py"
 link hooks/wait-loop-gate.py "$CLAUDE/hooks/wait-loop-gate.py"
 link hooks/gradle-gate.py "$CLAUDE/hooks/gradle-gate.py"
@@ -171,6 +172,14 @@ if not any("stop-servers.py" in h.get("command", "") for entry in ends for h in 
     ends.append({"hooks": [{"type": "command",
                             "command": 'python3 "%s/hooks/stop-servers.py"' % config_dir,
                             "timeout": 10}]})
+# After a reboot Herdr reopens the session in its terminal, and it goes on if it was busy
+# (hooks/herdr-resume.py). Silent, and nothing outside a Herdr terminal. An existing entry is kept as it is.
+for event in ("SessionStart", "Stop", "SessionEnd"):
+    entries = data["hooks"].setdefault(event, [])
+    if not any("herdr-resume.py" in h.get("command", "") for entry in entries for h in entry.get("hooks", [])):
+        entries.append({"hooks": [{"type": "command",
+                                   "command": '"%s/hooks/herdr-resume.py"' % config_dir,
+                                   "timeout": 5}]})
 # Built-in subagents without a model of their own (general-purpose, the claude catch-all) run on
 # Sonnet; Explore keeps its Haiku file and Plan keeps the main model. Anthropic-backed profiles
 # only (see section 1). An existing value is kept.
