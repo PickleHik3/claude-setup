@@ -19,7 +19,8 @@ claude.mainBranch` names it). Before a branch lands there, it gets one review.
      `references/visual-review.md`. Look at zoomed pictures, fix what is uneven, misaligned or
      tacked on, and keep the final ones.
    - **Checks.** The tests the change touches and the project's contract checks
-     (`scripts/contract-tests.sh` in termux-launcher).
+     (`scripts/contract-tests.sh` in termux-launcher; with `--build` when the branch changes native code or
+     Gradle files).
    - **Order.** Undo, and any state that depends on the order of steps, gets a seeded random test:
      mixes of every step, each Undo held against what stood before that step.
 
@@ -46,10 +47,9 @@ claude.mainBranch` names it). Before a branch lands there, it gets one review.
    - **P2 and P3** that hold: fix those tagged `normal`. Leave `rare` and `code` ones in the report,
      where `/wrap-up` finds them for the leftovers issue. They don't hold the merge up.
 
-   Test the batch with the tests it touches. The project's contract checks run once more on it only where
-   the merge is a plain `git merge`, which checks nothing; a `scripts/merge-gated.sh` runs them on the
-   merged result. In termux-launcher, a batch that changes a settings declaration still needs
-   `scripts/contract-tests.sh --regenerate`.
+   Test the batch with the tests it touches, then run the project's contract checks once more on it. In
+   termux-launcher that run is what lets `scripts/merge-gated.sh` push the branch at once; a batch that
+   changes a settings declaration needs it with `--regenerate`.
 
    What the batch needs next depends on the last verdict:
    - **After `merge`:** `cx stamp <worktree> --kind small --reason TEXT`. It takes docs, tests and
@@ -73,10 +73,12 @@ claude.mainBranch` names it). Before a branch lands there, it gets one review.
    owed device check only when it is high value and high importance, and write it down only once the
    user says yes in chat.
 
-   `merge-gated.sh` queues: it waits for the merge before it, merges and checks in a worktree of its
-   own (`wt-merge-check`; never work there), and moves the main working branch only once the merge
-   passed. Run it in the background and wait for it to finish; don't watch or work around another
-   session's merge.
+   `merge-gated.sh` pushes in seconds a branch whose head passed `scripts/contract-tests.sh`. Its last
+   lines then name a `scripts/merge-check.sh` command, which builds and tests the merged result: start
+   that in the background and report to the user at once, without waiting for it or for GitHub's tests.
+   When it says this merge broke something, repair that straight away, on a new branch. A branch without a
+   passed run is checked before the push, which takes minutes: run that in the background. Never work in
+   `wt-merge-check`, and don't watch or work around another session's merge.
    - **What it pushes.** Earlier merges still waiting there go out too: each passed its own checks.
      Pass `--no-push` only when the user asked to hold this merge; later merges are then held with it.
    - **CI is RED** in its output: tell the user, with the failing step and the run's link, and fix it when

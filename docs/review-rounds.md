@@ -65,8 +65,10 @@ slots it holds). The reviewer runs no builds; the steps around it take 59%.
   of the time that four or more slots were busy. So since 29 December CI runs the suite on what was merged,
   started by `merge-gated.sh`, and a branch runs it only for a large removal or refactor.
 - Contract tests took 3.2 slot-hours between stamps, and the merge check repeats them on the merged result;
-  4 of its 172 jobs failed. So they run before the first review and not after its fixes, where the merge command
-  runs them (`merge-gated.sh`; a plain `git merge` checks nothing).
+  4 of its 172 jobs failed. So they ran before the first review and not after its fixes, where the merge command
+  ran them. Since 1 January 2027 they run after the fixes again, and the merge no longer waits: the user chose to
+  push a branch that passed them at once and to check the merged result after that. The merge check had a median
+  of 139 s over three days, and stopped 12 of 194 merges, nearly all for a source rule and not for broken code.
 
 ## To look at again
 
