@@ -970,7 +970,7 @@ EOS
   if ! grep -q DROP_OK <<<"$out"; then
     xfer rm "$key" >/dev/null 2>&1 || true
     case "$out" in "could not sign"*) die "drop: $out here (does 'xfer url $key' work?)" ;; esac
-    die "drop: the device could not fetch $key over ssh '$alias':\n$out\nIs Termux's ssh server up? On a staging or debug build: ad -s $TARGET runas $pkg /data/data/$pkg/files/usr/bin/sshd. A release build of Termux needs storage access (termux-setup-storage)."
+    die "drop: the device could not fetch $key over ssh '$alias':\n$out\nIs Termux's ssh server up? Start it in a terminal on the device (sshd), not through runas: that one has no access to shared storage. A release build of Termux needs storage access (termux-setup-storage)."
   fi
   echo "ad: drop: device download took $((SECONDS - t0)) s; installing" >&2
   if [ "$dir" = "$home/drops" ]; then src="run-as $pkg cat '$dir/$asset'"; else src="cat '$dir/$asset'"; fi
