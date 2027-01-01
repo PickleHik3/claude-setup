@@ -70,10 +70,24 @@ slots it holds). The reviewer runs no builds; the steps around it take 59%.
   push a branch that passed them at once and to check the merged result after that. The merge check had a median
   of 139 s over three days, and stopped 12 of 194 merges, nearly all for a source rule and not for broken code.
 
+## Which changes get a look (1 January 2027)
+
+Until then every change was tried on the running app: turned, light and dark, large text and more. In the night to
+1 January, devices took 22 of 97 session-hours, waiting for one included; builds and tests took about 7. Nine refactoring branches in
+six days were all tried on a device, with almost 400 commands; a keyword search of what the sessions wrote
+found no fault that the refactoring had caused. One pass over everything merged that night found five faults in the app.
+So the user chose: the look follows from what the user would see differently, and the combined pass stays.
+What a change touches by accident shows up in that pass, after the merge.
+
+61 waits for a device in four days took 11 hours; 37 lasted over 5 minutes, 14 over 20. So `ad ... --wait` gives up after 5
+minutes, or 10 for a lease that ends by then, and the check goes along with the merge as pending.
+
 ## To look at again
 
 If CI on v2-redesign is red more often than before 29 December, or a red one stays for more than a day, the suite
 has to go back before the merge for more changes than large refactors.
+
+If the combined pass finds faults that one look at the single change would have shown, more changes need that look.
 
 If a bug reaches the main branch through a small stamp, lower `SMALL_LINES`. The stamps name the commit each
 one stands on: `grep -l '"kind": "small"' ~/.local/state/cx/stamps/*`.

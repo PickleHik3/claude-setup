@@ -245,6 +245,8 @@ pick() {
 # the Claude session (subagents share it), or $AD_OWNER, or "manual" for a person at a shell.
 LEASES="${AD_LEASES:-$HOME/.local/state/ad/leases}"
 OWNER="${AD_OWNER:-${CLAUDE_CODE_SESSION_ID:-manual}}"
+LEASE_WAIT="${AD_LEASE_WAIT:-300}"   # --wait ends after so many seconds, or after twice that for a lease that ends by then
+LEASE_MUST=$((30 * 60))      # and --must after this
 LEASE_IDLE=$((10 * 60))      # a lease lives at least this long after its holder's last command
 EMU_KEEP=$(( ${AD_EMU_KEEP_MIN:-30} * 60 ))   # an emulator stays up this long after its lease was released or lapsed
 
@@ -329,6 +331,23 @@ lease_any() { # <minutes> <purpose>: lease the first free slot and print it: a l
   done
   return 1
 }
+any_slots() { local k; echo emu2; echo emu; for k in $(rslots); do [ "$(target_field "$k" any)" = no ] || echo "$k"; done; }   # what --any picks from
+# Waiting for a device cost 11 hours in four days at the end of 2026, half of it in waits of over 20 minutes. So a wait ends
+# early, and the check is left for later, unless a lease is about to run out. One in use is renewed for LEASE_IDLE
+# with each command, so only a lease its holder has left alone ever ends soon.
+wait_on() { # <started> <1 for --must, else empty> <key...>: true while it is worth waiting for one of them
+  local now start="$1" must="$2" k; now=$(date +%s); shift 2
+  [ -z "$must" ] || { [ "$now" -lt $((start + LEASE_MUST)) ]; return; }
+  [ "$now" -ge $((start + LEASE_WAIT)) ] || return 0
+  [ "$now" -lt $((start + 2 * LEASE_WAIT)) ] || return 1
+  for k in "$@"; do
+    if ! banned "$k" && lease_live "$k" && [ "$(lease_get "$k" expires)" -le $((start + 2 * LEASE_WAIT)) ]; then return 0; fi
+  done
+  return 1
+}
+LATER="Nothing there comes free soon, so don't wait on and don't ask again now: write the check down as pending and go on with your work.
+    Where the repo has scripts/merge-gated.sh it goes along on the merge, --check '<what to do: what is seen when it is right>'; elsewhere name it in your report.
+    Ask once more before the merge, without --wait. Only a check the merge cannot go without waits up to $((LEASE_MUST / 60)) min: --must instead of --wait."
 # quiet=yes on a remote target: its host is also used for other work, by people and agents who take no lease. It is
 # leased only while nobody works there (host-busy.py says who does). A host that is asleep is not at work.
 host_busy() { # <target>: why not to lease it now, in one line; nothing when it may be
@@ -498,17 +517,17 @@ ban_cmd() { # ad -s NAME ban|allow ["the user's words"]
   mv "$(ban_file "$key").tmp" "$(ban_file "$key")"
   echo "$(nm "$key"): banned, no agent may use it$(lease_live "$key" && echo " (nor $(lease_get "$key" owner), who holds its lease)")"
 }
-lease_cmd() { # ad -s KEY lease acquire [--for MIN] [--wait] "purpose" | acquire --any ... | release | status
+lease_cmd() { # ad -s KEY lease acquire [--for MIN] [--wait|--must] "purpose" | acquire --any ... | release | status
   local key="$1" sub="${2:-status}"; shift 2 || true
   case "$sub" in
     acquire)
-      local mins=30 wait=0 purpose="" any=0 got why
-      while [ $# -gt 0 ]; do case "$1" in --for) mins="$2"; shift 2 ;; --wait) wait=1; shift ;; --any) any=1; shift ;; *) purpose="$1"; shift ;; esac; done
+      local mins=30 wait=0 must="" purpose="" any=0 got why
+      while [ $# -gt 0 ]; do case "$1" in --for) mins="$2"; shift 2 ;; --wait) wait=1; shift ;; --must) wait=1; must=1; shift ;; --any) any=1; shift ;; *) purpose="$1"; shift ;; esac; done
       [ -n "$purpose" ] || die "say what the lease is for: ad -s $(nm "$key") lease acquire \"<purpose>\""
       local phone=""
       [ $any = 1 ] || phone="$(phone_of "${TARGET:-emu}")"
       [ -z "$phone" ] || { busy_gate "$phone"; word_say "$phone" >&2; }
-      local deadline=$(( $(date +%s) + 30 * 60 ))
+      local started; started=$(date +%s)
       if [ $any = 1 ]; then
         is_slot "$key" || is_rslot "$key" || die "--any picks an emulator slot; drop -s $(nm "$key")"
         while :; do
@@ -516,7 +535,8 @@ lease_cmd() { # ad -s KEY lease acquire [--for MIN] [--wait] "purpose" | acquire
           if got="$(lease_any "$mins" "$purpose")"; then
             echo "leased $(nm "$got") for $mins min: $purpose"; return
           fi
-          [ $wait = 1 ] && [ "$(date +%s)" -lt $deadline ] || die "no emulator is free:\n$(lease_status)"
+          [ $wait = 1 ] || die "no emulator is free:\n$(lease_status)"
+          wait_on "$started" "$must" $(any_slots) || die "no emulator is free:\n$(lease_status)\n$LATER"
           echo "ad: no emulator is free; waiting" >&2; sleep 20
         done
       fi
@@ -527,7 +547,8 @@ lease_cmd() { # ad -s KEY lease acquire [--for MIN] [--wait] "purpose" | acquire
           echo "leased $(nm "$key") for $mins min: $purpose"; return
         fi
         [ -n "$why" ] || why="$(lease_holder "$key")"
-        [ $wait = 1 ] && [ "$(date +%s)" -lt $deadline ] || die "$why"
+        [ $wait = 1 ] || die "$why"
+        wait_on "$started" "$must" "$key" || die "$why\n$LATER"
         echo "ad: $why; waiting" >&2; sleep 20
       done ;;
     release)
@@ -544,7 +565,7 @@ lease_cmd() { # ad -s KEY lease acquire [--for MIN] [--wait] "purpose" | acquire
       fi
       rm -f "$(lease_file "$key")"; echo "released $(nm "$key")" ;;
     status) lease_status ;;
-    *) die "usage: ad -s DEVICE lease acquire [--for MIN] [--wait] \"purpose\" | release | status\n       ad lease acquire --any [--for MIN] [--wait] \"purpose\"   (first free emulator slot)" ;;
+    *) die "usage: ad -s DEVICE lease acquire [--for MIN] [--wait|--must] \"purpose\" | release | status\n       ad lease acquire --any [--for MIN] [--wait|--must] \"purpose\"   (first free emulator slot)" ;;
   esac
 }
 lease_status() {
@@ -1550,7 +1571,8 @@ case "$cmd" in
     echo "  ban|allow [\"the user's words\"]: the user's switch for an emulator (-s NAME); while it is banned no session gets or uses it"
     echo "  a target with front=PKG in $TARGETS takes input and screenshots only while that app is in front; AD_ANYWHERE=1 for one command"
     echo "  local emulators: -s local-1 (writable) and local-2 (read-only, reset on stop); 2 slots, no more"
-    echo "  lease acquire --any [--for MIN] [--wait] \"purpose\": lease the first free emulator (the local ones, then the remote ones in the order of the targets file; never one marked any=no, nor one marked quiet=yes while its computer is in use)"
+    echo "  lease acquire ... --wait: for about $((LEASE_WAIT / 60)) min; then leave the check for later. --must: up to $((LEASE_MUST / 60)) min, for what a merge cannot go without"
+    echo "  lease acquire --any [--for MIN] [--wait|--must] \"purpose\": lease the first free emulator (the local ones, then the remote ones in the order of the targets file; never one marked any=no, nor one marked quiet=yes while its computer is in use)"
     echo "  remote targets: a via=SSH_ALIAS line runs adb on that host; with start=/stop= it is a remote emulator slot (see targets.example)"
     echo "  large files to and from a target reached over Tailscale go through R2 by themselves (install, shot, record, logcat, adb pull|push)"
     echo "  Docs: $HERE/SKILL.md" ;;

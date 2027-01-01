@@ -24,7 +24,9 @@ Look for:
 - changes that have nothing to do with what it is for
 - for a change that shows on screen, the pictures the brief names: open each one and report what is
   misaligned, uneven, cut, a different size from its siblings or out of place. A change to layout,
-  size, colour or motion that comes with no pictures is a P1. Where a picture shows the approved
+  size, colour or motion that comes with no pictures is a P1, also when the brief says nothing looks
+  different. It is none when the brief lists the check as pending because no device was free: name it
+  in the last line, and read that code twice. Where a picture shows the approved
   design beside the build, report each difference the brief does not list: a control or behaviour
   missing or changed is a P1, a look is a P2
 - stray debug code, leftover logging, commented-out code
@@ -50,7 +52,7 @@ Then grade it. Lasting harm is data lost or sent where it should not go, or a cr
 - **P2**: any other `normal` finding, or a `rare` one where something does not work.
 - **P3**: the rest.
 
-`code` is P2 at most, but for a visual change without pictures, which stays a P1.
+`code` is P2 at most, but for a visual change with neither pictures nor a pending check, which stays a P1.
 
 Large text is 1.3 times the normal size. At 2 times, the most Android allows, report only text or a
 control that cannot be reached.

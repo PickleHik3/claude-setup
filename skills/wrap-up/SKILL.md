@@ -33,7 +33,8 @@ Touch nothing another session owns.
    Skip the handoff when the branch's commits and the In flight line already tell the next
    session everything above.
 
-   A device check still owed is not an open thread. If it is high value and high importance,
+   A device check still owed is not an open thread. One that went along with its merge (`--check`) is on
+   the list already. If any other is high value and high importance,
    propose it to the user in chat; it goes on the project's list only once they say yes.
    Otherwise it is recorded nowhere: not in a handoff, a memory or an In flight line.
 5. **Leftovers.** Small things this session found and did not do go into the repo's leftovers issue,
