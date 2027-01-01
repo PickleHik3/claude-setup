@@ -26,7 +26,9 @@ decides, and the first free one in its row is yours:
 
 | The check | Device |
 |---|---|
-| Performance, frame times, smoothness, agentic features, blur and glass, whatever has to hold on a real user's phone | **HTC** `htc`. When it is leased, `--wait`: no emulator can stand in. When that gives up, the check is left pending |
+| How glass, blur, a Shader or a Video wallpaper looks at rest: needs a graphics chip | **HP office** `hp-office`, then **Omen 1** `omen-1`, **Omen 2** `omen-2` |
+| Linux apps with windows, proot-distro, AI models that run on the device | **Omen 1**, **Omen 2** |
+| Performance, frame times, smoothness, agentic features, glass while it moves, arm64 programs, whatever has to hold on a real user's phone | **HTC** `htc`. When it is leased, `--wait`: no emulator can stand in. When that gives up, the check is left pending |
 | How a screen looks, where smoothness does not matter | `$A lease acquire --any "purpose"`: **Local 2** `local-2`, **Local 1** `local-1`, then **HP office** `hp-office`, then **Omen 1** `omen-1`, **Omen 2** `omen-2` |
 | What only the user's own phone has or can settle | **Pong** `pong`, on their word (section 2) |
 

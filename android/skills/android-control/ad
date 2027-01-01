@@ -353,7 +353,7 @@ gave_up() { # <1 for --must, else empty>: what the one who waited does now
   fi
   cat <<EOT
 Nothing there comes free soon, so don't wait on and don't ask again now: write the check down as pending and go on with your work.
-    Where the repo has scripts/merge-gated.sh it goes along on the merge, --check '<what to do: what is seen when it is right>'; elsewhere name it in your report.
+    Where the repo has scripts/merge-gated.sh it goes along on the merge, --check '<device> <importance>: <what to do: what is seen when it is right>'; elsewhere name it in your report.
     Ask once more before the merge, without --wait. Only a check the merge cannot go without waits up to $((LEASE_MUST / 60)) min: --must instead of --wait.
 EOT
 }
