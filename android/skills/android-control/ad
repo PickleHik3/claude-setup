@@ -245,8 +245,9 @@ pick() {
 # the Claude session (subagents share it), or $AD_OWNER, or "manual" for a person at a shell.
 LEASES="${AD_LEASES:-$HOME/.local/state/ad/leases}"
 OWNER="${AD_OWNER:-${CLAUDE_CODE_SESSION_ID:-manual}}"
-LEASE_WAIT="${AD_LEASE_WAIT:-300}"   # --wait ends after so many seconds, or after twice that for a lease that ends by then
-LEASE_MUST=$((30 * 60))      # and --must after this
+LEASE_WAIT="${AD_LEASE_WAIT:-300}"   # --wait ends after so many seconds,
+LEASE_SOON=$((LEASE_WAIT * 8 / 5))   # or after this for a lease that ends by then: 8 min, inside the 10 a Bash call may take
+LEASE_MUST="${AD_LEASE_MUST:-1800}"  # and --must after this
 LEASE_IDLE=$((10 * 60))      # a lease lives at least this long after its holder's last command
 EMU_KEEP=$(( ${AD_EMU_KEEP_MIN:-30} * 60 ))   # an emulator stays up this long after its lease was released or lapsed
 
@@ -339,15 +340,23 @@ wait_on() { # <started> <1 for --must, else empty> <key...>: true while it is wo
   local now start="$1" must="$2" k; now=$(date +%s); shift 2
   [ -z "$must" ] || { [ "$now" -lt $((start + LEASE_MUST)) ]; return; }
   [ "$now" -ge $((start + LEASE_WAIT)) ] || return 0
-  [ "$now" -lt $((start + 2 * LEASE_WAIT)) ] || return 1
+  [ "$now" -lt $((start + LEASE_SOON)) ] || return 1
   for k in "$@"; do
-    if ! banned "$k" && lease_live "$k" && [ "$(lease_get "$k" expires)" -le $((start + 2 * LEASE_WAIT)) ]; then return 0; fi
+    if ! banned "$k" && lease_live "$k" && [ "$(lease_get "$k" expires)" -le $((start + LEASE_SOON)) ]; then return 0; fi
   done
   return 1
 }
-LATER="Nothing there comes free soon, so don't wait on and don't ask again now: write the check down as pending and go on with your work.
+gave_up() { # <1 for --must, else empty>: what the one who waited does now
+  if [ -n "$1" ]; then
+    echo "Waited $((LEASE_MUST / 60)) min. If the merge cannot go without this check, don't merge: tell the user it is open, and ask for a device again later."
+    return
+  fi
+  cat <<EOT
+Nothing there comes free soon, so don't wait on and don't ask again now: write the check down as pending and go on with your work.
     Where the repo has scripts/merge-gated.sh it goes along on the merge, --check '<what to do: what is seen when it is right>'; elsewhere name it in your report.
-    Ask once more before the merge, without --wait. Only a check the merge cannot go without waits up to $((LEASE_MUST / 60)) min: --must instead of --wait."
+    Ask once more before the merge, without --wait. Only a check the merge cannot go without waits up to $((LEASE_MUST / 60)) min: --must instead of --wait.
+EOT
+}
 # quiet=yes on a remote target: its host is also used for other work, by people and agents who take no lease. It is
 # leased only while nobody works there (host-busy.py says who does). A host that is asleep is not at work.
 host_busy() { # <target>: why not to lease it now, in one line; nothing when it may be
@@ -527,7 +536,7 @@ lease_cmd() { # ad -s KEY lease acquire [--for MIN] [--wait|--must] "purpose" | 
       local phone=""
       [ $any = 1 ] || phone="$(phone_of "${TARGET:-emu}")"
       [ -z "$phone" ] || { busy_gate "$phone"; word_say "$phone" >&2; }
-      local started; started=$(date +%s)
+      local started last=0; started=$(date +%s)   # last: one more try at once, for what came free while the others were asked
       if [ $any = 1 ]; then
         is_slot "$key" || is_rslot "$key" || die "--any picks an emulator slot; drop -s $(nm "$key")"
         while :; do
@@ -536,7 +545,8 @@ lease_cmd() { # ad -s KEY lease acquire [--for MIN] [--wait|--must] "purpose" | 
             echo "leased $(nm "$got") for $mins min: $purpose"; return
           fi
           [ $wait = 1 ] || die "no emulator is free:\n$(lease_status)"
-          wait_on "$started" "$must" $(any_slots) || die "no emulator is free:\n$(lease_status)\n$LATER"
+          [ $last = 0 ] || die "no emulator is free:\n$(lease_status)\n$(gave_up "$must")"
+          wait_on "$started" "$must" $(any_slots) || { last=1; continue; }
           echo "ad: no emulator is free; waiting" >&2; sleep 20
         done
       fi
@@ -548,7 +558,8 @@ lease_cmd() { # ad -s KEY lease acquire [--for MIN] [--wait|--must] "purpose" | 
         fi
         [ -n "$why" ] || why="$(lease_holder "$key")"
         [ $wait = 1 ] || die "$why"
-        wait_on "$started" "$must" "$key" || die "$why\n$LATER"
+        [ $last = 0 ] || die "$why\n$(gave_up "$must")"
+        wait_on "$started" "$must" "$key" || { last=1; continue; }
         echo "ad: $why; waiting" >&2; sleep 20
       done ;;
     release)

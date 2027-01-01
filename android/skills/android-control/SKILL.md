@@ -53,9 +53,11 @@ is for when the user says to use it all the same. When Omen sleeps, `$A devices`
 
 A slot whose targets line says `any=no` is left out of `--any`: lease it by name, only when the user allows it. The
 slots that exist are all there are; never create another emulator. When every one is leased, add `--wait`. It gives
-up after about 5 minutes, or 10 when a lease ends by then: write the check down as pending, as its message says,
-and go on with your work. `--must` waits up to 30, only for a check the merge can't go without: one for lost data or
-settings, or an app that does not start.
+up after about 5 minutes, or 8 when a lease ends by then: write the check down as pending, as its message says,
+and go on with your work. Run the wait in the background and work on meanwhile; in the foreground it needs
+`timeout: 600000`, or the call ends before the message comes. `--must` waits up to 30 minutes, in the background, only for
+a check the merge can't go without: one for lost data or settings, or an app that does not start. When that gives up
+too, don't merge; tell the user.
 Never start Waydroid on this host: next to the emulator it panicked the kernel twice.
 
 **Lease before you change anything.** Sessions from every account share these devices.

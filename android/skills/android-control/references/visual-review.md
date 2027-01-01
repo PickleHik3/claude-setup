@@ -13,6 +13,9 @@ side, rough corners, text touching an icon. They come from four gaps:
   look different on the phone's Adreno GPU.
 - **The builder grading its own work.** A fresh reviewer that sees only the pixels is harsher.
 
+Before a merge, step 1 of the `pre-merge-review` skill says how much of a change is looked at, and where. Do the steps
+below for that part only; all of them are for a review of a whole screen that the user asked for.
+
 ## Steps
 
 1. **List the surface.** From the diff, write down every element, screen and state the

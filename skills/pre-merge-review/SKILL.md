@@ -20,7 +20,8 @@ claude.mainBranch` names it). Before a branch lands there, it gets one review.
    - **Smoothness, or glass while it moves:** a real device (the HTC). An emulator can't show it.
    - **It could lose data or settings, or stop the app from starting:** a full check on the emulator before
      the merge, even when nothing looks different: an update over the version before, a restart, cancel,
-     Back and Undo. Only this one waits for a device with `--must`.
+     Back and Undo. Only this one waits for a device with `--must`; when that gives up, don't merge, and tell
+     the user the check is open.
 
    Go through the pictures with the project's UI rules, or else the checklist in the `android-control`
    skill's `references/visual-review.md`; fix what is uneven, misaligned or tacked on, and keep the final ones.

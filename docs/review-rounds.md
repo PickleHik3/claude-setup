@@ -80,7 +80,7 @@ So the user chose: the look follows from what the user would see differently, an
 What a change touches by accident shows up in that pass, after the merge.
 
 61 waits for a device in four days took 11 hours; 37 lasted over 5 minutes, 14 over 20. So `ad ... --wait` gives up after 5
-minutes, or 10 for a lease that ends by then, and the check goes along with the merge as pending.
+minutes, or 8 for a lease that ends by then, and the check goes along with the merge as pending.
 
 ## To look at again
 

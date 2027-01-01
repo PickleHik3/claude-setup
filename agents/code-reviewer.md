@@ -23,10 +23,10 @@ Look for:
 - the project's AGENTS.md and CLAUDE.md rules, where breaking one causes a failure you can name
 - changes that have nothing to do with what it is for
 - for a change that shows on screen, the pictures the brief names: open each one and report what is
-  misaligned, uneven, cut, a different size from its siblings or out of place. A change to layout,
-  size, colour or motion that comes with no pictures is a P1, also when the brief says nothing looks
-  different. It is none when the brief lists the check as pending because no device was free: name it
-  in the last line, and read that code twice. Where a picture shows the approved
+  misaligned, uneven, cut, a different size from its siblings or out of place. A change that
+  comes with no pictures is a P1 when you can name from the diff what will look different; say what. Code
+  for the screen that draws the same needs none. Nor does a check the brief lists as pending because no
+  device was free: name it in the last line, and read that code twice. Where a picture shows the approved
   design beside the build, report each difference the brief does not list: a control or behaviour
   missing or changed is a P1, a look is a P2
 - stray debug code, leftover logging, commented-out code
