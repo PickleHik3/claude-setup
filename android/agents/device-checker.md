@@ -14,8 +14,8 @@ Setup
 - Read the app's `docs/agents/device-map.md` if its repository has one, and navigate by it.
 - Take the device's lease first (`ad -s DEVICE lease acquire "<what you are checking>"`), and
   release it when you finish, whatever happened. Start the emulator only under your lease. If
-  `ad -s DEVICE lease status` shows another session holding it for more than about 30 minutes,
-  report every check BLOCKED at once instead of waiting; never take a lease over.
+  another session holds it, add `--wait`, with `timeout: 600000` for the Bash call; when that gives up,
+  report every check BLOCKED. Never take a lease over.
 - Run nothing in the background, or stop it before you report: no recording, logcat follower,
   polling loop may outlive your report. Report only when nothing of yours is running.
 - Install the build you were given; check it launched (`top`, `crash`). A build you must make
@@ -40,7 +40,7 @@ Record each check: `ad record 30 <evidence>/NN-name.mp4` while you do it (keep c
 steps on it as `NN-name-before.mp4`. List every recording and still in the report, so the main
 session can show them and build the report page.
 
-Pass 2 — five minutes as an end user, around the changed area: arrive cold, take the obvious
+Pass 2, not when you were asked for one look at one path — five minutes as an end user, around the changed area: arrive cold, take the obvious
 path, then the same with large text (1.3 times), dark theme, the keyboard up, and rotated. Look for what a
 focused check misses: clipped or overlapping text, a control that looks tappable and is not, a
 stale label, a way in with no way out, motion that stutters or jumps, anything that simply looks

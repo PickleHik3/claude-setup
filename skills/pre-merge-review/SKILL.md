@@ -6,25 +6,39 @@ description: Review a working branch or worktree with the code-reviewer agent be
 The repo's main working branch is the one its rules say work merges into (`git config
 claude.mainBranch` names it). Before a branch lands there, it gets one review.
 
-1. **Try it as its user.** Reviews mostly send a branch back for paths nobody tried, so try them
-   first, on the running app:
-   - **Paths.** The project's own list, and each of these that applies: turned on its side and back
-     with the state kept, light and dark, large text (1.3 times; at 2 times only that all text and
-     controls can be reached), nothing / one / many / two alike, cancel, Back and Undo, a second
-     visit, a restart.
+1. **Check what the user would see.** Finish this sentence: "On <screen>, the user now sees ___ instead
+   of ___." For a bug fix, the second blank is the fault. The sentence decides the look, and the look
+   covers what it names and nothing else:
+   - **Nothing to fill in** (a refactoring, scripts, docs, logic that a test covers): no device and no
+     pictures. Tests and the review are enough.
+   - **One still card or page looks different** (size, colour, text, light or dark): a picture drawn by a
+     test, without an emulator, in light and dark and at 1.3 times the text size. In termux-launcher
+     `AssistantCardRenderTest` shows how, run with `-Preports.renders`. Where the project has no such
+     tests, one look on an emulator.
+   - **Something moves, or depends on the keyboard, turning the phone, several windows, the wallpaper or
+     going back and forth:** one look on the emulator, along that path only.
+   - **Smoothness, or glass while it moves:** a real device (the HTC). An emulator can't show it.
+   - **It could lose data or settings, or stop the app from starting:** a full check on the emulator before
+     the merge, even when nothing looks different: an update over the version before, a restart, cancel,
+     Back and Undo. Only this one waits for a device with `--must`; when that gives up, don't merge, and tell
+     the user the check is open.
+
+   Go through the pictures with the project's UI rules, or else the checklist in the `android-control`
+   skill's `references/visual-review.md`; fix what is uneven, misaligned or tacked on, and keep the final ones.
+
+   **No device free:** `ad ... lease acquire --wait` gives up after about 5 minutes. Then write the look down
+   as a pending check, what to do and what is seen when it is right, and go on with the review and the
+   merge. In termux-launcher it goes along as `--check` on the merge, and one session goes through all of
+   them in one pass; elsewhere name it in the report to the user.
+
+   Before every review, whatever the sentence says:
    - **Siblings.** For each bug fixed, search for the same mistake in the code beside it, and fix
      it there too.
-   - **Looks.** For a change that shows on screen, follow the project's UI rules, or else
-     the checklist in the `android-control` skill's
-     `references/visual-review.md`. Look at zoomed pictures, fix what is uneven, misaligned or
-     tacked on, and keep the final ones.
    - **Checks.** The tests the change touches and the project's contract checks
      (`scripts/contract-tests.sh` in termux-launcher; with `--build` when the branch changes native code or
      Gradle files).
    - **Order.** Undo, and any state that depends on the order of steps, gets a seeded random test:
      mixes of every step, each Undo held against what stood before that step.
-
-   Done when each path that applies has been tried, or goes in the brief as not tried.
 2. **Commit** everything on the branch. The review covers the head commit; step 4 says what a later
    commit needs.
 3. **Review.** Spawn the `code-reviewer` agent with:
@@ -33,10 +47,11 @@ claude.mainBranch` names it). Before a branch lands there, it gets one review.
      does not report that as a gap;
    - for a bug fix, what was seen that showed the cause and the same look after the fix, or "from
      reading only";
+   - the sentence of step 1, or "nothing looks different";
    - for a change that shows on screen, the paths of the final pictures. If the user approved a
      picture or mock-up of it, add one picture with that beside the build, and list the differences
      you kept;
-   - the paths not tried;
+   - the checks left pending because no device was free;
    - a report path: `<scratchpad>/reviews/<branch>.md`.
 
    It writes the report, stamps the head commit with its verdict and returns the P0 and P1
@@ -69,9 +84,8 @@ claude.mainBranch` names it). Before a branch lands there, it gets one review.
    (`scripts/merge-gated.sh <branch>` in termux-launcher, which also pushes; `git merge --no-ff <branch>`
    elsewhere). CLAUDE.md lists the few merges that wait for the user. Then tell the user what landed: of the
    findings left, name the `normal` ones and give a count of the others.
-   In termux-launcher, what is left to look at on a device goes along as `--check`; elsewhere propose an
-   owed device check only when it is high value and high importance, and write it down only once the
-   user says yes in chat.
+   A check left pending goes along here as `--check` in termux-launcher, and in that report elsewhere. Ask
+   once more for a device before the merge, without `--wait`; a check that passed is not pending.
 
    `merge-gated.sh` pushes in seconds a branch whose head passed `scripts/contract-tests.sh`. Its last
    lines then name a `scripts/merge-check.sh` command, which builds and tests the merged result: start

@@ -440,6 +440,16 @@ check "with every one banned --any says so at once, whatever it waits for" 'b -s
 check "allowed again it is leased as before" 'b -s farslot allow "go on" | grep -qx "farslot: agents may use it" && b -s farslot lease acquire t | grep -q "leased farslot" && b -s farslot shell true'
 printf 'relayslot 10.0.1.2:5555 via=farhost start=a stop=b files=xfer\n' >"$T/relayt"; mkdir -p "$T/banout"
 printf 'trap "echo put back >\\"\\$OUT/end.txt\\"; exit 9" TERM\necho going; for i in $(seq 60); do sleep 1; done\n' >"$T/banout/long.sh"
+# A wait that ends early (5 s here, 8 for a lease that ends by then), the longer --must, and what the one who waited is told.
+w() { AD_TARGETS="$T/anyt" AD_LEASES="$T/waitl" AD_LEASE_WAIT=5 AD_LEASE_MUST="${MUST:-15}" AD_MEMINFO="$T/full" timeout 20 "$T/ad-fast" "$@"; }
+ends_in() { sed -i "s/^expires=.*/expires=$(( $(date +%s) + $1 ))/" "$T/waitl/farslot"; }
+AD_OWNER=two w -s farslot lease acquire t >/dev/null
+check "a wait for a lease that runs on is given up, with what to do instead" '! w -s farslot lease acquire --wait t 2>"$T/err" && grep -q "farslot is leased by two" "$T/err" && grep -q "write the check down as pending" "$T/err"'
+check "one for any emulator too" '! w lease acquire --any --wait t 2>"$T/err" && grep -q "no emulator is free" "$T/err" && grep -q "write the check down as pending" "$T/err"'
+check "without --wait nobody is told to write anything down" '! w -s farslot lease acquire t 2>"$T/err" && ! grep -q pending "$T/err"'
+check "a lease that ends soon is waited for" 'ends_in 7; w lease acquire --any --wait t 2>/dev/null | grep -q "leased farslot"'
+check "--must waits past that" 'w -s farslot lease release >/dev/null; AD_OWNER=two w -s farslot lease acquire t >/dev/null; ends_in 10; w -s farslot lease acquire --must t 2>/dev/null | grep -q "leased farslot"'
+check "when --must gives up, nothing is left for later: the merge waits" 'w -s farslot lease release >/dev/null; AD_OWNER=two w -s farslot lease acquire t >/dev/null; ! MUST=2 w -s farslot lease acquire --must t 2>"$T/err" && grep -q "don.t merge" "$T/err" && ! grep -q "pending" "$T/err"'
 check "a script under way on its host is stopped, and puts things back" 'r() { AD_TARGETS="$T/relayt" AD_LEASES="$T/banl" OUT="$T/banout" "$AD" -s relayslot "$@"; }; r lease acquire t >/dev/null; r there "$T/banout/long.sh" >"$T/said" 2>"$T/err" & p=$!; for i in $(seq 50); do grep -q going "$T/said" && break; sleep 0.2; done; r ban "stop" >/dev/null; wait $p; [ $? = 9 ] && [ "$(cat "$T/banout/end.txt")" = "put back" ] && grep -q "relayslot was banned by the user; stopping" "$T/err"'
 check "and one that ends by itself keeps nobody waiting who reads its messages" 'r allow "go" >/dev/null; echo "echo hi" >"$T/banout/short.sh"; { r there "$T/banout/short.sh"; date +%s%N >"$T/ended"; } 2>&1 | cat >"$T/said"; grep -q hi "$T/said" && [ $(( ($(date +%s%N) - $(cat "$T/ended")) / 1000000 )) -lt 1500 ]'
 exit $fail

@@ -26,7 +26,7 @@ decides, and the first free one in its row is yours:
 
 | The check | Device |
 |---|---|
-| Performance, frame times, smoothness, agentic features, blur and glass, whatever has to hold on a real user's phone | **HTC** `htc`. When it is leased, `--wait`: no emulator can stand in |
+| Performance, frame times, smoothness, agentic features, blur and glass, whatever has to hold on a real user's phone | **HTC** `htc`. When it is leased, `--wait`: no emulator can stand in. When that gives up, the check is left pending |
 | How a screen looks, where smoothness does not matter | `$A lease acquire --any "purpose"`: **Local 2** `local-2`, **Local 1** `local-1`, then **HP office** `hp-office`, then **Omen 1** `omen-1`, **Omen 2** `omen-2` |
 | What only the user's own phone has or can settle | **Pong** `pong`, on their word (section 2) |
 
@@ -52,13 +52,18 @@ is for when the user says to use it all the same. When Omen sleeps, `$A devices`
 `--force` only on their word. `--any` skips a sleeping host.
 
 A slot whose targets line says `any=no` is left out of `--any`: lease it by name, only when the user allows it. The
-slots that exist are all there are: when every one is leased, add `--wait`; never create another emulator.
+slots that exist are all there are; never create another emulator. When every one is leased, add `--wait`. It gives
+up after about 5 minutes, or 8 when a lease ends by then: write the check down as pending, as its message says,
+and go on with your work. Run the wait in the background and work on meanwhile; in the foreground it needs
+`timeout: 600000`, or the call ends before the message comes. `--must` waits up to 30 minutes, in the background, only for
+a check the merge can't go without: one for lost data or settings, or an app that does not start. When that gives up
+too, don't merge; tell the user.
 Never start Waydroid on this host: next to the emulator it panicked the kernel twice.
 
 **Lease before you change anything.** Sessions from every account share these devices.
 
 ```bash
-$A -s local-1 lease acquire "verify palette chips"   # --wait to queue, --for MIN (default 30)
+$A -s local-1 lease acquire "verify palette chips"   # --wait to queue for about 5 min, --for MIN (default 30)
 $A -s local-1 emu start                              # at once when it is already up
 $A -s local-1 lease release                          # when done; never stop the slot to finish
 ```
