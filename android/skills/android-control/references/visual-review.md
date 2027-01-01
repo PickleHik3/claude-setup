@@ -22,7 +22,7 @@ below for that part only; all of them are for a review of a whole screen that th
    change touches: default, pressed or selected, disabled, empty, long text, error.
    Include the existing siblings it has to match.
 2. **Pick the device.** Iterate on an emulator (`lease acquire --any`). `local-1` and `local-2` render on the
-   CPU, so look at blur, glass and shaders on `htc`. Do the final look on `htc` for phones and on
+   CPU, so look at blur, glass and shaders at rest on `hp-office` or Omen, and while they move on `htc`. Do the final look on `htc` for phones and on
    `tablet` (a real GPU) for tablet or landscape layouts. Run `ad -s X top`
    first. Record or touch a real device only when the user asked for a device check, or
    the launcher or your app is in front.

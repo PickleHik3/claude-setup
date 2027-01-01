@@ -26,7 +26,7 @@ claude.mainBranch` names it). Before a branch lands there, it gets one review.
    Go through the pictures with the project's UI rules, or else the checklist in the `android-control`
    skill's `references/visual-review.md`; fix what is uneven, misaligned or tacked on, and keep the final ones.
 
-   **No device free:** `ad ... lease acquire --wait` gives up after about 5 minutes. Then write the look down
+   **No device free:** `ad ... lease acquire --wait` gives up after about 5 minutes. Then, but never for the last kind above, write the look down
    as a pending check, what to do and what is seen when it is right, and go on with the review and the
    merge. In termux-launcher it goes along on the merge as `--check "DEVICE IMPORTANCE: what to do: what is seen
    when it is right"`, for the device that can show it, and one session goes through each device's checks in one pass,
