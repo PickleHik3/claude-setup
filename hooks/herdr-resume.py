@@ -5,12 +5,14 @@ Herdr's core (`hc`) reopens a lost terminal with the command its program reporte
 empty shell when it reported none. Claude Code reports none (2.1.358), so this file does, in two roles:
 
   hook (no arguments, JSON on stdin)
-    SessionStart  reports this file with the session's id, account and launch flags as the resume command
+    SessionStart  reports this file with the session's id, account and the launch flags below as the resume command
     Stop          notes whether background work still runs, which the transcript does not show
     SessionEnd    takes the command back when the user quit, so a closed session stays closed
   launcher (herdr-resume.py [--config DIR] --session ID [claude flags]), run by Herdr in the new terminal
     starts `claude --resume ID`, with MESSAGE only when the session was cut off in the middle of a turn or
-    while it waited for background work. An idle session just opens, which costs nothing.
+    while it waited for background work. An idle session just opens, which costs nothing. It goes through fish
+    where there is one: Herdr runs the launcher with its core's bare environment, in which a session would miss
+    ~/.local/bin and everything else the user's fish sets.
 
 Only a session the user sees is reported: a `claude -p` helper runs the same hooks inside its parent's
 terminal, and its command would replace the parent's. Hooks have no terminal of their own, and their
@@ -149,8 +151,8 @@ def busy(transcript):
             if message.get("model") == "<synthetic>":
                 continue  # Claude Code's own filler
             return message.get("stop_reason") not in ("end_turn", "stop_sequence")
-        # A command or a `!` line that only Claude Code answered is no turn.
-        return not text.startswith(("[Request interrupted", "<command-", "<local-command-", "<bash-"))
+        # A command or a `!` line that only Claude Code answered is no turn. A skill starts with <command-message>.
+        return not text.startswith(("[Request interrupted", "<command-name>", "<local-command-", "<bash-"))
     return False
 
 
@@ -173,6 +175,9 @@ def launch(argv):
             going = False
         if going:
             command.append(MESSAGE)
+    fish = shutil.which("fish")
+    if fish:
+        command = [fish, "-c", "exec $argv", "--", *command]
     os.execv(command[0], command)
 
 

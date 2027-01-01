@@ -17,9 +17,12 @@ HOME, WORK, BIN = (os.path.join(T, d) for d in ("home", "work dir", "bin"))
 for d in (HOME, WORK, BIN):
     os.mkdir(d)
 with open(f"{BIN}/claude", "w") as f:  # as Claude Code does it: the hook's output is caught, its terminal is not its own
-    f.write('#!/bin/bash\n[ -n "$EVENT" ] || { printf "%s\\n" "${CLAUDE_CONFIG_DIR-unset}" "$@"; exit; }\n'
+    f.write('#!/bin/bash\n[ -n "$EVENT" ] || { printf "%s\\n" "${CLAUDE_CONFIG_DIR-unset}${FROM_FISH:+ fish}" "$@"; exit; }\n'
             'setsid -w sh -c "$HOOK" >"$HOME/out" 2>&1 <<<"$EVENT"; echo "rc=$? out=[$(cat "$HOME/out")] pid=$$"\n')
 os.chmod(f"{BIN}/claude", 0o755)
+with open(f"{BIN}/fish", "w") as f:  # as the user's: it puts something in the environment, then runs the words it got
+    f.write('#!/bin/bash\n[ "$1 $2 $3" = "-c exec \\$argv --" ] || exit 9\nexport FROM_FISH=yes; exec "${@:4}"\n')
+os.chmod(f"{BIN}/fish", 0o755)
 BASE = {"HOME": HOME, "PATH": f"{BIN}:{os.environ['PATH']}", "HOOK": f"'{HOOK}'"}
 NOTE = f"{HOME}/.local/state/claude-resume/{ID}"
 failed = 0
@@ -108,7 +111,7 @@ def said(stop, *parts, **k): return {"type": "assistant", "message": {"stop_reas
 TEXT, CALL = {"type": "text", "text": "x"}, {"type": "tool_use", "name": "Bash"}
 RESULT = [{"type": "tool_result", "content": "x"}]
 DONE, GO = [user("do it"), said("end_turn", TEXT)], "Continue if you have any pending tasks"
-IDLE, BUSY = ["unset", "--resume", ID], ["unset", "--resume", ID, GO]
+IDLE, BUSY = ["unset fish", "--resume", ID], ["unset fish", "--resume", ID, GO]
 for what, entries, want in (
     ("a finished session just opens", DONE, IDLE),
     ("one cut off in a tool call goes on", DONE + [user("more"), said("tool_use", CALL)], BUSY),
@@ -117,11 +120,12 @@ for what, entries, want in (
     ("or by an API error", [user("do it"), said("stop_sequence", TEXT, isApiErrorMessage=True)], BUSY),
     ("one the user stopped with Esc just opens", DONE + [user("more"), user([{"type": "text", "text": "[Request interrupted by user for tool use]"}])], IDLE),
     ("a command after the last answer changes nothing", DONE + [user("<command-name>/model</command-name>"), user("<local-command-stdout>ok")], IDLE),
+    ("a skill nobody answered yet goes on", DONE + [user("<command-message>wrap-up</command-message>"), user("the skill", isMeta=True)], BUSY),
     ("nor do a helper's entries, notes and a line cut short", DONE + [user("x", isSidechain=True), user("x", isMeta=True), {"type": "system"}, '{"type":"us'], IDLE),
     ("a finished session summed up later is still finished", DONE + [user("This session is being continued", isCompactSummary=True)], IDLE),
     ("one summed up in the middle of a turn goes on", [said("tool_use", CALL), user(RESULT), user("This session is being continued", isCompactSummary=True)], BUSY),
     ("Claude Code's filler is not an answer", [user("do it"), {"type": "assistant", "message": {"model": "<synthetic>", "stop_reason": "stop_sequence", "content": [TEXT]}}], BUSY),
-    ("a session nothing was said in opens as a new one", None, ["unset"]),
+    ("a session nothing was said in opens as a new one", None, ["unset fish"]),
 ):
     got = launched(entries)
     check(what, got == want, got)
@@ -130,7 +134,7 @@ open(NOTE, "w").close()
 check("a finished session that waited for background work goes on", launched(DONE) == BUSY)
 os.remove(NOTE)
 got = launched(DONE, f"{HOME}/.claude_x", "--permission-mode", "auto")
-check("the account and the flags are back", got == [f"{HOME}/.claude_x", "--permission-mode", "auto", "--resume", ID], got)
+check("the account and the flags are back", got == [f"{HOME}/.claude_x fish", "--permission-mode", "auto", "--resume", ID], got)
 
 shutil.rmtree(T)
 sys.exit(1 if failed else 0)

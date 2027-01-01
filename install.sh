@@ -174,7 +174,8 @@ if not any("stop-servers.py" in h.get("command", "") for entry in ends for h in 
                             "timeout": 10}]})
 # After a reboot Herdr reopens the session in its terminal, and it goes on if it was busy
 # (hooks/herdr-resume.py). Silent, and nothing outside a Herdr terminal. An existing entry is kept as it is.
-for event in ("SessionStart", "Stop", "SessionEnd"):
+# Anthropic-backed profiles only: another provider's key may come from the command that started the session.
+for event in ("SessionStart", "Stop", "SessionEnd") if not data.get("env", {}).get("ANTHROPIC_BASE_URL") else ():
     entries = data["hooks"].setdefault(event, [])
     if not any("herdr-resume.py" in h.get("command", "") for entry in entries for h in entry.get("hooks", [])):
         entries.append({"hooks": [{"type": "command",
